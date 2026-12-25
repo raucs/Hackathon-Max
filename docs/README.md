@@ -10,5 +10,8 @@
 | [plan-i-kriterii.md](plan-i-kriterii.md) | Какие идеи делать первыми, этапы, критерии оценки, что проверить до защиты |
 | [podklyuchenie-ssh.md](podklyuchenie-ssh.md) | Как участнику команды подключиться к серверу |
 | [obnovlenie-servisa.md](obnovlenie-servisa.md) | Что развёрнуто на сервере и как это обновить |
+| [max-bystryy-start.md](max-bystryy-start.md) | MAX: как связать бота, мини-приложение и сервер, рабочий пример |
+| [max-mini-prilozhenie.md](max-mini-prilozhenie.md) | MAX: справочник по мини-приложению, проверка пользователя, ссылки |
+| [max-bot-api.md](max-bot-api.md) | MAX: справочник по боту, кнопки, события, файлы, ограничения |
 
 Репозиторий публичный. Ключи, токены, адрес сервера, логины и личные данные сюда не добавляем.
