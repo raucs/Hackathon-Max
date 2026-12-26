@@ -1,5 +1,8 @@
 """Темы лекций из Moodle через его веб-службу, ту же, которой пользуется мобильное приложение Moodle.
 
+История: при запуске и дальше раз в шесть часов читаем все курсы учётки, в том числе прошлых семестров,
+и берём из них названия тем (load_history).
+
 Пока идёт лекция, раз в минуту смотрим в курс этого предмета. Тема берётся из раздела, у которого
 в названии или описании стоит дата лекции, а если такого нет, из раздела, который преподаватель
 выделил в курсе («Выделить» в меню раздела). Из курса берём только название темы, не материалы.
@@ -8,6 +11,7 @@ import html
 import logging
 import re
 import time
+from datetime import datetime
 
 import httpx
 
@@ -19,6 +23,7 @@ MONTHS = "января февраля марта апреля мая июня и
 LATE = 3 * 3600  # Moodle бывает недоступен: пробуем ещё три часа после лекции
 _state = {"token": "", "user": 0}
 _checked: dict[tuple, float] = {}
+_history = {"next": 0.0, "state": "loading", "text": ""}
 _choices: dict[str, tuple[float, list[str]]] = {}
 
 
@@ -44,6 +49,17 @@ def _post(path: str, data: dict):
 
 
 def _login() -> None:
+    if time.time() < _state.get("blocked", 0):  # повторы с неверным паролем заблокировали бы учётку
+        raise MoodleError("invalidlogin")
+    try:
+        _get_token()
+    except MoodleError as e:
+        if str(e) == "invalidlogin":
+            _state["blocked"] = time.time() + 3600
+        raise
+
+
+def _get_token() -> None:
     _state["token"] = config.MOODLE_TOKEN or _post("/login/token.php", {
         "username": config.VYATSU_LOGIN, "password": config.VYATSU_PASSWORD, "service": "moodle_mobile_app"})["token"]
     _state["user"] = call("core_webservice_get_site_info")["userid"]
@@ -118,6 +134,118 @@ def course_sections(subject: str) -> tuple[dict | None, list[dict]]:
         return None, []
     return course, call("core_course_get_contents", courseid=course["id"],
                         **{"options[0][name]": "excludemodules", "options[0][value]": "1"})
+
+
+# разделы, в которых нет темы: объявления, контроль, списки материалов
+_SERVICE = re.compile(r"""(?xi)^(?:общ(?:ее|ая\ информация|ие\ сведения)\b | новост | объявлени | форум | о\ курсе | информация\b | сведения\b
+  | введение$ | лекци(?:и|онн) | теори[яи]$ | теоретическ\w+\ (?:материал|част|раздел)\w* | практика$ | практическ\w+\ (?:заняти|работ|задани|част|материал)\w*
+  | лабораторн | семинар | самостоятельн | контрольн | контроль(?:\ знаний)?$ | итогов | промежуточн | текущ | экзамен | зач[её]т
+  | тест(?:ы|ирование)?$ | тесты?\ | (?:\w+\ )?литература$ | список | учебн | методическ | (?:дополнительн|полезн)\w+\ (?:материал|ссылк|информац|литератур)\w*
+  | материалы\b | вопросы | билеты | курсов(?:ая|ой|ые|ое)\b | рабочая\ программа | рпд\b | фос\b | преподавател | посещаемость | журнал\b
+  | задани[ея]\b | консультаци | вебинар | записи\b | аттестаци | аннотация | глоссарий | чат\b | новый\ раздел | new\ section
+  | презентаци[ия]$ | документы?$ | оценки$ | оценивание | отч[её]т | файлы | ссылки | календар | архив$ | расписание)""")
+_LECTURES = re.compile(r"(?i)лекци|теори|теоретическ|конспект")
+_READABLE = {"resource", "page", "book", "lesson", "url", "folder", "imscp", "scorm", "h5pactivity"}
+
+
+def course_topics(sections: list[dict]) -> list[tuple[str, str]]:
+    """[(ключ, тема)] по порядку курса. Если раздел называется просто «Лекции», темы берём из названий материалов в нём."""
+    out: dict[str, tuple[str, str]] = {}
+    for s in sections:
+        if not s.get("uservisible", True):
+            continue
+        title = section_title(s) if s.get("section") else ""
+        if title and not _SERVICE.match(title):
+            out.setdefault(title.lower(), (f"s{s['id']}", title))
+            continue
+        for m in s.get("modules") or []:
+            name = re.sub(r"(?i)\.(?:pdf|pptx?|docx?|odt|odp|djvu|zip|rar|mp4)$", "", _plain(m.get("name", "")).strip())
+            if m.get("modname") not in _READABLE or not m.get("uservisible", True):
+                continue
+            if re.match(r"(?i)\W*(?:лекция|тема)\b", name) or _LECTURES.search(_plain(s.get("name", ""))):
+                found = section_title({"name": name})
+                if found and not _SERVICE.match(found):
+                    out.setdefault(found.lower(), (f"m{m['id']}", found))
+    return list(out.values())
+
+
+def course_name(fullname: str) -> str:
+    """Название предмета без шифров групп, кодов направлений и годов."""
+    full = " ".join(_plain(fullname).split())
+    s = re.sub(r"\([^()]*\)|\[[^\]]*\]|\b\d{2}\.\d{2}\.\d{2}\b|\b20\d\d(?:\s*[-/–]\s*(?:20)?\d\d)?\b(?:\s*(?:уч\.?|учебный)\s*(?:год|г\.?))?"
+               r"|\b[А-ЯЁа-яё]{2,6}-\d{3,4}(?:-\d\d)*\b", " ", full)
+    s = " ".join(s.replace("_", " ").split()).strip(" -–—.,:;/|")
+    return (s if len(s) >= 3 else full)[:120]
+
+
+def term(start: int) -> str:
+    if not start:
+        return ""
+    d = datetime.fromtimestamp(start, topics.MSK)
+    return f"{'осень' if d.month >= 8 else 'весна'} {d.year}"
+
+
+def reason(e: Exception) -> str:
+    """Почему темы не загрузились, словами для студента."""
+    code = str(e)
+    if code == "invalidlogin":
+        return "Moodle не принял логин и пароль учётки."
+    if code in ("enablewsdescription", "servicenotavailable", "accessexception", "invalidtoken", "missingparam"):
+        return "Moodle ВятГУ не пускает к себе приложения: вход для них закрыт или нужен ключ доступа."
+    if code in ("ConnectError", "ConnectTimeout", "ReadTimeout", "ReadError", "RemoteProtocolError", "ProxyError"):
+        return "Moodle не отвечает с нашего сервера."
+    if code in ("HTTPStatusError", "JSONDecodeError"):
+        return "По адресу Moodle нет входа для приложений."
+    return "Moodle ответил ошибкой."
+
+
+def history_state() -> dict:
+    return {"state": _history["state"], "text": _history["text"]}
+
+
+def load_history() -> None:
+    """Темы всех курсов учётки. Каждый курс сохраняем сразу, поэтому граф наполняется по ходу загрузки."""
+    if time.time() < _history["next"]:
+        return
+    try:
+        if not _state["token"]:
+            _login()
+        courses = call("core_enrol_get_users_courses", userid=_state["user"])
+    except (MoodleError, KeyError, TypeError) as e:
+        log.warning("курсы Moodle не загрузились: %s", e)
+        _history.update(next=time.time() + 600, state="error", text=reason(e))
+        return
+    try:
+        plan = sorted({x["subject"] for x in schedule.for_group(config.MOODLE_GROUP)["lessons"]})
+    except LookupError:
+        plan = []
+    # предмет из расписания называем так же, как в расписании: у него общий цвет и общие темы
+    current = {c["id"]: s for s in plan if (c := pick_course(courses, s))}
+    count, failed = 0, 0
+    db = connect()
+    try:
+        for c in courses:
+            try:
+                found = course_topics(call("core_course_get_contents", courseid=c["id"]))
+            except (MoodleError, KeyError, TypeError) as e:  # один закрытый курс не мешает остальным
+                log.warning("курс %s не прочитан: %s", c.get("id"), e)
+                failed += 1
+                continue
+            begin = int(c.get("startdate") or 0)
+            count += len(found)
+            with tx(db):
+                for i, (item, title) in enumerate(found):
+                    topics.put_history(db, config.MOODLE_GROUP, c["id"], item, current.get(c["id"]) or course_name(c["fullname"]),
+                                       title, term(begin), begin + i, c["id"] in current)
+    finally:
+        db.close()
+    log.info("из Moodle: курсов %d, тем %d, не прочитано %d", len(courses), count, failed)
+    if count:
+        _history.update(next=time.time() + 6 * 3600, state="ok", text="")
+    else:
+        _history.update(next=time.time() + 600, state="empty", text="В Moodle у учётки нет курсов." if not courses else
+                        "Курсы в Moodle есть, но открыть их не получилось." if failed == len(courses) else
+                        "Курсы в Moodle есть, но названий тем в них не нашлось.")
 
 
 def choices(subject: str) -> list[str]:

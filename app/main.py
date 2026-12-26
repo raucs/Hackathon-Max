@@ -40,6 +40,7 @@ async def watch_moodle():
     while True:
         try:
             await asyncio.to_thread(moodle.sync)
+            await asyncio.to_thread(moodle.load_history)
         except Exception:  # одна неудача не должна остановить проверку до перезапуска
             logging.getLogger("moodle").exception("проход не удался")
         await asyncio.sleep(60)
@@ -564,9 +565,11 @@ def add_material(db, uid: int, subject: str, title: str, kind: str, body: str) -
 
 
 def shelf(db, uid: int) -> list[dict]:
-    rows = db.execute("SELECT m.*, t.start_at, t.end_at FROM shelf s JOIN materials m ON m.id=s.material_id"
+    rows = db.execute("SELECT m.*, t.start_at, t.end_at, MIN(h.ord) ord, h.term FROM shelf s JOIN materials m ON m.id=s.material_id"
                       " LEFT JOIN topic_copies c ON c.material_id=m.id AND c.user_id=s.user_id"
-                      " LEFT JOIN topics t ON t.id=c.topic_id WHERE s.user_id=? ORDER BY m.id", (uid,))
+                      " LEFT JOIN topics t ON t.id=c.topic_id"
+                      " LEFT JOIN moodle_copies k ON k.material_id=m.id AND k.user_id=s.user_id LEFT JOIN moodle_topics h ON h.id=k.topic_id"
+                      " WHERE s.user_id=? GROUP BY m.id ORDER BY m.id", (uid,))
     return [{**dict(r), "ai_questions": json.loads(r["ai_questions"])} for r in rows]
 
 
@@ -586,7 +589,7 @@ def one_material(db, uid: int, mid: int) -> dict:
 
 
 def room_for(db, uid: int, more: int = 1) -> None:
-    if db.execute("SELECT COUNT(*) c FROM shelf WHERE user_id=?", (uid,)).fetchone()["c"] + more > MAX_MATERIALS:
+    if topics.own_count(db, uid) + more > MAX_MATERIALS:
         raise HTTPException(409, f"В графе может быть до {MAX_MATERIALS} материалов")
 
 
@@ -607,13 +610,25 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
     if topics.waiting(db, u):
         with tx(db):
             topics.deliver(db, u, MAX_MATERIALS)
+    if topics.history_waiting(db, u):
+        with tx(db):
+            topics.deliver_history(db, u)
     items, lv = shelf(db, u["id"]), levels(db, u["id"])
     marks = {(r["a"], r["b"]): r["mark"] for r in db.execute("SELECT * FROM link_marks WHERE user_id=?", (u["id"],))}
     links, concepts = knowledge.build_links(items, marks)
     return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
-                       "level": lv.get(m["id"], ""), "empty": not m["body"],
+                       "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
                        "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
-            "links": links, "concepts": concepts}
+            "links": links, "concepts": concepts, "moodle": moodle_state(u)}
+
+
+def moodle_state(u) -> dict | None:
+    """Что с темами из Moodle. Показываем только тем, для кого они загружаются: в демо и у чужих групп None."""
+    if u["space"] != "real" or u["role"] != "student" or u["grp"] != config.MOODLE_GROUP or not config.MOODLE_GROUP:
+        return None
+    if not moodle.enabled():
+        return {"state": "off", "text": "Moodle не подключён: на сервере не указан его адрес."}
+    return moodle.history_state()
 
 
 @app.post("/api/materials")

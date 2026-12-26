@@ -111,8 +111,9 @@ def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[l
     bare = {m["id"] for m in items if not m["body"]}
     course: dict[str, list] = {}
     for m in items:
-        if m.get("start_at"):
-            course.setdefault(m["subject"], []).append((m["start_at"], m["id"]))
+        at = m.get("ord") or m.get("start_at")
+        if at:
+            course.setdefault(m["subject"], []).append((at, m["id"]))
     chain = {tuple(sorted((x[1], y[1]))) for row in course.values() for x, y in zip(sorted(row), sorted(row)[1:])}
     bags = {m["id"]: terms(m["title"], m["body"]) for m in items}
     df = Counter(t for bag in bags.values() for t in bag)
@@ -127,24 +128,30 @@ def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[l
               if t in by_title and by_title[t] != m["id"]}
 
     found = []
-    ids = [m["id"] for m in items]
-    for x, a in enumerate(ids):
-        for b in ids[x + 1:]:
-            key = (min(a, b), max(a, b))
-            small, large = sorted((vec[a], vec[b]), key=len)
-            parts = {t: v * large[t] for t, v in small.items() if t in large}
-            score = sum(parts.values())
-            why = _top(parts)
-            if key in manual or marks.get(key) == 1:
-                kind = "manual" if key in manual else "confirmed"
-            elif score >= LINK_MIN and (len(why) > 1 or why and {a, b} & bare):
-                kind = "auto"
-            elif key in chain:
-                kind, why = "course", []
-            else:
-                continue
-            if marks.get(key) != -1:
-                found.append({"a": key[0], "b": key[1], "kind": kind, "score": round(score, 3), "why": why})
+    # сравниваем только пары с общими понятиями: при сотнях тем перебор всех пар слишком долгий
+    who: dict[str, list[int]] = {}
+    for i, v in vec.items():
+        for t in v:
+            who.setdefault(t, []).append(i)
+    pairs = {(min(a, b), max(a, b)) for ids in who.values() for x, a in enumerate(ids) for b in ids[x + 1:]}
+    for key in sorted(pairs | chain | manual | {k for k, v in marks.items() if v == 1 and k[0] in vec and k[1] in vec}):
+        a, b = key
+        small, large = sorted((vec[a], vec[b]), key=len)
+        parts = {t: v * large[t] for t, v in small.items() if t in large}
+        score = sum(parts.values())
+        if score < LINK_MIN and key not in manual and marks.get(key) != 1 and key not in chain:
+            continue
+        why = _top(parts)
+        if key in manual or marks.get(key) == 1:
+            kind = "manual" if key in manual else "confirmed"
+        elif score >= LINK_MIN and (len(why) > 1 or why and {a, b} & bare):
+            kind = "auto"
+        elif key in chain:
+            kind, why = "course", []
+        else:
+            continue
+        if marks.get(key) != -1:
+            found.append({"a": key[0], "b": key[1], "kind": kind, "score": round(score, 3), "why": why})
     # у каждого материала оставляем самые сильные найденные связи, иначе граф превращается в клубок
     keep, used = [], Counter()
     for e in sorted(found, key=lambda e: (e["kind"] == "auto", -e["score"])):

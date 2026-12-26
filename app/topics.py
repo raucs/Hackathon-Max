@@ -8,7 +8,7 @@ import secrets
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import schedule
+from . import config, schedule
 
 MSK = timezone(timedelta(hours=3))
 KEY = "space=? AND grp=? AND day=? AND start=? AND subject=? AND sub=?"
@@ -60,14 +60,56 @@ def waiting(db, u) -> list:
     return [t for t in rows if schedule.is_mine(t, u["subgroup"], subs)]
 
 
+def _copy(db, u, subject: str, title: str, at: int) -> int:
+    """Пустая заготовка темы на графе. Если такая тема у студента уже есть, берём её, а не заводим вторую."""
+    old = db.execute("SELECT m.id FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? AND m.kind='lecture'"
+                     " AND m.subject=? AND m.title=?", (u["id"], subject, title)).fetchone()
+    if old:
+        return old["id"]
+    mid = db.execute("INSERT INTO materials(owner_id,code,subject,title,kind,body,created_at) VALUES(?,?,?,?,?,?,?)",
+                     (u["id"], secrets.token_urlsafe(12), subject, title, "lecture", "", at)).lastrowid
+    db.execute("INSERT INTO shelf VALUES(?,?,?)", (u["id"], mid, int(time.time())))
+    return mid
+
+
+def own_count(db, uid: int) -> int:
+    """Сколько материалов у студента, не считая тем, которые пришли из истории Moodle."""
+    return db.execute("SELECT COUNT(*) c FROM shelf s WHERE user_id=? AND NOT EXISTS"
+                      " (SELECT 1 FROM moodle_copies c WHERE c.user_id=s.user_id AND c.material_id=s.material_id)", (uid,)).fetchone()["c"]
+
+
 def deliver(db, u, limit: int) -> None:
     """Кладёт начавшиеся темы на граф. Удалённая студентом тема не возвращается. Вызывать внутри tx."""
-    have = db.execute("SELECT COUNT(*) c FROM shelf WHERE user_id=?", (u["id"],)).fetchone()["c"]
-    for t in waiting(db, u)[:max(0, limit - have)]:
-        mid = db.execute("INSERT INTO materials(owner_id,code,subject,title,kind,body,created_at) VALUES(?,?,?,?,?,?,?)",
-                         (u["id"], secrets.token_urlsafe(12), t["subject"], t["title"], "lecture", "", t["start_at"])).lastrowid
-        db.execute("INSERT INTO shelf VALUES(?,?,?)", (u["id"], mid, int(time.time())))
-        db.execute("INSERT INTO topic_copies VALUES(?,?,?)", (u["id"], t["id"], mid))
+    for t in waiting(db, u)[:max(0, limit - own_count(db, u["id"]))]:
+        db.execute("INSERT INTO topic_copies VALUES(?,?,?)", (u["id"], t["id"], _copy(db, u, t["subject"], t["title"], t["start_at"])))
+
+
+def put_history(db, grp: str, course: int, item: str, subject: str, title: str, term: str, order: int, wide: bool) -> None:
+    """Тема из курса Moodle. Переименованную в Moodle меняем и у студентов. Вызывать внутри tx."""
+    old = db.execute("SELECT * FROM moodle_topics WHERE grp=? AND course_id=? AND item=?", (grp, course, item)).fetchone()
+    if not old:
+        db.execute("INSERT INTO moodle_topics(grp,course_id,item,subject,title,term,ord,wide) VALUES(?,?,?,?,?,?,?,?)",
+                   (grp, course, item, subject, title, term, order, wide))
+        return
+    db.execute("UPDATE moodle_topics SET title=?, term=?, ord=?, wide=MAX(wide,?) WHERE id=?", (title, term, order, wide, old["id"]))
+    if old["title"] != title:
+        db.execute("UPDATE materials SET title=? WHERE title=? AND id IN (SELECT material_id FROM moodle_copies WHERE topic_id=?)",
+                   (title, old["title"], old["id"]))
+
+
+def history_waiting(db, u) -> list:
+    if u["space"] != "real" or not u["grp"] or u["role"] != "student":
+        return []
+    owner = bool(u["account"]) and u["account"] == config.VYATSU_LOGIN.lower()
+    return db.execute("SELECT * FROM moodle_topics t WHERE grp=? AND (wide OR ?) AND NOT EXISTS"
+                      " (SELECT 1 FROM moodle_copies c WHERE c.topic_id=t.id AND c.user_id=?) ORDER BY ord",
+                      (u["grp"], owner, u["id"])).fetchall()
+
+
+def deliver_history(db, u) -> None:
+    """Вызывать внутри tx."""
+    for t in history_waiting(db, u):
+        db.execute("INSERT INTO moodle_copies VALUES(?,?,?)", (u["id"], t["id"], _copy(db, u, t["subject"], t["title"], t["ord"])))
 
 
 def titles(db, space: str, grp: str) -> dict[tuple, dict]:

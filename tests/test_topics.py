@@ -274,3 +274,60 @@ def test_file_quota(c, plan, monkeypatch):
     monkeypatch.setitem(files.QUOTA, "demo", 0)
     assert c.post("/api/notices", headers=teacher, data={"text": "Методичка"},
                   files=[("attached", ("a.pdf", b"x"))]).status_code == 400
+
+
+def test_history_topics():
+    mod = lambda i, name, kind="resource": {"id": i, "name": name, "modname": kind}  # noqa: E731
+    got = moodle.course_topics([
+        section(0, "Общее") | {"id": 1, "modules": [mod(1, "Новости", "forum"), mod(2, "Лекция 1. Множества.pdf")]},
+        section(1, "Тема 1. Графы") | {"id": 2, "modules": [mod(3, "Лекция. Деревья")]},
+        section(2, "Лекции") | {"id": 3, "modules": [mod(4, "Автоматы.pptx"), mod(5, "Тест по автоматам", "quiz"), mod(6, "Список литературы")]},
+        section(3, "Практические занятия") | {"id": 4, "modules": [mod(7, "Задача 1")]},
+        section(4, "Информационная безопасность") | {"id": 5}, section(5, "Контроль версий") | {"id": 6}, section(6, "Итоговый контроль") | {"id": 7}])
+    assert [t for _, t in got] == ["Множества", "Графы", "Автоматы", "Информационная безопасность", "Контроль версий"]
+    assert moodle.course_name("Дискретная математика (ИВТб-1301) 09.03.01 2023/2024 уч. год") == "Дискретная математика"
+    assert moodle.term(topics.moment("2023-09-01", "10:00")) == "осень 2023"
+
+
+def test_history(c, plan, monkeypatch):
+    me = c.post("/api/login/account", json={"login": "stud000001", "password": "local-test", "init_data": init_data(41)}).json()["token"]
+    grp = c.get("/api/me", headers=head(me)).json()["grp"]
+    plan(lesson(subject="Математика"))
+    for k, v in {"MOODLE_GROUP": grp, "MOODLE_URL": "https://moodle.test", "MOODLE_TOKEN": "t", "VYATSU_LOGIN": "stud000001"}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(moodle, "_state", {"token": "t", "user": 7})
+    monkeypatch.setattr(moodle, "_history", {"next": 0.0, "state": "loading", "text": ""})
+    old = topics.moment("2023-09-01", "10:00")
+
+    def answer(function, **params):
+        if function == "core_enrol_get_users_courses":
+            return [{"id": 5, "fullname": "Математика 2026", "startdate": old + 9}, {"id": 6, "fullname": "Философия", "startdate": old}, {"id": 7, "fullname": "Закрытый"}]
+        if params["courseid"] == 7:
+            raise moodle.MoodleError("requireloginerror")
+        return [section(1, "Тема 1. Ряды" if params["courseid"] == 5 else "Стоики") | {"id": 1}, section(2, "Пределы и ряды") | {"id": 2}]
+    monkeypatch.setattr(moodle, "call", answer)
+    moodle.load_history()
+    g = c.get("/api/graph", headers=head(me)).json()
+    assert g["moodle"]["state"] == "ok"
+    assert {(n["subject"], n["title"], n["term"]) for n in g["nodes"] if n["subject"] in ("Математика", "Философия")} == {
+        ("Математика", "Ряды", "осень 2023"), ("Математика", "Пределы и ряды", "осень 2023"),
+        ("Философия", "Стоики", "осень 2023"), ("Философия", "Пределы и ряды", "осень 2023")}
+    # второй проход и второй запрос ничего не удваивают, удалённая тема не возвращается
+    gone = next(n["id"] for n in g["nodes"] if n["title"] == "Стоики")
+    c.delete(f"/api/materials/{gone}", headers=head(me))
+    moodle._history["next"] = 0
+    moodle.load_history()
+    assert len(c.get("/api/graph", headers=head(me)).json()["nodes"]) == len(g["nodes"]) - 1
+    # одногруппник получает только предметы из расписания
+    db = connect()
+    db.execute("INSERT INTO users(name,grp,account,created_at) VALUES('Другой',?, 'stud000099', 0)", (grp,))
+    u = db.execute("SELECT * FROM users WHERE account='stud000099'").fetchone()
+    assert {t["subject"] for t in topics.history_waiting(db, u)} == {"Математика"}
+    db.close()
+
+    def refuse(*a, **k):
+        raise moodle.MoodleError("invalidlogin")
+    monkeypatch.setattr(moodle, "call", refuse)
+    moodle._history["next"] = 0
+    moodle.load_history()
+    assert "логин" in c.get("/api/graph", headers=head(me)).json()["moodle"]["text"]

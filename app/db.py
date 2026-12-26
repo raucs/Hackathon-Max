@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS topic_copies(
   topic_id INTEGER NOT NULL REFERENCES topics ON DELETE CASCADE,
   material_id INTEGER REFERENCES materials ON DELETE SET NULL, PRIMARY KEY(user_id, topic_id));
 CREATE INDEX IF NOT EXISTS topic_copies_material ON topic_copies(material_id);
+-- Темы всех курсов Moodle за время учёбы. wide=1: предмет есть в расписании, тему видит вся группа,
+-- остальные курсы видит только владелец учётки, с которой они прочитаны
+CREATE TABLE IF NOT EXISTS moodle_topics(
+  id INTEGER PRIMARY KEY, grp TEXT NOT NULL, course_id INTEGER NOT NULL, item TEXT NOT NULL,
+  subject TEXT NOT NULL, title TEXT NOT NULL, term TEXT NOT NULL, ord INTEGER NOT NULL,
+  wide INTEGER NOT NULL, UNIQUE(grp, course_id, item));
+CREATE TABLE IF NOT EXISTS moodle_copies(
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES moodle_topics ON DELETE CASCADE,
+  material_id INTEGER REFERENCES materials ON DELETE SET NULL, PRIMARY KEY(user_id, topic_id));
+CREATE INDEX IF NOT EXISTS moodle_copies_material ON moodle_copies(material_id);
 -- Объявления преподавателя. to_person: одному студенту, 'user:5' или номер из эмулятора
 CREATE TABLE IF NOT EXISTS notices(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, author_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
