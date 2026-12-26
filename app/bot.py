@@ -1,0 +1,530 @@
+"""Чат-бот MAX: принимает события и отвечает на них.
+
+Бот ничего не присылает сам: каждое сообщение это ответ на команду, кнопку или добавление в чат. Рассылки
+и сервисные уведомления по правилам MAX (п. 1.5) требуют договора.
+
+В общем чате бот реагирует только на команды с «/» и на своё имя и показывает лишь то, что можно видеть
+всей группе: расписание и открытые приёмы без имён студентов. Чужие сообщения не хранит.
+"""
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import ssl
+import threading
+import time
+from collections import OrderedDict
+from datetime import date, timedelta
+
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
+
+from . import auth, chats, config, schedule, topics, univer
+from .db import connect
+
+log = logging.getLogger("bot")
+router = APIRouter()
+PATH = "/api/bot/webhook"
+EVENTS = ["bot_started", "message_created", "message_callback", "bot_added", "bot_removed"]
+COMMANDS = [("today", "Пары сегодня"), ("tomorrow", "Пары завтра"), ("now", "Что идёт сейчас"), ("queue", "Открытые приёмы"),
+            ("chat", "Чат моей группы"), ("find", "Поиск по справочнику"), ("group", "Выбрать группу"), ("help", "Что умеет бот")]
+WORDS = {"today": "сегодня расписание пары", "tomorrow": "завтра", "now": "сейчас", "queue": "приём прием приёмы приемы очередь",
+         "chat": "чат", "find": "найти справка поиск", "group": "группа привязать", "unlink": "отвязать",
+         "help": "помощь start начать старт привет меню"}
+ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
+DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+DIRECTORY = json.loads((config.ROOT / "app" / "directory.json").read_text(encoding="utf-8"))
+flood = auth.Limiter(30, 60)
+_seen: OrderedDict = OrderedDict()
+_lock = threading.Lock()
+_http: httpx.Client | None = None
+
+
+class ApiError(Exception):
+    pass
+
+
+# ---------- связь с MAX ----------
+def enabled() -> bool:
+    return bool(config.BOT_TOKEN and config.PUBLIC_URL.startswith("https://"))
+
+
+def secret() -> str:
+    """Секрет webhook выводим из токена, чтобы не заводить ещё одну настройку."""
+    return hmac.new(config.BOT_TOKEN.encode(), b"webhook", hashlib.sha256).hexdigest()
+
+
+def call(method: str, path: str, **kwargs) -> dict:
+    global _http
+    if _http is None:
+        tls = ssl.create_default_context()
+        tls.load_verify_locations(config.ROOT / "app" / "max_root_ca.pem")  # сертификат API выдан центром Минцифры
+        _http = httpx.Client(base_url=config.MAX_API_URL, headers={"Authorization": config.BOT_TOKEN}, verify=tls, timeout=20)
+    for attempt in (1, 2):
+        try:
+            r = _http.request(method, path, **kwargs)
+        except httpx.HTTPError as e:
+            raise ApiError(f"{method} {path}: {type(e).__name__}") from e
+        if r.status_code != 429 or attempt == 2:
+            break
+        time.sleep(1)
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.is_error or body.get("success") is False:  # часть методов сообщает об ошибке с HTTP 200
+        raise ApiError(f"{method} {path}: {r.status_code} {body.get('code') or ''}")
+    return body
+
+
+def subscribe(fresh: bool) -> None:
+    """Подписка на события. fresh: при запуске ставим заново, вдруг сменился токен, а с ним и секрет."""
+    url = config.PUBLIC_URL + PATH
+    have = any(s.get("url") == url for s in call("GET", "/subscriptions").get("subscriptions") or [])
+    if have and not fresh:
+        return
+    if have:
+        call("DELETE", "/subscriptions", params={"url": url})
+    call("POST", "/subscriptions", json={"url": url, "secret": secret(), "update_types": EVENTS})
+    log.warning("бот подписан на события")
+    try:
+        call("PATCH", "/me/commands", json={"commands": [{"name": n, "description": d} for n, d in COMMANDS]})
+    except ApiError as e:
+        log.warning("список команд не обновлён: %s", e)
+
+
+async def keep_subscribed() -> None:
+    """MAX снимает подписку после восьми часов без ответа, поэтому раз в час проверяем её."""
+    fresh = True
+    while True:
+        try:
+            await asyncio.to_thread(subscribe, fresh)
+            fresh, pause = False, 3600
+        except Exception as e:  # сеть или MAX недоступны: сайт работает и без бота
+            log.warning("подписка бота не удалась: %s", e)
+            pause = 60
+        await asyncio.sleep(pause)
+
+
+def repeated(update: dict) -> bool:
+    """MAX повторяет событие, если не дождался ответа."""
+    key = hashlib.sha256(json.dumps(update, sort_keys=True).encode()).digest()
+    with _lock:
+        if key in _seen:
+            return True
+        _seen[key] = True
+        if len(_seen) > 10_000:
+            _seen.popitem(last=False)
+    return False
+
+
+@router.post(PATH)
+async def webhook(request: Request, jobs: BackgroundTasks, x_max_bot_api_secret: str = Header("")):
+    if not config.BOT_TOKEN or not hmac.compare_digest(x_max_bot_api_secret.encode(), secret().encode()):
+        raise HTTPException(403)
+    raw = b""
+    async for part in request.stream():
+        raw += part
+        if len(raw) > 1_000_000:
+            raise HTTPException(413)
+    try:
+        update = json.loads(raw)
+    except ValueError as e:
+        raise HTTPException(400) from e
+    if isinstance(update, dict) and not repeated(update):
+        jobs.add_task(handle, update)  # сначала отвечаем MAX, потом работаем
+    return {"ok": True}
+
+
+# ---------- кнопки ----------
+def cb(text: str, payload: str) -> dict:
+    return {"type": "callback", "text": text, "payload": payload}
+
+
+def app_button(text: str, payload: str = "") -> dict:
+    return {"type": "open_app", "text": text, "web_app": config.BOT_NAME, **({"payload": payload} if payload else {})}
+
+
+def menu(private: bool, extra: list | None = None) -> list[list[dict]]:
+    rows = list(extra or [])
+    rows += [[cb("Сегодня", "today"), cb("Завтра", "tomorrow")], [cb("Сейчас", "now"), cb("Приёмы", "queue")]]
+    if private:
+        rows.append([cb("Чат группы", "chat"), cb("Группа", "group")])
+    if config.BOT_NAME:
+        rows.append([app_button("Открыть ВятГУру")])
+    return rows
+
+
+def body(text: str, rows: list) -> dict:
+    # без format: названия предметов и чатов не должны превращаться в разметку
+    return {"text": text[:3900], "attachments": [{"type": "inline_keyboard", "payload": {"buttons": rows}}] if rows else []}
+
+
+def send(chat_id: int, text: str, rows: list) -> None:
+    call("POST", "/messages", params={"chat_id": chat_id}, json=body(text, rows))
+
+
+# ---------- события ----------
+def handle(update: dict) -> None:
+    db = connect()
+    try:
+        kind = update.get("update_type")
+        if kind == "bot_started":
+            who = person(db, update["user"])
+            send(update["chat_id"], *hello(who))
+        elif kind == "bot_added" and not update.get("is_channel"):
+            send(update["chat_id"], *added(db, update["chat_id"], update["user"]))
+        elif kind == "bot_removed":
+            forget(db, update["chat_id"])
+        elif kind == "message_created":
+            on_message(db, update["message"])
+        elif kind == "message_callback":
+            on_button(db, update["callback"], update.get("message"))
+    except ApiError as e:
+        log.warning("MAX не принял ответ: %s", e)
+    except Exception:  # одно плохое событие не должно мешать остальным
+        log.exception("событие %s не обработано", update.get("update_type"))
+    finally:
+        db.close()
+
+
+def calm(user_id) -> bool:
+    try:
+        flood.check(str(user_id))
+    except HTTPException:
+        return False
+    flood.add(str(user_id))
+    return True
+
+
+def on_message(db, m: dict) -> None:
+    sender, to = m.get("sender") or {}, m.get("recipient") or {}
+    text = " ".join(((m.get("body") or {}).get("text") or "").split())[:300]
+    if not sender or sender.get("is_bot") or not to.get("chat_id"):
+        return
+    if to.get("chat_type") == "dialog":
+        if calm(sender["user_id"]):
+            send(to["chat_id"], *private(db, person(db, sender), text or "help"))
+    elif to.get("chat_type") == "chat":
+        called = bool(config.BOT_NAME) and text.lower().startswith("@" + config.BOT_NAME.lower())
+        if called:
+            text = text[len(config.BOT_NAME) + 1:].strip(" ,:") or "help"
+        if not called and (not text.startswith("/") or split(text)[0] is None):
+            return  # обычный разговор или команда другого бота
+        if calm(sender["user_id"]):
+            send(to["chat_id"], *public(db, to["chat_id"], sender, text))
+
+
+def on_button(db, c: dict, m: dict | None) -> None:
+    to = (m or {}).get("recipient") or {}
+    if not calm(c["user"]["user_id"]):
+        answer = {"notification": "Слишком часто, подождите минуту"}
+    elif not to.get("chat_id"):
+        answer = {"notification": "Это сообщение устарело, напишите боту ещё раз"}
+    elif to.get("chat_type") == "dialog":
+        answer = {"message": body(*private(db, person(db, c["user"]), c.get("payload") or "help"))}
+    else:
+        payload = c.get("payload") or ""
+        # сообщение общее, поэтому кнопкам в чате разрешены только общие ответы
+        answer = {"message": body(*public(db, to["chat_id"], c["user"], "/" + payload))} if payload in ("today", "tomorrow", "now", "queue") else {
+            "notification": "Эта кнопка работает только в личке с ботом"}
+    call("POST", "/answers", params={"callback_id": c["callback_id"]}, json=answer)
+
+
+def split(text: str) -> tuple[str | None, str]:
+    """Команда и её хвост. None: первое слово не команда."""
+    word, _, rest = text.lstrip("/").partition(" ")
+    return ALIAS.get(word.lower().split("@")[0].strip(".,!?")), rest.strip()
+
+
+# ---------- личка ----------
+def person(db, user: dict):
+    """Тот же человек, что и в мини-приложении: ключ у обоих id профиля MAX."""
+    find = lambda: db.execute("SELECT * FROM users WHERE max_id=?", (str(user["user_id"]),)).fetchone()  # noqa: E731
+    row = find()
+    if not row:
+        name = " ".join(filter(None, (user.get("first_name"), user.get("last_name"))))[:80] or "Студент"
+        db.execute("INSERT INTO users(max_id,name,created_at) VALUES(?,?,?) ON CONFLICT(max_id) DO NOTHING",
+                   (str(user["user_id"]), name, int(time.time())))
+        row = find()
+    return row
+
+
+def hello(u) -> tuple[str, list]:
+    text = ("Это ВятГУру, студенческий проект для ВятГУ.\n\nЯ отвечаю на кнопки и сообщения:\n"
+            "• сегодня, завтра, сейчас или день недели: пары\n• приёмы: кто принимает и какая очередь\n• чат: ссылка на чат вашей группы\n"
+            "• любой вопрос: ищу в справочнике, например «справка в военкомат» или «корпус 5»\n\n"
+            "Сам я ничего не присылаю. Конспекты, граф и тесты в приложении.")
+    if not u["grp"]:
+        return text + "\n\nНапишите шифр группы, например ИВТб-1301.", menu(True)
+    return text + f"\n\nВаша группа: {u['grp']}.", menu(True)
+
+
+def private(db, u, text: str) -> tuple[str, list]:
+    if text.startswith(("grp:", "sub:")):
+        return choose(db, u, text)
+    cmd, rest = split(text)
+    if cmd == "help":
+        return hello(u)
+    if cmd == "find":
+        query = text if text.lower().startswith("справк") and rest else rest  # «справка в военкомат» ищем целиком
+        return search(query) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
+    if cmd == "group" and not rest:
+        return ask_group(u)
+    if cmd in ("today", "tomorrow", "now", "queue", "chat") and (not rest or text.startswith("/")):
+        if not u["grp"]:
+            return ask_group(u)
+        if cmd == "chat":
+            return my_chat(db, u)
+        if cmd == "queue":
+            return receptions(db, u["grp"], u)
+        return lessons(db, cmd, u["grp"], u)
+    day = next((i for i, d in enumerate(DAYS) if text.lower().removeprefix("в ").removeprefix("во ")[:5] == d[:5]), None)
+    if day is not None and " " not in text.lower().removeprefix("в ").removeprefix("во "):
+        return lessons(db, day, u["grp"], u) if u["grp"] else ask_group(u)
+    try:
+        found = chats.find_groups(rest if cmd == "group" else text)
+    except LookupError:
+        found = []
+    if len(found) == 1:
+        return choose(db, u, "grp:" + found[0])
+    if found:
+        return "Какая из них?", [[cb(g, "grp:" + g)] for g in found[:8]]
+    if cmd == "group":
+        return "Такой группы нет в расписании. Напишите шифр, например ИВТб-1301.", menu(True)
+    return search(text)
+
+
+def ask_group(u) -> tuple[str, list]:
+    now = f"Сейчас у вас {u['grp']}. " if u["grp"] else ""
+    return now + "Напишите шифр группы, например ИВТб-1301.", menu(True) if u["grp"] else []
+
+
+def choose(db, u, payload: str) -> tuple[str, list]:
+    what, value = payload[:4], payload[4:]
+    if what == "sub:":
+        if value in ("0", "1", "2", "3"):
+            db.execute("UPDATE users SET subgroup=? WHERE id=?", (int(value), u["id"]))
+        return "Запомнил. Что показать?", menu(True)
+    fixed = (auth.account_of(u) or {}).get("group")
+    if fixed and u["role"] != "teacher" and value != u["grp"]:
+        return f"Ваша группа {u['grp']} взята из учётки ВятГУ, сменить её нельзя.", menu(True)
+    try:
+        if value not in schedule.index():
+            return "Такой группы нет в расписании.", menu(True)
+    except LookupError as e:
+        return str(e), menu(True)
+    if value != u["grp"]:
+        db.execute("UPDATE users SET grp=?, subs='{}' WHERE id=?", (value, u["id"]))
+    if u["role"] == "teacher":
+        return f"Группа {value}. Что показать?", menu(True)
+    return f"Группа {value}. Какая у вас подгруппа?", [[cb(x, "sub:" + x) for x in "123"], [cb("Не делимся", "sub:0")]]
+
+
+def my_chat(db, u) -> tuple[str, list]:
+    rows, locked = chats.for_user(db, u)
+    if rows:
+        return f"Чат группы {u['grp']}. Ссылка только для своих, не пересылайте её.", menu(
+            True, [[{"type": "link", "text": chats.label(r)[:60], "url": r["link"]}] for r in rows[:5]])
+    if locked:
+        why = ("Ссылку видит преподаватель, у которого есть пары в этой группе." if u["role"] == "teacher" else
+               "Ссылку видят только студенты группы. Привяжите учётку ВятГУ в приложении: Профиль, «Привязать учётку».")
+        return f"Чат группы {u['grp']} есть. {why}", menu(True)
+    return f"Ссылку на чат группы {u['grp']} ещё не добавили.", menu(True)
+
+
+# ---------- общий чат ----------
+def added(db, chat_id: int, user: dict) -> tuple[str, list]:
+    row = register(db, chat_id, user)
+    ready = f"Этот чат привязан к группе {row['grp']}. " if row["grp"] else (
+        "Чтобы я знал, чья это группа, администратор ВятГУру пишет здесь /группа ИВТб-1301 или выбирает группу в приложении. ")
+    return ("Здравствуйте, я ВятГУру. " + ready + "\n\nСделайте меня администратором чата, иначе я не увижу команды. "
+            "Отвечаю только на сообщения с «/»: /сегодня, /завтра, /сейчас, /приём, /найти. Остальную переписку не храню.",
+            menu(False) if row["grp"] else [])
+
+
+def register(db, chat_id: int, user: dict):
+    """Находит или заводит строку чата. Название и ссылку берём у MAX, если он их отдаёт."""
+    find = lambda: db.execute("SELECT * FROM group_chats WHERE chat_id=?", (chat_id,)).fetchone()  # noqa: E731
+    row = find()
+    if row and row["grp"]:
+        return row
+    try:
+        info = call("GET", f"/chats/{chat_id}")
+    except ApiError as e:
+        log.warning("сведения о чате не получены: %s", e)
+        info = {}
+    title = (info.get("title") or "")[:80]
+    try:
+        link = chats.clean_link(info.get("link") or "")
+    except ValueError:
+        link = ""
+    known = db.execute("SELECT * FROM group_chats WHERE space='real' AND link=? AND link<>'' AND chat_id IS NULL", (link,)).fetchone()
+    if known:  # ссылку уже вписал администратор: это тот же чат
+        db.execute("DELETE FROM group_chats WHERE chat_id=?", (chat_id,))
+        db.execute("UPDATE group_chats SET chat_id=? WHERE id=?", (chat_id, known["id"]))
+        return find()
+    db.execute("INSERT INTO group_chats(chat_id,title,link,created_at) VALUES(?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET"
+               " title=excluded.title, link=CASE WHEN excluded.link='' THEN link ELSE excluded.link END",
+               (chat_id, title, link, int(time.time())))
+    if admin(db, user):  # администратор добавил бота в чат, в названии которого есть шифр группы
+        try:
+            db.execute("UPDATE group_chats SET grp=? WHERE chat_id=?", (chats.group_in(title), chat_id))
+        except LookupError:
+            pass
+    return find()
+
+
+def forget(db, chat_id: int) -> None:
+    """Бота убрали. Ссылка на чат остаётся верной, поэтому привязанную строку не удаляем."""
+    db.execute("DELETE FROM group_chats WHERE chat_id=? AND (grp='' OR link='')", (chat_id,))
+    db.execute("UPDATE group_chats SET chat_id=NULL WHERE chat_id=?", (chat_id,))
+
+
+def admin(db, user: dict) -> bool:
+    row = db.execute("SELECT * FROM users WHERE max_id=?", (str(user["user_id"]),)).fetchone()
+    return bool(row) and chats.is_admin(row)
+
+
+def public(db, chat_id: int, user: dict, text: str) -> tuple[str, list]:
+    cmd, rest = split(text)
+    row = register(db, chat_id, user)
+    if cmd == "group":
+        return bind(db, row, user, rest)
+    if cmd == "unlink":
+        if not admin(db, user):
+            return "Отвязать чат может администратор ВятГУру.", []
+        db.execute("UPDATE group_chats SET grp='' WHERE id=?", (row["id"],))
+        return "Чат отвязан от группы.", []
+    if cmd == "find":
+        return search(rest, False) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
+    if cmd == "chat":
+        return "Ссылки на чаты я даю только в личке.", []
+    if not row["grp"]:
+        return "Этот чат пока не привязан к группе. Администратор ВятГУру пишет здесь: /группа ИВТб-1301", []
+    if cmd == "queue":
+        return receptions(db, row["grp"], None)
+    if cmd in ("today", "tomorrow", "now"):
+        return lessons(db, cmd, row["grp"], None, row["subgroup"])
+    return f"Чат группы {row['grp']}. Команды: /сегодня, /завтра, /сейчас, /приём, /найти.", menu(False)
+
+
+def bind(db, row, user: dict, value: str) -> tuple[str, list]:
+    if not value:
+        return (f"Чат привязан к группе {row['grp']}." if row["grp"] else "Напишите шифр: /группа ИВТб-1301"), menu(False) if row["grp"] else []
+    try:
+        by_code = chats.group_by_code(value)
+        if by_code:
+            # код мог увидеть любой участник чата, поэтому увести им уже занятую группу нельзя
+            if db.execute("SELECT 1 FROM group_chats WHERE space='real' AND grp=? AND id<>?", (by_code, row["id"])).fetchone() or row["grp"]:
+                return "Чат у этой группы уже есть. Заменить его может администратор ВятГУру.", []
+            grp = by_code
+        elif admin(db, user):
+            grp = chats.one_group(value)
+        else:
+            return "Привязать чат может администратор ВятГУру или тот, кому он дал код: /группа КОД", []
+    except ValueError as e:
+        return f"Не получилось: {e}.", []
+    except LookupError as e:
+        return str(e), []
+    db.execute("UPDATE group_chats SET grp=? WHERE id=?", (grp, row["id"]))
+    note = "" if row["link"] else "\n\nСсылку на чат MAX мне не отдал, её вписывает администратор в приложении."
+    return f"Готово, это чат группы {grp}.{note}", menu(False)
+
+
+# ---------- ответы ----------
+def title_of(d: date) -> str:
+    return f"{DAYS[d.weekday()]}, {d.day} {MONTHS[d.month - 1]}"
+
+
+def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
+    """what: today, tomorrow, now или номер дня недели. u=None: ответ для общего чата."""
+    today, rows = schedule.today(), menu(u is not None)
+    day = today + timedelta(days=1 if what == "tomorrow" else 0 if isinstance(what, str) else (what - today.weekday()) % 7)
+    try:
+        s = schedule.for_group(grp, day)
+    except LookupError as e:
+        return str(e.args[0] if e.args else "Расписание сейчас недоступно"), rows
+    subs = json.loads(u["subs"]) if u else {}
+    teacher = u is not None and u["role"] == "teacher"
+    mine = [x for x in s["lessons"] if (univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"] if u else subgroup, subs))]
+    now, known = int(time.time()), topics.titles(db, "real", grp)
+
+    def show(x: dict) -> str:
+        about = [x["kind"], x["room"], "" if teacher else x["teacher"], f"подгруппа {x['sub']}" if x["sub"] else ""]
+        topic = known.get((x["date"], x["start"], x["subject"], x["sub"]))
+        return (f"{x['start']}–{x['end']}  {x['subject']}\n" + ", ".join(filter(None, about))
+                + (f"\nТема: {topic['title']}" if topic and topic["start_at"] <= now else ""))
+
+    if what == "now":
+        live = [x for x in mine if topics.moment(x["date"], x["start"]) <= now < topics.moment(x["date"], x["end"])]
+        later = [x for x in mine if topics.moment(x["date"], x["start"]) > now]
+        nearest = [x for x in later if (x["date"], x["start"]) == (later[0]["date"], later[0]["start"])]
+        text = "Сейчас идёт:\n\n" + "\n\n".join(map(show, live)) if live else "Сейчас пар нет."
+        if nearest:
+            d = date.fromisoformat(nearest[0]["date"])
+            text += f"\n\nДальше{'' if d == today else ', ' + title_of(d)}:\n\n" + "\n\n".join(map(show, nearest))
+        return f"{grp}\n{text}", rows
+    head = {"today": "Сегодня, ", "tomorrow": "Завтра, "}.get(what, "") + title_of(day)
+    if not s["from"] <= day.isoformat() <= s["to"]:
+        return f"{grp}\n{head}\n\nРасписания на этот день на сайте ВятГУ пока нет.", rows
+    found = [show(x) for x in mine if x["date"] == day.isoformat()]
+    return f"{grp}\n{head[0].upper() + head[1:]}\n\n" + ("\n\n".join(found) or ("Ваших пар нет." if teacher else "Пар нет.")), rows
+
+
+def receptions(db, grp: str, u) -> tuple[str, list]:
+    """Открытые приёмы группы. В общий чат имена и места в очереди не попадают."""
+    found = db.execute("SELECT * FROM receptions WHERE space='real' AND grp=? AND state<>'done' AND until_at>? ORDER BY until_at LIMIT 8",
+                       (grp, int(time.time()) - 3 * 3600)).fetchall()
+    if not found:
+        return f"{grp}\nОткрытых приёмов сейчас нет.", menu(u is not None)
+    parts, rows = [], []
+    for r in found:
+        left = db.execute("SELECT * FROM entries WHERE reception_id=? AND state<>'done' ORDER BY state='now' DESC, pos, id", (r["id"],)).fetchall()
+        until = time.strftime("%H:%M", time.gmtime(r["until_at"] + 3 * 3600))
+        state = {"signup": "идёт запись", "closed": "скоро жребий", "live": "приём идёт"}[r["state"]]
+        text = (f"{r['subject']}, {r['teacher']}\n{r['room']}, до {until}" + (f", подгруппа {r['subgroup']}" if r["subgroup"] else "")
+                + f"\nВ очереди {len(left)}, {state}")
+        place = next((i for i, e in enumerate(left, 1) if u is not None and e["user_id"] == u["id"]), 0)
+        if place:
+            text += "\nВы записаны" + ((": сейчас ваша очередь" if left[place - 1]["state"] == "now" else f": вы {place}-й по счёту")
+                                       if r["state"] == "live" else ", место решит жребий")
+        parts.append(text)
+        if config.BOT_NAME:
+            rows.append([app_button(f"Очередь: {r['subject']}"[:60], "q_" + r["code"])])
+    return f"{grp}\n\n" + "\n\n".join(parts), menu(u is not None, rows)
+
+
+def stems(text: str) -> list[str]:
+    words = re.findall(r"[а-яa-z0-9]+", text.lower().replace("ё", "е"))
+    return [w if w.isdigit() or len(w) < 5 else w[:max(4, len(w) - 2)] for w in words if w.isdigit() or len(w) > 2]
+
+
+def search(query: str, private_chat: bool = True) -> tuple[str, list]:
+    """Простой поиск по справочнику: сколько слов вопроса встретилось, вопрос и название весят больше описания."""
+    want, d = stems(query), DIRECTORY
+    places = {b["n"]: b["address"] for b in d["buildings"]}
+    cards = [(x["q"], f"{x['where']} {x['how']}", f"{x['q']}\n{x['where']}. {x['how']}\n{', '.join(x['phones'])}") for x in d["help"]]
+    cards += [(f"{f['name']} деканат факультет", f["institute"],
+               f"{f['name']}\nКорпус {f['building']}, {places.get(f['building'], '')}, каб. {f['room']}\n{f['phone']}\n{', '.join(f['email'])}")
+              for f in d["faculties"]]
+    cards += [(f"корпус {b['n']}", b["address"], f"Корпус {b['n']}\n{b['address']}\n{b['phone']}") for b in d["buildings"]]
+    cards += [(f"{f['name']} бланк заявление", "", f"Бланк: {f['name']}\n{f['url']}") for f in d["forms"]]
+
+    def score(card) -> float:
+        a, b = (re.findall(r"[а-яa-z0-9]+", s.lower().replace("ё", "е")) for s in card[:2])
+        hit = lambda w, words: w in words if w.isdigit() else any(x.startswith(w) for x in words)  # noqa: E731
+        got = [1 if hit(w, a) else 0.4 if hit(w, b) else 0 for w in want]
+        return sum(got) if sum(map(bool, got)) * 2 > len(want) else 0
+
+    ranked = sorted(((score(c), -i, c[2]) for i, c in enumerate(cards)), reverse=True)
+    best = [r for r in ranked[:3] if r[0] and r[0] >= ranked[0][0] * 0.8]
+    rows = menu(private_chat) if private_chat else []
+    if not best:
+        okr = d["okr"]
+        return ("В справочнике такого не нашёл. Попробуйте другими словами или спросите в отделе координации работы со студентами: "
+                f"{okr['phone']}, корпус {okr['building']}, {okr['room']}."), rows
+    return "\n\n".join(r[2].strip() for r in best) + "\n\nДанные с сайта ВятГУ, перед визитом позвоните.", rows

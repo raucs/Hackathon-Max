@@ -21,6 +21,14 @@ export const startParam = () =>
   app()?.initDataUnsafe?.start_param || new URLSearchParams(initData()).get('start_param') ||
   new URLSearchParams(location.search).get('startapp') || '';
 
+/** Чат открывается прямо в MAX. false: пусть ссылку откроет браузер. */
+export function openChat(url) {
+  const w = app();
+  if (!w?.openMaxLink) return false;
+  w.openMaxLink(url);
+  return true;
+}
+
 /** Обычные ссылки на скачивание в MAX не работают, там файл качает само приложение. false: пусть качает браузер. */
 export function download(url, name) {
   const w = app();

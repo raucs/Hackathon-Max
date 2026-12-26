@@ -47,17 +47,23 @@ def teachers() -> list[dict]:
 
 
 def everyone() -> dict:
-    return {"teachers": teachers(), "students": _rows("SELECT * FROM students ORDER BY id")}
+    return {"admins": _rows("SELECT * FROM admins ORDER BY id"), "teachers": teachers(), "students": _rows("SELECT * FROM students ORDER BY id")}
 
 
 def person(pid: str) -> dict | None:
     """Человек из эмулятора в виде, готовом для таблицы users."""
     for s in _rows("SELECT * FROM students WHERE id=?", pid):
         return {**s, "role": "student"}
+    for a in _rows("SELECT * FROM admins WHERE id=?", pid):  # права даёт is_admin, в остальном он видит то же, что студент
+        return {**a, "role": "student", "subgroup": 0}
     for t in teachers():
         if t["id"] == pid:
             return {"id": pid, "name": t["name"], "role": "teacher", "grp": t["groups"][0], "subgroup": 0}
     return None
+
+
+def is_admin(pid: str) -> bool:
+    return bool(pid) and bool(_rows("SELECT 1 FROM admins WHERE id=?", pid))
 
 
 def groups_of(u) -> list[str]:
