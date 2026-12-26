@@ -1,4 +1,4 @@
-"""Тестовые учётки для экспертов: student, starosta, teacher и admin.
+"""Тестовые учётки для экспертов: пять студентов, староста, четыре преподавателя и администратор.
 
 Показать:         python scripts/test_accounts.py     (недостающие добавит, выданные пароли не тронет)
 Сменить пароли:   python scripts/test_accounts.py --new
@@ -16,7 +16,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import auth, db, demo, univer  # noqa: E402
 
-TITLES = {"student": "Студент", "starosta": "Староста", "teacher": "Преподаватель", "admin": "Администратор"}
+TITLES = {"student": "Студент", "student2": "Студент", "student3": "Студент", "student4": "Студент", "student5": "Студент",
+          "starosta": "Староста", "teacher": "Преподаватель", "teacher2": "Преподаватель", "teacher3": "Преподаватель",
+          "teacher4": "Преподаватель", "admin": "Администратор"}
+# Ещё студенты трёх групп и преподаватели других предметов, номера из emulator.sql
+MORE = {"student2": "s103", "student3": "s104", "student4": "s201", "student5": "s301", "teacher2": "t2", "teacher3": "t3", "teacher4": "t4"}
 WORDS = "tiger panda zebra music pasta sunny magic berry fresh happy green robot rocket summer winter orange coffee garden".split()
 
 
@@ -25,7 +29,7 @@ def people() -> dict[str, str]:
     univer.init()
     found = {"student": demo.STUDENT, "teacher": demo.TEACHER, "admin": "a1"}
     elder = next((s["id"] for s in univer.students(demo.GROUP) if s.get("elder")), None)
-    return found | ({"starosta": elder} if elder else {})
+    return found | ({"starosta": elder} if elder else {}) | MORE
 
 
 def update(new: bool = False) -> dict[str, str]:
@@ -57,6 +61,9 @@ if __name__ == "__main__":
         switch_off()
         sys.exit("Тестовый вход отключён, демо-комнаты стёрты. Включить снова с новыми паролями: та же команда без --off")
     ready = update("--new" in sys.argv[1:])
+    who = people()
     for login, title in TITLES.items():
         if login in ready:
-            print(f"{title:14} логин {login:9} пароль {ready[login]}")
+            p = univer.person(who[login])
+            note = ", ".join(next(t["subjects"] for t in univer.teachers() if t["id"] == p["id"])) if p["role"] == "teacher" else p["grp"]
+            print(f"{title:14} логин {login:9} пароль {ready[login]:10} {p['name']}, {note}")

@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from app import auth, config, files, main, moodle, schedule, topics
+from app.demo import NOTICES as notices
 from app.db import connect
 from tests.test_api import c, demo, fresh_limits, head, init_data  # noqa: F401
 
@@ -41,17 +42,17 @@ def test_topic_comes_when_lesson_starts(c, plan):
     later = lesson(day=(schedule.today() + timedelta(days=1)).isoformat())
     current = lesson()
     plan(current, later)
-    assert put(c, student, current, "Предел функции").status_code == 403
+    assert put(c, student, current, "Ряды Фурье").status_code == 403
     assert put(c, teacher, lesson(subject="Нет такой"), "Предел").status_code == 404
     assert put(c, teacher, current, "Матрицы поворота").status_code == 200
-    assert put(c, teacher, later, "Предел функции").status_code == 200
+    assert put(c, teacher, later, "Ряды Фурье").status_code == 200
     g = nodes(c, student)
-    assert g["Матрицы поворота"]["live"] and g["Матрицы поворота"]["empty"] and "Предел функции" not in g
-    assert put(c, teacher, later, "Предел функции", at_once=True).status_code == 200
+    assert g["Матрицы поворота"]["live"] and g["Матрицы поворота"]["empty"] and "Ряды Фурье" not in g
+    assert put(c, teacher, later, "Ряды Фурье", at_once=True).status_code == 200
     g = c.get("/api/graph", headers=student).json()
     ids = {n["title"]: n["id"] for n in g["nodes"]}
     kinds = {(e["a"], e["b"]): e["kind"] for e in g["links"]}
-    assert kinds[tuple(sorted((ids["Матрицы поворота"], ids["Предел функции"])))] == "course"
+    assert kinds[tuple(sorted((ids["Матрицы поворота"], ids["Ряды Фурье"])))] == "course"
     assert "auto" in {e["kind"] for e in g["links"] if ids["Матрицы поворота"] in (e["a"], e["b"])}
     # чужая комната ничего не видит
     assert "Матрицы поворота" not in nodes(c, demo(c))
@@ -233,7 +234,7 @@ def test_notices(c, plan):
     second = {"Authorization": "Bearer " + c.post("/api/login/demo", json={"room": room, "person": "s102"}).json()["token"]}
     plan(lesson())
     texts = lambda who: [n["text"] for n in c.get("/api/notices", headers=who).json() if not n["read"]]  # noqa: E731
-    assert len(texts(first)) == 1  # объявление из заготовки
+    assert len(texts(first)) == len([n for n in notices if n[1] == "ИВТб-1301-06-00"])  # объявления из заготовки
     say = lambda who, **x: c.post("/api/notices", headers=who, data=x).status_code  # noqa: E731
     assert say(first, text="Всем привет") == 403
     assert say(teacher, text="Второй подгруппе", subgroup=2) == 200
@@ -266,7 +267,7 @@ def test_files_only_for_recipients(c, plan):
     assert send(teacher, "../../Методичка №1.pdf", page, subgroup=2).status_code == 200
     f = c.get("/api/notices", headers=second).json()[0]["files"][0]
     assert f["name"] == "Методичка №1.pdf" and f["size"] == len(page)
-    assert all(not n["files"] for n in c.get("/api/notices", headers=first).json())
+    assert all(f["name"] != "Методичка №1.pdf" for n in c.get("/api/notices", headers=first).json() for f in n["files"])
     r = c.get(f["url"])  # MAX качает файл сам, без заголовка входа
     assert r.content == page and r.headers["content-type"] == "application/octet-stream"
     assert r.headers["content-disposition"].startswith("attachment") and r.headers["x-content-type-options"] == "nosniff"

@@ -20,7 +20,7 @@ def test_links_cross_subjects_and_explained():
     assert frozenset(("Матрицы и операции над ними", "Массивы и вложенные циклы")) in titles(links)
     assert frozenset(("Рекурсия", "Кинематика точки")) not in titles(links)
     assert all(len(x["why"]) > 1 for x in links)
-    assert any(c["name"] == "система счисления" for c in concepts)
+    assert any(c["name"] == "стек вызовов" for c in concepts)
 
 
 def test_marks_and_wiki_links():

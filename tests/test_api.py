@@ -246,3 +246,17 @@ def test_reception_only_for_labs_and_practice(c, monkeypatch):
     new = lambda subject: c.post("/api/receptions", headers=u, json={"teacher": "Петров П.П.", "subject": subject, "room": "1-1", "minutes": 60}).status_code  # noqa: E731
     assert c.get("/api/receptions/subjects", headers=u).json() == ["Сети", "Физика"]
     assert [new(x) for x in ("История", "Выдуманный", "Физика", "Сети")] == [409, 409, 200, 200]
+
+
+def test_demo_is_filled(c):
+    """У каждого студента комнаты готовые конспекты и файлы своей группы, названия конспектов не повторяются."""
+    pairs = [(s, t) for s, t, _ in main.demo.NOTES]
+    assert len(pairs) == len(set(pairs)) and all(s and 40 <= len(b) for s, _, b in main.demo.NOTES)
+    first = demo(c)
+    room = c.get("/api/me", headers=first).json()["room"]
+    for pid in ("s101", "s201", "s301"):
+        who = {"Authorization": "Bearer " + c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"]}
+        assert len(c.get("/api/graph", headers=who).json()["nodes"]) == len(pairs)
+        f = [f for n in c.get("/api/notices", headers=who).json() for f in n["files"]]
+        assert f and all(c.get(x["url"]).content[:2] == b"PK" for x in f)
+    assert len(pairs) + 10 < main.DEMO_MATERIALS  # эксперту есть куда добавить свои

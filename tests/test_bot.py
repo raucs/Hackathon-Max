@@ -261,6 +261,8 @@ def test_script_keeps_given_passwords(monkeypatch):
         more = script.update()
         assert "starosta" in more and {k: more[k] for k in first} == first
         assert auth.check_test("starosta", more["starosta"]) == (True, "s102")
+        assert auth.check_test("student4", more["student4"]) == (True, "s201") and auth.check_test("teacher2", more["teacher2"]) == (True, "t2")
+        assert all(script.univer.person(pid) for pid in script.people().values())
         assert script.update() == more and script.update(new=True) != more
     finally:
         auth.TEST_CSV.unlink(missing_ok=True)

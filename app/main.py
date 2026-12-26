@@ -19,7 +19,7 @@ from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
 # пароли демо публичные, поэтому место, которое оно займёт, ограничено
-MAX_ROOMS, DEMO_MATERIALS, DEMO_TEXT = 1000, 40, 200_000_000
+MAX_ROOMS, DEMO_MATERIALS, DEMO_TEXT = 1000, 70, 200_000_000
 MAX_BODY = 64 * 1024 * 1024
 CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' data: blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'self'; "
@@ -250,11 +250,12 @@ def test_room(db, who: str) -> str:
     """У каждого эксперта своя комната: одна и та же для всех трёх тестовых учёток на его телефоне.
 
     Имя получается из секрета и профиля MAX или устройства: угадать чужую комнату нельзя, хранить их список не нужно.
+    С новой demo.VERSION комната тоже новая: иначе в старой не появятся добавленные конспекты и файлы.
     """
     drop_old_rooms(db)
     db.execute("INSERT OR IGNORE INTO cache VALUES('test_seed',?,?)", (secrets.token_hex(32), now()))
     seed = db.execute("SELECT value FROM cache WHERE key='test_seed'").fetchone()["value"]
-    space = "demo_" + base64.urlsafe_b64encode(hmac.digest(seed.encode(), who.encode(), "sha256")[:9]).decode()
+    space = "demo_" + base64.urlsafe_b64encode(hmac.digest(seed.encode(), f"{demo.VERSION}:{who}".encode(), "sha256")[:9]).decode()
     if not db.execute("SELECT 1 FROM users WHERE space=? AND person=?", (space, demo.TEACHER)).fetchone():
         db.execute("DELETE FROM users WHERE space=?", (space,))
         seed_demo(db, space)
@@ -299,11 +300,21 @@ def seed_demo(db, space: str) -> None:
         db.execute("INSERT INTO entries(reception_id,user_id,name,ticket,state) SELECT ?,id,name,?,? FROM users WHERE id=?",
                    (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
     seed_queue(db, space)
-    db.execute("INSERT INTO notices(space,author_id,author,grp,text,created_at) VALUES(?,?,?,?,?,?)",
-               (space, teacher, name, demo.GROUP, "Принесите на защиту отчёт и исходный код лабораторной.", now() - 1800))
+    seed_notices(db, space)
     # ссылка пустая: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
     db.execute("INSERT INTO group_chats(space,grp,title,created_at) VALUES(?,?,?,?)",
                (space, demo.GROUP, "Чат " + demo.GROUP.rsplit("-", 2)[0], now()))
+
+
+def seed_notices(db, space: str) -> None:
+    """Объявления с учебными файлами от разных преподавателей."""
+    for pid, grp, text, name, hours in demo.NOTICES:
+        author = db.execute("SELECT id FROM users WHERE space=? AND person=?", (space, pid)).fetchone()
+        uid = author["id"] if author else add_person(db, space, pid)
+        nid = db.execute("INSERT INTO notices(space,author_id,author,grp,text,created_at) VALUES(?,?,?,?,?,?)",
+                         (space, uid, univer.person(pid)["name"], grp, text, now() - int(hours * 3600))).lastrowid
+        data = (config.ROOT / "app" / "demo_files" / name).read_bytes()
+        db.execute("INSERT INTO notice_files(notice_id,code,name,size) VALUES(?,?,?,?)", (nid, files.save(data), name, len(data)))
 
 
 def seed_queue(db, space: str) -> None:
