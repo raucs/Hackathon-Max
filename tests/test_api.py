@@ -7,7 +7,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, config, main, queue, schedule, split
+from app import auth, config, files, main, queue, schedule, split
 from app.db import connect
 
 REAL_DEFENDED = split.defended
@@ -320,3 +320,29 @@ def test_reception_is_closed_for_strangers(c, monkeypatch):
     db.close()
     codes = lambda u: [x["code"] for x in c.get("/api/receptions", headers=u).json()]  # noqa: E731
     assert first["code"] not in codes(who("s103")) and first["code"] in codes(elder) and join(who("s103")) == 409
+
+
+def test_export_markdown(c):
+    mine, other = demo(c), demo(c)
+    body = "# Стек: LIFO?\n\nСтек — это структура данных, где последний вошёл и первый вышел. См. [[Очередь]]."
+    mid = c.post("/api/materials", json={"subject": "Программирование", "title": "Стек: LIFO?", "body": body}, headers=mine).json()["id"]
+    m = c.get(f"/api/materials/{mid}", headers=mine).json()
+    assert m["file"]["name"] == "Стек LIFO.md"
+    r = c.get(m["file"]["url"])  # MAX качает файл сам, без заголовка входа
+    assert r.status_code == 200 and quote("Стек LIFO.md") in r.headers["content-disposition"]
+    assert r.headers["content-disposition"].startswith("attachment") and r.headers["content-type"] == "application/octet-stream"
+    text = r.content.decode()
+    assert text.startswith("# Стек: LIFO?\n\nПредмет: Программирование\n\nСтек — это") and "[[Очередь]]" in text
+    _, _, _, num, uid, until, sign = m["file"]["url"].split("/")
+    stranger = c.get("/api/me", headers=other).json()["id"]
+    for bad in ((num, stranger, until, sign), (int(num) + 1, uid, until, sign), (num, uid, int(until) + 3600, sign), (num, uid, 1, sign)):
+        assert c.get("/api/export/{}/{}/{}/{}".format(*bad)).status_code == 403
+    assert c.get(f"/api/files/{num}/{uid}/{until}/{sign}").status_code == 403  # подпись конспекта не открывает файлы объявлений
+    assert c.get(f"/api/materials/{mid}", headers=other).status_code == 404
+    c.delete(f"/api/materials/{mid}", headers=mine)
+    assert c.get(m["file"]["url"]).status_code == 404
+
+
+def test_export_name():
+    assert files.note_name("../a\\b:*?\"<>|\n#[x]") == "a b x.md" and files.note_name("???") == "Конспект.md"
+    assert files.note_text("Т", "П", "# Тема\n\nтекст") == "# Т\n\nПредмет: П\n\n# Тема\n\nтекст\n"

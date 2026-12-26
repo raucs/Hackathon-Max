@@ -1,10 +1,11 @@
-"""Файлы к объявлениям. Лежат рядом с базой, на том же томе, под случайными именами без расширения.
+"""Файлы к объявлениям и выгрузка конспектов. Файлы лежат рядом с базой, на том же томе, под случайными именами без расширения.
 
 Скачивание идёт по подписанной ссылке: MAX на телефоне качает файл сам и заголовок входа не передаёт.
-Ссылка привязана к человеку, живёт не дольше двух часов, а доступ к объявлению проверяется ещё раз.
+Ссылка привязана к человеку, живёт не дольше двух часов, а доступ к объявлению или конспекту проверяется ещё раз.
 """
 import hashlib
 import hmac
+import re
 import secrets
 import shutil
 import time
@@ -70,7 +71,7 @@ def sweep(db) -> None:
             p.unlink(missing_ok=True)
 
 
-def _sign(db, *parts: int) -> str:
+def _sign(db, *parts: int | str) -> str:
     find = "SELECT value FROM cache WHERE key='files:secret'"
     if not db.execute(find).fetchone():
         db.execute("INSERT OR IGNORE INTO cache VALUES('files:secret',?,0)", (secrets.token_hex(32),))
@@ -85,3 +86,28 @@ def url(db, fid: int, uid: int) -> str:
 
 def check(db, fid: int, uid: int, until: int, sign: str) -> bool:
     return until > time.time() and hmac.compare_digest(sign.encode(), _sign(db, fid, uid, until).encode())
+
+
+def note_url(db, mid: int, uid: int) -> str:
+    until = (int(time.time()) // 3600 + 2) * 3600
+    return f"/api/export/{mid}/{uid}/{until}/{_sign(db, 'note', mid, uid, until)}"
+
+
+def note_check(db, mid: int, uid: int, until: int, sign: str) -> bool:
+    """Слово note в подписи не даёт открыть конспект по ссылке на файл с тем же номером и наоборот."""
+    return until > time.time() and hmac.compare_digest(sign.encode(), _sign(db, "note", mid, uid, until).encode())
+
+
+def note_name(title: str) -> str:
+    """Имя файла из названия темы, без знаков, которые не принимают Windows и Obsidian."""
+    name = re.sub(r'[\\/:*?"<>|#^\[\]]', " ", "".join(c if c.isprintable() else " " for c in title))
+    return (" ".join(name.split()).strip(". ") or "Конспект") + ".md"
+
+
+def note_text(title: str, subject: str, body: str) -> str:
+    """Конспект как файл Markdown. Название сверху не повторяем, если текст с него и начинается."""
+    title, body = " ".join(title.split()), body.replace("\r\n", "\n").strip()
+    first, _, rest = body.partition("\n")
+    if re.fullmatch(r"#\s+" + re.escape(title), first.strip(), re.I):
+        body = rest.strip()
+    return f"# {title}\n\nПредмет: {' '.join(subject.split())}\n\n{body}\n"

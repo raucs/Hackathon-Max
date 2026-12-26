@@ -565,7 +565,9 @@ function subjectSubs(sets) {
 // ---------- объявления ----------
 const when = ts => new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 const size = n => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} КБ` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
-const attached = n => n.files.map(f => h('a', { class: 'file', href: f.url, download: f.name, onclick: e => { if (max.download(new URL(f.url, location.origin).href, f.name)) e.preventDefault(); } },
+/** Свойства ссылки, которая сохраняет файл и в браузере, и внутри MAX. */
+const saveAs = f => ({ href: f.url, download: f.name, onclick: e => { if (max.download(new URL(f.url, location.origin).href, f.name)) e.preventDefault(); } });
+const attached = n => n.files.map(f => h('a', { class: 'file', ...saveAs(f) },
   icon('file'), h('span', {}, f.name), h('span', { class: 'soft small' }, size(f.size))));
 const noticeRow = (n, note, button) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), attached(n), h('p', { class: 'soft small' }, note)), button);
 const inbox = list => list.map(n => noticeRow(n, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`,
@@ -809,7 +811,8 @@ screens.material = {
     const wiki = name => { const n = g.nodes.find(x => x.title.toLowerCase() === name.split('/').pop().toLowerCase()); n ? go('material', { id: n.id }) : toast('Такого материала пока нет'); };
     return [backBtn(), h('span', { class: 'sub', css: { ...tint(m.subject), margin: '12px 0 0' } }, m.subject), h('h1', {}, m.title), h('p', { class: 'row small' }, node ? nodeTag(node) : null, !m.mine && h('span', { class: 'soft' }, 'вам поделились')),
       h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { scope = ''; go('graph', { id: m.id }); }),
-        m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link)))),
+        m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link))),
+        m.file && h('a', { class: 'btn', ...saveAs(m.file) }, 'Скачать .md')),
       near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
         near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
       h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),

@@ -8,9 +8,10 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -771,7 +772,20 @@ def upload(files: list[UploadFile], subject: str = Form(min_length=1, max_length
 def get_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
     m = one_material(db, u["id"], mid)
     return {"id": mid, "title": m["title"], "subject": m["subject"], "kind": m["kind"], "body": m["body"],
-            "mine": m["owner_id"] == u["id"], "versions": len(json.loads(m["versions"])), "link": link("m_" + m["code"], u["space"])}
+            "mine": m["owner_id"] == u["id"], "versions": len(json.loads(m["versions"])), "link": link("m_" + m["code"], u["space"]),
+            "file": {"name": files.note_name(m["title"]), "url": files.note_url(db, mid, u["id"])} if m["body"] else None}
+
+
+@app.get("/api/export/{mid}/{uid}/{until}/{sign}")
+def export_material(mid: int, uid: int, until: int, sign: str, db=Depends(get_db)):
+    """Конспект файлом Markdown. Входа здесь нет, потому что MAX качает файл сам: человека называет подпись."""
+    if not files.note_check(db, mid, uid, until, sign):
+        raise HTTPException(403, "Ссылка устарела. Откройте конспект в приложении ещё раз")
+    m = one_material(db, uid, mid)
+    if not m["body"]:
+        raise HTTPException(404, "Конспект пока пустой")
+    return Response(files.note_text(m["title"], m["subject"], m["body"]), media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(files.note_name(m['title']))}"})
 
 
 @app.patch("/api/materials/{mid}")
