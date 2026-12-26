@@ -91,6 +91,13 @@ async def guard(request: Request, call_next):
     return response
 
 
+@app.exception_handler(OverflowError)
+@app.exception_handler(UnicodeEncodeError)
+async def odd_value(_: Request, __: Exception):
+    """Число длиннее, чем хранит база, или обрывок символа: это ошибка в запросе, а не сбой сервера."""
+    return JSONResponse({"detail": "Проверьте, что поля заполнены верно"}, 400)
+
+
 def now() -> int:
     return int(time.time())
 
@@ -336,12 +343,24 @@ def seat(db, space: str, pid: str, who: str) -> str:
                                               " WHERE u.space=? AND r.until_at>?", (space, now()))}
     free = [x for x in univer.students(p["grp"]) if x["id"] not in taken and not univer.is_elder(x["id"], p["grp"])]
     free.sort(key=lambda x: (x["id"] in given, x["id"] in queued, x["subgroup"] != p["subgroup"], x["id"]))
-    return free[0]["id"] if free else pid
+    if free:
+        return free[0]["id"]
+    # вход помнится неделю, поэтому места держат и те, кто давно ушёл: отдаём место того, кто вошёл раньше всех
+    return longest_ago(db, space, [x["id"] for x in univer.students(p["grp"]) if not univer.is_elder(x["id"], p["grp"])])
+
+
+def longest_ago(db, space: str, ids: list[str]) -> str:
+    """За кого в этой комнате дольше всего никто не входил."""
+    at = {r["person"]: r["at"] for r in db.execute("SELECT u.person, MAX(s.rowid) at FROM sessions s JOIN users u ON u.id=s.user_id"
+                                                   " WHERE u.space=? GROUP BY u.person", (space,))}
+    return min(ids, key=lambda i: at.get(i, 0))
 
 
 @app.post("/api/login/test")
 def login_test(u=Depends(chats.admin), db=Depends(get_db)):
     """Администратор с телефона переходит в тестовую комнату без пароля. Его привязка к MAX не меняется."""
+    if u["space"] != "real":  # администратором в демо может стать любой гость, а этот вход даёт право сбросить общую комнату
+        raise HTTPException(403, "Это может только настоящий администратор")
     with tx(db):
         return {"token": auth.new_session(db, enter_room(db, test_room(db), demo.TEACHER), auth.device_mark("max:" + str(u["max_id"] or u["id"])), "a1")}
 
@@ -350,11 +369,10 @@ def free_student(db, space: str) -> str:
     """Каждому гостю комнаты свой студент: сначала те, кого в ней ещё нет, потом те, за кого никто не вошёл."""
     here = {r["person"]: r["busy"] for r in db.execute(
         "SELECT person, EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=u.id) busy FROM users u WHERE space=?", (space,))}
-    ids = [p["id"] for p in univer.students(demo.GROUP)]
+    # права старосты по ссылке случайно не достаются: он один на группу, и выбирают его сами
+    ids = [p["id"] for p in univer.students(demo.GROUP) if not univer.is_elder(p["id"], demo.GROUP)]
     found = [i for i in ids if i not in here] + [i for i in ids if not here.get(i, 1)]
-    if not found:
-        raise HTTPException(409, "В этой демо-комнате заняты все студенты, откройте новую")
-    return found[0]
+    return found[0] if found else longest_ago(db, space, ids)
 
 
 def add_person(db, space: str, pid: str) -> int:
@@ -641,7 +659,7 @@ def recipients(db, u) -> list[dict]:
     if u["space"] != "real":
         return [{"id": x["id"], "name": x["name"], "subgroup": x["subgroup"]} for x in univer.students(u["grp"])]
     return [{"id": f"user:{r['id']}", "name": r["name"], "subgroup": r["subgroup"]} for r in db.execute(
-        "SELECT id, name, subgroup FROM users WHERE space='real' AND grp=? AND role='student' AND account IS NOT NULL ORDER BY name", (u["grp"],))]
+        "SELECT * FROM users WHERE space='real' AND grp=? AND role='student' AND account IS NOT NULL ORDER BY name", (u["grp"],)) if chats.confirmed(r)]
 
 
 def in_group(u, grp: str) -> dict:
@@ -665,8 +683,8 @@ def own_group(u) -> None:
 
 def notices_for(db, u, nid: int | None = None) -> list[dict]:
     """Студенту объявления его группы, подгруппы и личные, преподавателю его собственные."""
-    if u["role"] == "student" and u["space"] == "real" and not u["account"]:
-        return []  # группу без учётки можно выбрать любую, поэтому чужих объявлений и файлов не показываем
+    if u["role"] == "student" and not chats.confirmed(u):
+        return []  # группу, которой нет в учётке, можно выбрать любую, поэтому чужих объявлений и файлов не показываем
     if u["role"] == "teacher":
         where, args = "author_id=? AND (grp=? OR ?)", [u["id"], u["grp"], nid is not None]
     else:
@@ -1040,6 +1058,7 @@ class Number(BaseModel):
     number: str = Field(pattern=r"^\d{1,18}$")
 
 
+OVERTIME = 3 * 3600  # на столько начатый приём может затянуться, потом считаем, что его забыли завершить
 FOR_GROUP = "(grp=? OR instr(grps, ','||?||',')>0)"  # приём для этой группы, своей или в числе нескольких
 
 
@@ -1087,7 +1106,7 @@ def refusal(r: dict, u) -> tuple[int, str] | None:
     mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
     if r["subgroup"] and mine != r["subgroup"]:
         return 403, f"Этот приём для подгруппы {r['subgroup']}. Свою подгруппу можно сменить в расписании"
-    if r["state"] == "signup" and r["until_at"] <= now():
+    if r["until_at"] <= now() - (OVERTIME if r["state"] == "live" else 0) and r["state"] != "closed":
         return 409, "Время приёма вышло"
     if r["state"] == "closed":
         return 409, "Список закрыт, сейчас будет жребий. Записаться можно сразу после него"
@@ -1107,6 +1126,19 @@ def public(db, r: dict, u) -> dict:
                          "late": e["late"], "unknown": bool(e["unknown"]), "state": e["state"], "drawn_pos": e["drawn_pos"],
                          "me": e["user_id"] == u["id"]} for e in entries]}
     return out
+
+
+def previous(db, r: dict, grp: str) -> int:
+    """Прошлый приём этого преподавателя у группы. Забытый и не завершённый тоже считается, а пустой, открытый по ошибке, нет.
+
+    Имя сверяем по инициалам: преподаватель записан полностью, а староста выбирает его из расписания.
+    """
+    for old in db.execute(f"""SELECT id, teacher FROM receptions r WHERE space=? AND {FOR_GROUP} AND subject=? AND id<?
+            AND (state='done' OR state='live' AND until_at<=?) AND EXISTS(SELECT 1 FROM entries e WHERE e.reception_id=r.id)
+            ORDER BY id DESC""", (r["space"], grp, grp, r["subject"], r["id"], now() - OVERTIME)):
+        if univer.initials(old["teacher"]) == univer.initials(r["teacher"]):
+            return old["id"]
+    return 0
 
 
 def advance(db, rid: int) -> None:
@@ -1129,7 +1161,7 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
         f" FROM receptions r WHERE space=? AND ({FOR_GROUP} OR host_id=?) AND state<>'done'"
         # начатый приём может затянуться, а просроченную запись видит только тот, кто её открыл
         " AND (until_at>? OR until_at>? AND (state<>'signup' OR host_id=?)) ORDER BY until_at",
-        (u["id"], u["space"], u["grp"], u["grp"], u["id"], now(), now() - 3 * 3600, u["id"])).fetchall()
+        (u["id"], u["space"], u["grp"], u["grp"], u["id"], now(), now() - OVERTIME, u["id"])).fetchall()
     if u["role"] == "student":  # приём другой подгруппы не показываем: записаться на него нельзя
         subs = json.loads(u["subs"])
         rows = [r for r in rows if r["joined"] or r["host_id"] == u["id"] or not r["subgroup"] or subs.get(r["subject"], u["subgroup"]) == r["subgroup"]]
@@ -1282,10 +1314,9 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
             db.execute("UPDATE receptions SET state='closed' WHERE id=?", (r["id"],))
             # кого в прошлый раз не успели принять не по их вине, идут первыми
             for grp in groups_in(r):  # у каждой группы свой прошлый приём
-                db.execute(f"""UPDATE entries SET prio=1 WHERE reception_id=? AND user_id IN (
-                    SELECT e.user_id FROM entries e JOIN users u ON u.id=e.user_id WHERE u.grp=? AND e.state<>'done' AND e.late=0 AND e.reception_id=(
-                      SELECT id FROM receptions WHERE space=? AND {FOR_GROUP} AND subject=? AND teacher=? AND state='done' AND id<?
-                      ORDER BY id DESC LIMIT 1))""", (r["id"], grp, r["space"], grp, grp, r["subject"], r["teacher"], r["id"]))
+                db.execute("""UPDATE entries SET prio=1 WHERE reception_id=? AND user_id IN (
+                    SELECT e.user_id FROM entries e JOIN users u ON u.id=e.user_id WHERE u.grp=? AND e.state<>'done' AND e.late=0 AND e.reception_id=?)""",
+                           (r["id"], grp, previous(db, r, grp)))
         elif action == "leave":
             if r["state"] == "closed":
                 raise HTTPException(409, "Список закрыт. Выйти можно после жребия")

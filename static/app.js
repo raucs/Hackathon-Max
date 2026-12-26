@@ -259,7 +259,7 @@ const testForm = () => {
       const { instead } = await signIn('account', { login: login.value, password: password.value, init_data: max.initData(), device: device() });
       d.close();
       await enter();
-      if (instead) sheet(`Вы вошли как ${me.name}`, h('p', {}, `${instead}: за этого студента уже вошли с другого телефона. Вам достался свободный студент той же группы, ${me.grp}.`));
+      if (instead) sheet(`Вы вошли как ${me.name}`, h('p', {}, `${instead}: за этого студента уже вошли с другого телефона. Вам достался другой студент той же группы, ${me.grp}.`));
     }) }, h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password), h('button', { class: 'btn main wide' }, 'Войти')));
 };
 const testBtn = () => cfg.test && btn('Тестовый вход для экспертов', testForm, 'wide');

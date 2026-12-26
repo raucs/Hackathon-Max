@@ -10,6 +10,7 @@ from pptx import Presentation
 
 MAX_FILE = 20 * 1024 * 1024
 MAX_UNPACKED = 200 * 1024 * 1024
+MAX_XML = 30 * 1024 * 1024  # разметка целиком разворачивается в памяти, поэтому её предел ниже, чем у картинок
 MAX_TEXT = 200_000
 MAX_PAGES = 200
 KINDS = {".md": "note", ".txt": "note", ".pptx": "slides", ".pdf": "doc", ".docx": "doc"}
@@ -17,7 +18,8 @@ KINDS = {".md": "note", ".txt": "note", ".pptx": "slides", ".pdf": "doc", ".docx
 
 def _check_zip(data: bytes) -> None:
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED:
+        parts = z.infolist()
+        if sum(i.file_size for i in parts) > MAX_UNPACKED or sum(i.file_size for i in parts if i.filename.lower().endswith((".xml", ".rels"))) > MAX_XML:
             raise ValueError("Файл слишком большой после распаковки")
 
 

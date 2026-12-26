@@ -222,10 +222,12 @@ def test_demo_teacher_from_emulator(c, plan):
 
 
 def test_each_guest_is_a_new_student(c):
-    room = c.get("/api/me", headers=demo(c)).json()["room"]
-    names = [c.get("/api/me", headers=demo(c, room)).json()["name"] for _ in range(7)]
-    assert len(set(names)) == 7
-    assert c.post("/api/login/demo", json={"room": room}).status_code == 409
+    """Пока есть свободные, студенты не повторяются. Потом ссылка всё равно открывается: место отдаёт вошедший раньше всех."""
+    first = c.get("/api/me", headers=demo(c)).json()
+    ids = [c.get("/api/me", headers=demo(c, first["room"])).json() for _ in range(9)]
+    assert len({x["person"] for x in [first, *ids[:6]]}) == 7
+    assert [x["person"] for x in ids[6:]] == [first["person"], ids[0]["person"], ids[1]["person"]]
+    assert not any(x["elder"] for x in ids)  # старостой по ссылке случайно не становятся
 
 
 def test_notices(c, plan):
