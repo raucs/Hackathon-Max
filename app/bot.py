@@ -517,9 +517,11 @@ def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     parts, rows = [], []
     for r in found:
         left = db.execute("SELECT * FROM entries WHERE reception_id=? AND state<>'done' ORDER BY state='now' DESC, pos, id", (r["id"],)).fetchall()
-        until = time.strftime("%H:%M", time.gmtime(r["until_at"] + 3 * 3600))
+        until = "до " + time.strftime("%H:%M", time.gmtime(r["until_at"] + 3 * 3600))
+        if r["start_at"] > time.time():
+            until = time.strftime("%d.%m в %H:%M, ", time.gmtime(r["start_at"] + 3 * 3600)) + until
         state = {"signup": "идёт запись", "closed": "скоро жребий", "live": "приём идёт"}[r["state"]]
-        text = (f"{r['subject']}, {r['teacher']}\n{r['room']}, до {until}" + (f", подгруппа {r['subgroup']}" if r["subgroup"] else "")
+        text = (f"{r['subject']}, {r['teacher']}\n{r['room']}, {until}" + (f", подгруппа {r['subgroup']}" if r["subgroup"] else "")
                 + f"\nВ очереди {len(left)}, {state}")
         place = next((i for i, e in enumerate(left, 1) if u is not None and e["user_id"] == u["id"]), 0)
         if place:

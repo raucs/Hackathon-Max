@@ -140,7 +140,7 @@ def test_demo_rooms_are_isolated(c):
     assert len(room) == 17 and c.get("/api/me", headers=demo(c, room)).json()["room"] == room
     mid = c.get("/api/graph", headers=a).json()["nodes"][0]["id"]
     m = c.get(f"/api/materials/{mid}", headers=a).json()
-    code = m["link"].split("m_", 1)[1]
+    code = m["link"].split(room + "m_", 1)[1]
     assert c.get(f"/api/materials/{mid}", headers=b).status_code == 404
     assert c.get("/api/shared/" + code, headers=b).status_code == 404
     guest = demo(c, room)
@@ -469,3 +469,22 @@ def test_teacher_writes_to_chosen_group(c, monkeypatch):
     assert say(t, text="Не моя группа", grp="ИВТб-1303-06-00") == 403 and say(who("s101"), text="Я студент", grp=b) == 403
     assert "Только второй" not in c.get(f"/api/notices?grp={b}", headers=who("s101")).text  # студенту чужая группа не открывается
     assert c.get("/api/me", headers=t).json()["grp"] == a
+
+
+def test_planned_reception(c):
+    from datetime import datetime, timedelta
+    from app.topics import MSK
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
+    t, s, later = who("t1"), who("s201"), datetime.now(MSK) + timedelta(days=2)
+    new = lambda **x: c.post("/api/receptions", headers=t, json={"teacher": "Любой", "subject": "Сети", "room": "1-1", "minutes": 60, "groups": ["ИВТб-1302-06-00"], **x})  # noqa: E731
+    at = lambda d: {"day": d.date().isoformat(), "start": d.strftime("%H:%M")}  # noqa: E731
+    for bad in (at(later - timedelta(days=3)), at(later + timedelta(days=200)), {"day": at(later)["day"]}, {"start": "10:00"}, {**at(later), "start": "25:00"}):
+        assert new(**bad).status_code == 400, bad
+    code = new(**at(later)).json()["code"]
+    seen = next(r for r in c.get("/api/receptions", headers=s).json() if r["code"] == code)
+    assert seen["start_at"] == int(later.replace(second=0, microsecond=0).timestamp()) and seen["until_at"] == seen["start_at"] + 3600
+    assert c.post(f"/api/receptions/{code}/join", json={}, headers=s).status_code == 200  # запись открыта заранее
+    assert new().json()["code"] != code  # начать сейчас запланированный не мешает
+    assert new(**at(later + timedelta(minutes=30))).json() == {"code": code, "existing": True}  # пересекается по времени
+    assert new(**at(later + timedelta(minutes=61))).json()["code"] != code

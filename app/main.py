@@ -315,7 +315,7 @@ def test_room(db) -> str:
         clear_room(db, space)
         seed_demo(db, space)
     # новую очередь заводим, когда вышло время прежней: завершённая на показе не должна сразу сменяться другой
-    elif not db.execute("SELECT 1 FROM receptions WHERE space=? AND until_at>?", (space, now())).fetchone():
+    elif not db.execute("SELECT 1 FROM receptions WHERE space=? AND until_at>? AND start_at<=?", (space, now(), now())).fetchone():
         seed_queue(db, space)
     return space
 
@@ -990,6 +990,8 @@ class NewReception(BaseModel):
     minutes: int = Field(ge=10, le=600)
     subgroup: int = Field(0, ge=0, le=9)
     grp: str = Field("", max_length=40)
+    day: date | None = None  # запланированный приём: дата и время по Кирову. Пусто: принимаем сейчас
+    start: str = Field("", pattern=r"^(\d\d:\d\d)?$")
     groups: list[Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[^,]+$")]] = Field([], max_length=20)  # одна очередь на несколько групп
 
 
@@ -1057,7 +1059,7 @@ def refusal(r: dict, u) -> tuple[int, str] | None:
 
 def public(db, r: dict, u) -> dict:
     entries, grps = line(db, r["id"]), groups_in(r)
-    out = {k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "grp", "subgroup",
+    out = {k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "until_at", "state", "grp", "subgroup",
                              "commitment", "number")}
     # до жребия порядок записи не показываем как очередь: сортируем по имени
     if r["state"] in ("signup", "closed"):
@@ -1094,7 +1096,7 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
     if u["role"] == "student":  # приём другой подгруппы не показываем: записаться на него нельзя
         subs = json.loads(u["subs"])
         rows = [r for r in rows if r["joined"] or r["host_id"] == u["id"] or not r["subgroup"] or subs.get(r["subject"], u["subgroup"]) == r["subgroup"]]
-    return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "subgroup", "waiting")},
+    return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "until_at", "state", "subgroup", "waiting")},
              "groups": groups_in(r), "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
 
 
@@ -1140,6 +1142,17 @@ def reception_groups(u=Depends(opener)):
 
 @app.post("/api/receptions")
 def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
+    begin = 0
+    if x.day or x.start:
+        try:
+            begin = topics.moment(x.day.isoformat(), x.start)
+        except (AttributeError, ValueError) as e:
+            raise HTTPException(400, "Укажите дату и время приёма") from e
+        if begin <= now():
+            raise HTTPException(400, "Это время уже прошло. Выберите будущее или начните сейчас")
+        if begin > now() + 90 * 86400:
+            raise HTTPException(400, "Запланировать приём можно не дальше чем на три месяца")
+    until = (begin or now()) + x.minutes * 60
     grps = list(dict.fromkeys(x.groups)) or [x.grp or u["grp"]]
     if u["role"] == "teacher":  # назваться другим преподавателем нельзя
         x.teacher = u["name"] if u["space"] != "real" else u["person"]
@@ -1166,6 +1179,8 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
             has = groups_in(old)
             if univer.initials(old["teacher"]) != univer.initials(x.teacher) or not set(has) & set(grps):
                 continue
+            if until <= (old["start_at"] or old["created_at"]) or old["until_at"] <= (begin or now()):
+                continue  # другое время, значит другой приём: сегодняшний не мешает запланировать следующий
             if set(grps) <= set(has):
                 return {"code": old["code"], "existing": True}
             # приём для одной группы расширяем до нескольких, пока идёт запись: порядок ещё не определён, никто ничего не теряет
@@ -1173,14 +1188,16 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
                 raise HTTPException(409, f"По этому предмету уже открыт приём: {short(has)}. Завершите его или выберите другую группу")
             both = sorted({*has, *grps})
             db.execute("UPDATE receptions SET grp=?, grps=?, room=?, until_at=? WHERE id=?",
-                       (both[0], f",{','.join(both)},", x.room.strip(), max(old["until_at"], now() + x.minutes * 60), old["id"]))
+                       (both[0], f",{','.join(both)},", x.room.strip(), max(old["until_at"], until), old["id"]))
             return {"code": old["code"], "added": short([g for g in both if g not in has])}
         active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
                             (u["id"], now())).fetchone()["c"]
         if active >= 5:
             raise HTTPException(409, "У вас уже пять открытых приёмов, завершите лишние")
         rid = add_reception(db, u["space"], u["id"], u["role"] == "teacher", grps[0], x.subgroup, x.teacher.strip(),
-                            x.subject.strip(), x.room.strip(), now() + x.minutes * 60)
+                            x.subject.strip(), x.room.strip(), until)
+        if begin:
+            db.execute("UPDATE receptions SET start_at=? WHERE id=?", (begin, rid))
         if len(grps) > 1:
             db.execute("UPDATE receptions SET grps=? WHERE id=?", (f",{','.join(grps)},", rid))
     return {"code": db.execute("SELECT code FROM receptions WHERE id=?", (rid,)).fetchone()["code"]}

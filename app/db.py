@@ -113,6 +113,8 @@ def init() -> None:
     for table, column, default in (("receptions", "grps", ""), ("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
         if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
+    if "start_at" not in {r["name"] for r in db.execute("PRAGMA table_info(receptions)")}:
+        db.execute("ALTER TABLE receptions ADD COLUMN start_at INTEGER NOT NULL DEFAULT 0")  # 0: начали сразу, как открыли
     db.close()
 
 
