@@ -38,7 +38,6 @@ Python, FastAPI, SQLite и обычные HTML, CSS, JS без сборки. Н�
 | FastAPI, python-pptx, python-docx, pdfplumber, pymorphy3 | сервер, чтение файлов, разбор русских слов | MIT |
 | Uvicorn, HTTPX | веб-сервер, запросы к сайту ВятГУ | BSD-3-Clause |
 | python-multipart | приём файлов | Apache-2.0 |
-| Шрифт Unbounded | заголовки | [OFL 1.1](static/unbounded-LICENSE.txt) |
 | MAX Bridge | работа внутри MAX, загружается с st.max.ru | условия MAX |
 
 Внешние данные: страницы old.vyatsu.ru с расписанием, контактами и бланками.

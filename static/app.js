@@ -22,7 +22,7 @@ const plural = (n, one, few, many) => {
   const a = n % 10, b = n % 100;
   return `${n} ${a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many}`;
 };
-const LEVEL = { gap: 'Пробел', ok: 'Почти', strong: 'Знаю', '': 'Не проверено' };
+const LEVEL = { gap: 'пробел', ok: 'почти', strong: 'знаю', '': 'не проверено' };
 const tag = level => h('span', { class: 'tag l-' + (level || 'none') }, LEVEL[level]);
 
 const store = {
@@ -148,8 +148,8 @@ function chrome(run) {
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
   demo.hidden = !me?.demo;
-  if (me?.demo) demo.replaceChildren('Демо: люди и заметки вымышлены. ',
-    h('button', { type: 'button', onclick: act(switchRole) }, me.role === 'teacher' ? 'Стать студентом' : 'Стать преподавателем'));
+  if (me?.demo) demo.replaceChildren(h('span', {}, 'Демо, люди вымышлены'),
+    h('button', { type: 'button', onclick: act(switchRole) }, me.role === 'teacher' ? 'Я студент' : 'Я преподаватель'));
 }
 function draw(run, data) {
   root.replaceChildren(...[run.screen.view(data, run.args)].flat(9).filter(Boolean));
@@ -191,20 +191,18 @@ screens.welcome = {
     const login = h('input', { name: 'login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, placeholder: 'stud000000' });
     const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     return h('div', { class: 'stack welcome' },
-      h('img', { src: '/static/icon.svg', alt: '', width: 88, height: 88 }),
-      h('h1', {}, 'ВятГУру'),
-      h('p', { class: 'lead' }, 'Видно, как связаны твои темы, где пробелы и кто из преподавателей принимает прямо сейчас.'),
-      cfg.account && h('form', { class: 'stack card', onsubmit: act(async () => {
+      h('div', { class: 'row' }, h('img', { src: '/static/icon.svg', alt: '', width: 48, height: 48 }), h('h1', {}, 'ВятГУру')),
+      h('p', {}, 'Расписание группы, конспекты и очередь к преподавателю.'),
+      cfg.account && h('form', { class: 'stack', onsubmit: act(async () => {
         await signIn('account', { login: login.value, password: password.value, init_data: max.initData() });
         password.value = '';
         return enter();
       }) },
-      h('h2', {}, 'Цифровой аккаунт ВятГУ'),
-      h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password),
+      h('label', {}, 'Логин цифрового аккаунта ВятГУ', login), h('label', {}, 'Пароль', password),
       h('button', { class: 'btn main wide' }, 'Войти'),
-      h('p', { class: 'small soft' }, 'Пилотный вход: работает для аккаунтов, которые подключила команда. Пароль сверяется на нашем сервере и никуда не передаётся.')),
-      !cfg.account && h('p', { class: 'card' }, 'Вход по цифровому аккаунту ВятГУ скоро подключим. Пока всё можно попробовать в демо.'),
-      cfg.demo && btn('Попробовать демо', act(async () => { await signIn('demo', { room: '' }); return enter(); }), cfg.account ? 'wide' : 'main wide'),
+      h('p', { class: 'small soft' }, 'Пока войти могут только участники пилота. Пароль проверяет наш сервер, в ВятГУ он не отправляется.')),
+      !cfg.account && h('p', {}, 'Вход по цифровому аккаунту ВятГУ скоро подключим. Пока всё можно попробовать в демо.'),
+      cfg.demo && btn('Открыть демо', act(async () => { await signIn('demo', { room: '' }); return enter(); }), cfg.account ? 'wide' : 'main wide'),
       h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
   },
 };
@@ -249,13 +247,13 @@ screens.profile = {
     const save = async body => { await api('PATCH', '/me', body); await refresh(); };
     const name = h('input', { value: u.name, maxlength: 80, required: true });
     return h('div', { class: 'stack' }, u.grp && backBtn(), h('h1', {}, u.grp ? 'Профиль' : 'Выберите группу'),
-      u.grp ? h('div', { class: 'card stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
+      u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
         subPicker(u.subgroup, v => save({ subgroup: v })),
         btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
         : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
-      h('form', { class: 'card stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
+      h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
         h('label', {}, 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
-      u.role === 'teacher' ? h('p', { class: 'card' }, 'Роль: преподаватель') : cfg.teacher && btn('Я преподаватель', () => {
+      u.role === 'teacher' ? h('p', {}, 'Роль: преподаватель') : cfg.teacher && btn('Я преподаватель', () => {
         const code = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'Код преподавателя' });
         const d = sheet('Код преподавателя', code, btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value }); d.close(); await refresh(); }), 'main'));
       }),
@@ -266,6 +264,7 @@ screens.profile = {
 };
 const seg = (label, options, value, onPick) => h('div', { class: 'seg', role: 'group', 'aria-label': label },
   options.map(([v, text]) => h('button', { type: 'button', 'aria-pressed': String(v === value), onclick: act(() => onPick(v)) }, text)));
+const tabs = (...a) => { const el = seg(...a); el.className = 'tabs'; return el; };
 const subPicker = (value, onPick) => h('div', { class: 'stack tight' }, h('span', { class: 'soft small' }, 'Моя подгруппа'),
   seg('Моя подгруппа', [[1, '1'], [2, '2'], [3, '3'], [0, 'Не делимся']], value, onPick));
 
@@ -285,8 +284,6 @@ screens.today = {
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
     const show = s.lessons.filter(x => wholeGroup || x.mine);
     const days = []; for (let d = s.from; d <= s.to; d = shift(d, 1)) days.push(d);
-    const list = show.filter(x => x.date === day);
-    const next = show.find(x => x.date > day);
     const pickDay = d => go('today', { day: d }, true);
     const strip = h('div', { class: 'days' },
       s.prev && h('button', { type: 'button', 'aria-label': 'Предыдущие две недели', onclick: () => pickDay(s.prev) }, '‹'),
@@ -294,30 +291,33 @@ screens.today = {
         h('small', {}, WEEK[parse(d).getDay()]), h('b', {}, String(parse(d).getDate())))),
       s.next && h('button', { type: 'button', 'aria-label': 'Следующие две недели', onclick: () => pickDay(s.next) }, '›'));
     requestAnimationFrame(() => { const b = strip.querySelector('[aria-pressed=true]'); if (b) strip.scrollLeft = b.offsetLeft - strip.clientWidth / 2 + 22; });
+    // Выбранный день и дальше подряд до конца периода: завтрашние пары видны без лишних нажатий.
+    const list = days.filter(d => d === day || (d > day && show.some(x => x.date === d))).map(d => {
+      const lessons = show.filter(x => x.date === d), name = DAY[parse(d).getDay()];
+      return [h('h2', { class: 'date' }, h('b', {}, d === s.today ? 'Сегодня' : d === shift(s.today, 1) ? 'Завтра' : name[0].toUpperCase() + name.slice(1)), `, ${human(d)}`),
+        lessons.length ? h('div', { class: 'lessons' }, lessons.map(x => lesson(x, d === s.today))) : h('p', {}, 'Пар нет')];
+    });
     return [
-      h('header', { class: 'top' }, h('div', { class: 'grow' }, h('h1', {}, day === s.today ? 'Сегодня' : human(day)),
-        h('div', { class: 'soft' }, day === s.today ? `${human(day)}, ${DAY[parse(day).getDay()]}` : DAY[parse(day).getDay()])),
-      btn(s.group.split('-').slice(0, 2).join('-') + (me.subgroup ? ` / ${me.subgroup}` : ''), () => go('profile'), 'chip', { 'aria-label': 'Группа и профиль' })),
-      live.length > 0 && h('section', { class: 'live' }, live.map(r => h('button', { type: 'button', class: 'hero', onclick: () => go('reception', { code: r.code }) },
-        h('span', { class: 'pulse' }, 'Принимает сейчас'), h('strong', {}, r.teacher), h('span', {}, `${r.subject}, ${r.room}, до ${clock(r.until_at)}`),
-        h('span', { class: 'small' }, r.joined ? 'Вы в очереди' : `В очереди ${plural(r.waiting, 'человек', 'человека', 'человек')}`)))),
-      gaps.length > 0 && h('button', { type: 'button', class: 'card gaps', onclick: () => go('graph') },
-        h('strong', {}, plural(gaps.length, 'пробел', 'пробела', 'пробелов') + ' на графе'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))),
+      h('header', { class: 'top' }, h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
+        btn('Поделиться', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link)), 'quiet'),
+        btn('Профиль', () => go('profile'), 'quiet')),
+      live.length > 0 && h('section', {}, live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
+        h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает до ${clock(r.until_at)}`), h('span', { class: 'small' }, `${r.subject}, ${r.room}`)),
+        h('span', { class: 'small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`)))),
+      gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, h('span', {}, 'Повторить: '), gaps.map(g => g.title).join(', ')),
       strip,
-      h('div', { class: 'row between' }, seg('Чьё расписание', [[false, me.subgroup ? `Подгруппа ${me.subgroup}` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
-        btn('Поделиться', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link)), 'quiet')),
-      list.length ? h('div', { class: 'lessons' }, list.map(x => lesson(x, day === s.today)))
-        : h('div', { class: 'card stack' }, h('p', {}, 'Пар нет.'), next && btn(`Ближайшая: ${human(next.date)}, ${next.start}`, () => pickDay(next.date))),
-      Object.keys(s.subgroups).length > 0 && btn('Подгруппы по предметам', () => subjectSubs(s.subgroups), 'quiet'),
-      h('p', { class: 'small soft' }, ext('Официальное расписание ВятГУ (PDF)', s.source), `, проверено ${new Date(s.updated_at * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })}`),
+      h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
+        Object.keys(s.subgroups).length > 0 && btn('Настроить', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
+      list,
+      h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${new Date(s.updated_at * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })}`),
     ];
   },
 };
 function lesson(x, today) {
   const t = mskMinutes(), now = today && t >= mins(x.start) && t < mins(x.end);
   return h('button', { type: 'button', class: 'lesson' + (now ? ' now' : ''), onclick: act(() => lessonSheet(x)) },
-    h('span', { class: 'time' }, h('b', {}, x.start), h('small', {}, x.end)),
-    h('span', { class: 'grow' }, h('strong', {}, x.subject),
+    h('span', { class: 'time' }, h('span', {}, x.start), h('small', {}, x.end)),
+    h('span', { class: 'grow' }, h('span', {}, x.subject),
       h('span', { class: 'soft small' }, [x.kind, x.sub && `подгруппа ${x.sub}`, x.teacher].filter(Boolean).join(', '))),
     h('span', { class: 'room' }, x.room));
 }
@@ -331,10 +331,10 @@ async function lessonSheet(x) {
     h('p', {}, [x.kind, `${x.start}–${x.end}`, x.teacher].filter(Boolean).join(', ')),
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
     mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), tag(m.level)))),
-      btn('Проверить себя', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
+      btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
       : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.'),
-    btn('Добавить конспект или презентацию', () => { box.close(); go('add', { subject: x.subject }); }),
-    btn(me.role === 'teacher' ? 'Принимаю сейчас' : 'Преподаватель принимает: открыть очередь', () => { box.close(); go('newReception', { subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub }); }, 'quiet'));
+    btn('Добавить материал', () => { box.close(); go('add', { subject: x.subject }); }),
+    btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => { box.close(); go('newReception', { subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub }); }, 'quiet'));
 }
 function subjectSubs(sets) {
   const d = sheet('Подгруппы по предметам', h('p', { class: 'soft' }, 'На физкультуре и лабораторных деление бывает разным.'),
@@ -353,8 +353,8 @@ screens.graph = {
   tab: 'graph',
   load: () => get('/graph'),
   view(g, args) {
-    if (!g.nodes.length) return h('div', { class: 'stack' }, h('h1', {}, 'Граф знаний'),
-      h('p', {}, 'Загрузите презентации и свои конспекты. Связи между темами найдутся сами, а тест покажет пробелы.'),
+    if (!g.nodes.length) return h('div', { class: 'stack' }, h('h1', {}, 'Граф'),
+      h('p', {}, 'Загрузите презентации и конспекты. Приложение само свяжет близкие темы и составит по ним тест.'),
       btn('Добавить материалы', () => go('add'), 'main'));
     const subjects = [...new Set(g.nodes.map(n => n.subject))];
     if (!subjects.includes(onlySubject)) onlySubject = '';
@@ -366,37 +366,35 @@ screens.graph = {
     const title = id => g.nodes.find(n => n.id === id)?.title;
     function details(n) {
       if (!n) {
-        const gaps = nodes.filter(x => x.level === 'gap').length;
-        return panel.replaceChildren(h('p', {}, h('b', {}, plural(shown.links.length, 'связь', 'связи', 'связей')), ` между ${plural(nodes.length, 'материалом', 'материалами', 'материалами')}`, gaps ? `, ${plural(gaps, 'пробел', 'пробела', 'пробелов')}.` : '.', ' Нажмите на тему.'));
+        return panel.replaceChildren();
       }
       if (n.concept) {
         const c = g.concepts.find(x => 'c:' + x.name === n.id);
-        return panel.replaceChildren(h('strong', { class: 'big' }, `«${c.name}»`), h('p', { class: 'soft small' }, 'Общее понятие в материалах:'),
-          h('div', { class: 'chipset' }, c.materials.map(id => h('button', { type: 'button', class: 'pill', onclick: () => choose(id) }, title(id)))));
+        return panel.replaceChildren(h('strong', { class: 'big' }, `«${c.name}»`), h('p', { class: 'soft small' }, 'Встречается в материалах'),
+          h('div', { class: 'list' }, c.materials.map(id => h('button', { type: 'button', class: 'item', onclick: () => choose(id) }, title(id)))));
       }
       const near = g.links.filter(l => l.a === n.id || l.b === n.id);
       panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), tag(n.level)), h('p', { class: 'soft small' }, n.subject),
-        h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), btn('Проверить себя', act(() => startQuiz({ material_id: n.id })))),
+        h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), btn('Тест', act(() => startQuiz({ material_id: n.id })))),
         near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, title, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
     }
     function choose(id) { view.select(id); details(nodes.find(x => x.id === id) || g.nodes.find(x => x.id === id)); }
     details(nodes.find(n => n.id === args.id));
-    const gaps = nodes.some(n => n.level === 'gap');
     return [
-      h('header', { class: 'top' }, h('h1', { class: 'grow' }, 'Граф знаний'), btn('Добавить', () => go('add'), 'chip main')),
-      h('div', { class: 'chips' }, [['', 'Все предметы'], ...subjects.map(s => [s, s])].map(([v, t]) =>
-        h('button', { type: 'button', 'aria-pressed': String(onlySubject === v), onclick: () => { onlySubject = v; refresh(); } }, t))),
+      h('header', { class: 'top' }, h('h1', {}, 'Граф'),
+        h('select', { class: 'pick', 'aria-label': 'Предмет', onchange: e => { onlySubject = e.target.value; refresh(); } },
+          [['', 'все предметы'], ...subjects.map(s => [s, s])].map(([v, t]) => h('option', { value: v, selected: v === onlySubject }, t))),
+        h('span', { class: 'grow' }), btn('Добавить', () => go('add'), 'quiet')),
       h('div', { class: 'graph' }, canvas, h('div', { class: 'tools' },
         h('button', { type: 'button', 'aria-label': 'Крупнее', onclick: () => view.zoom(1.3) }, '+'),
         h('button', { type: 'button', 'aria-label': 'Мельче', onclick: () => view.zoom(1 / 1.3) }, '−'),
         h('button', { type: 'button', 'aria-label': 'Показать весь граф', onclick: view.reset }, '⤢'))),
-      panel,
       h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].map(l => h('span', {}, h('i', { class: 'dot l-' + (l || 'none') }), LEVEL[l]))),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: withConcepts, onchange: e => { withConcepts = e.target.checked; store.set('concepts', withConcepts ? '1' : '0'); refresh(); } }), 'Показывать общие понятия'),
-      btn(gaps ? 'Закрыть пробелы: тест' : 'Проверить себя', act(() => startQuiz(onlySubject ? { subject: onlySubject } : {})), 'main wide'),
-      h('h2', {}, 'Все материалы'),
-      h('div', { class: 'list' }, nodes.map(n => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: n.id }) },
-        h('span', { class: 'grow' }, n.title, h('span', { class: 'soft small block' }, n.subject)), tag(n.level)))),
+      panel,
+      btn(onlySubject ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(onlySubject ? { subject: onlySubject } : {})), 'main wide'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: withConcepts, onchange: e => { withConcepts = e.target.checked; store.set('concepts', withConcepts ? '1' : '0'); refresh(); } }), 'Показать общие понятия'),
+      subjects.filter(s => !onlySubject || s === onlySubject).map(s => [h('h2', {}, s),
+        h('div', { class: 'list' }, nodes.filter(n => n.subject === s).map(n => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: n.id }) }, h('span', { class: 'grow' }, n.title), tag(n.level))))]),
     ];
   },
 };
@@ -405,10 +403,9 @@ function linkRow(l, from, title, onOpen) {
   const mark = v => act(async () => { await post('/links', { a: l.a, b: l.b, mark: v }); toast(v > 0 ? 'Связь подтверждена' : 'Связь скрыта'); await refresh(); });
   return h('div', { class: 'item' }, h('div', { class: 'grow' },
     h('button', { type: 'button', class: 'link', onclick: () => onOpen(to) }, title(to)),
-    h('div', { class: 'soft small' }, l.kind === 'manual' ? 'Ссылка из конспекта' : l.kind === 'confirmed' ? 'Вы подтвердили связь' : 'Найдено автоматически',
-      l.why.length > 0 && `. Общее: ${l.why.join(', ')}`)),
-  l.kind === 'auto' && [h('button', { type: 'button', class: 'icon', 'aria-label': 'Связь верная', onclick: mark(1) }, '✓'),
-    h('button', { type: 'button', class: 'icon', 'aria-label': 'Скрыть связь', onclick: mark(-1) }, '✕')]);
+    h('div', { class: 'soft small' }, [{ manual: 'ссылка из конспекта', confirmed: 'подтверждено вами' }[l.kind], l.why.length > 0 && `общее: ${l.why.join(', ')}`].filter(Boolean).join(', '))),
+  l.kind === 'auto' && [h('button', { type: 'button', class: 'icon yes', 'aria-label': 'Связь верная', onclick: mark(1) }, 'Верно'),
+    h('button', { type: 'button', class: 'icon', 'aria-label': 'Скрыть связь', onclick: mark(-1) }, 'Скрыть')]);
 }
 
 // ---------- материалы ----------
@@ -422,13 +419,13 @@ async function subjectInput(value = '') {
 screens.add = {
   load: () => null,
   view(_, args) {
-    const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Добавить в граф'));
+    const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Новый материал'));
     subjectInput(args.subject).then(({ input, field }) => {
       const files = h('input', { type: 'file', multiple: true, required: true, accept: '.md,.txt,.pptx,.pdf,.docx' });
       const title = h('input', { maxlength: 120, required: true }), body = h('textarea', { minlength: 40, required: true, placeholder: 'Матрица — это прямоугольная таблица чисел…' });
       const check = () => { if (!input.value.trim()) { input.focus(); throw new ApiError(400, 'Укажите предмет'); } return input.value.trim(); };
       box.append(field,
-        h('form', { class: 'card stack', onsubmit: act(async () => {
+        h('form', { class: 'stack', onsubmit: act(async () => {
           const f = new FormData(); f.append('subject', check());
           for (const x of files.files) f.append('files', x);
           toast('Загружаю и ищу связи');
@@ -436,7 +433,7 @@ screens.add = {
           if (r.errors.length) sheet('Не всё загрузилось', r.errors.map(e => h('p', {}, h('strong', {}, e.name), ': ' + e.error)));
           if (r.added.length) { onlySubject = ''; await go('graph', { id: r.added[0] }, true); }
         }) }, h('h2', {}, 'Файлы'), h('p', { class: 'soft small' }, 'Презентации, документы и заметки Obsidian: pptx, pdf, docx, md, txt. Можно сразу несколько.'), files, h('button', { class: 'btn main' }, 'Загрузить')),
-        h('form', { class: 'card stack', onsubmit: act(async () => {
+        h('form', { class: 'stack', onsubmit: act(async () => {
           const r = await post('/materials', { subject: check(), title: title.value, body: body.value });
           onlySubject = ''; await go('graph', { id: r.id }, true);
         }) }, h('h2', {}, 'Свой конспект'), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body, h('small', {}, 'Определения вида «Термин — это…» превращаются в вопросы теста. [[Тема]] создаёт ссылку.')), h('button', { class: 'btn' }, 'Сохранить')),
@@ -469,10 +466,10 @@ screens.material = {
     const title = id => g.nodes.find(n => n.id === id)?.title;
     const wiki = name => { const n = g.nodes.find(x => x.title.toLowerCase() === name.split('/').pop().toLowerCase()); n ? go('material', { id: n.id }) : toast('Такого материала пока нет'); };
     return [backBtn(), h('div', { class: 'row between' }, h('h1', {}, m.title), tag(node?.level || '')), h('p', { class: 'soft' }, m.subject + (m.mine ? '' : ', вам поделились')),
-      h('div', { class: 'row wrap gap' }, btn('Проверить себя', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { onlySubject = ''; go('graph', { id: m.id }); }),
+      h('div', { class: 'row wrap gap' }, btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { onlySubject = ''; go('graph', { id: m.id }); }),
         btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link)))),
-      near.length > 0 && [h('h2', {}, 'Связано с'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }))))],
-      h('h2', {}, 'Текст'), h('article', { class: 'answer' }, render(m.body, wiki)),
+      near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }))))],
+      h('h2', {}, 'Конспект'), h('article', { class: 'answer' }, render(m.body, wiki)),
       h('div', { class: 'row wrap gap' }, m.mine && btn('Изменить', () => go('edit', { id: m.id })),
         btn(m.mine ? 'Удалить' : 'Убрать из графа', () => ask('Удалить материал?', m.mine ? 'Он исчезнет и у тех, с кем вы поделились.' : 'У автора он останется.', 'Удалить', async () => { await api('DELETE', '/materials/' + m.id); go('graph', {}, true); }), 'quiet danger'))];
   },
@@ -511,20 +508,20 @@ screens.quiz = {
       options.forEach((o, k) => { o.setAttribute('aria-disabled', 'true'); if (k === r.right) o.classList.add('right'); else if (k === i) o.classList.add('wrong'); });
       max.buzz(r.ok ? 'success' : 'error');
       quiz.results[quiz.n] = { ok: r.ok, id: q.material_id, title: q.title, level: r.level };
-      after.append(h('strong', {}, r.ok ? 'Верно' : 'Неверно'), h('p', { class: 'note' }, `В материале «${q.title}»: ${r.quote}`),
+      after.append(h('strong', {}, r.ok ? 'Верно' : 'Неверно'), h('p', {}, r.quote),
         btn(quiz.n + 1 < quiz.items.length ? 'Дальше' : 'Итог', () => { quiz.n++; show(); }, 'main'));
       after.scrollIntoView({ block: 'nearest' });
     }) }, text));
     return h('div', { class: 'stack' }, h('div', { class: 'row between' }, backBtn('Выйти'), h('span', { class: 'soft' }, `${quiz.n + 1} из ${quiz.items.length}`)),
-      h('progress', { max: quiz.items.length, value: quiz.n, 'aria-label': 'Прошли вопросов' }), h('p', { class: 'soft small' }, q.title), h('p', { class: 'question' }, q.q), options, after);
+      h('p', { class: 'soft small' }, q.title), h('p', { class: 'question' }, q.q), h('div', { class: 'options' }, options), after);
   },
 };
 function quizResult() {
   const good = quiz.results.filter(r => r.ok).length;
   const topics = [...new Map(quiz.results.map(r => [r.id, r])).values()], gaps = topics.filter(t => t.level === 'gap');
-  return h('div', { class: 'stack' }, h('h1', {}, `${good} из ${quiz.items.length}`), h('p', {}, gaps.length ? 'Темы с пробелами отмечены на графе. Начните с них.' : 'Пробелов в этих темах не видно.'),
+  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, `${good} из ${quiz.items.length}`), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : 'Пробелов не нашлось.'),
     h('div', { class: 'list' }, topics.map(t => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: t.id }) }, h('span', { class: 'grow' }, t.title), tag(t.level)))),
-    btn('Посмотреть на графе', () => { onlySubject = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), btn('Ещё раз', act(() => startQuiz(quiz.what))));
+    btn('Показать на графе', () => { onlySubject = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), btn('Ещё раз', act(() => startQuiz(quiz.what))));
 }
 
 // ---------- «Принимаю сейчас» ----------
@@ -532,13 +529,14 @@ screens.receptions = {
   tab: 'receptions', poll: true,
   load: () => get('/receptions'),
   view(list) {
-    return [h('header', { class: 'top' }, h('h1', { class: 'grow' }, 'Принимаю сейчас')),
-      list.length ? h('div', { class: 'stack' }, list.map(r => h('button', { type: 'button', class: 'card', onclick: () => go('reception', { code: r.code }) },
-        h('strong', { class: 'big' }, r.teacher), h('div', {}, r.subject), h('div', { class: 'soft small' }, [`ауд. ${r.room}`, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`, r.joined ? 'вы в очереди' : `в очереди ${r.waiting}`].filter(Boolean).join(', ')))))
-        : h('p', { class: 'card' }, 'Сейчас никто не принимает.'),
-      btn(me.role === 'teacher' ? 'Принимаю сейчас' : 'Преподаватель принимает: открыть очередь', () => go('newReception'), 'main wide'),
-      h('h2', {}, 'Как устроена честная очередь'),
-      h('ol', { class: 'rules' }, ['Успей записаться до закрытия. Кто раньше, не важно.', 'Список закрывается, и любой человек называет число.', 'Число и заранее загаданный секрет дают порядок. Подогнать его нельзя, пересчитать может каждый.', 'Кого не успели принять в прошлый раз, идут первыми.'].map(t => h('li', {}, t)))];
+    return [h('header', { class: 'top' }, h('h1', { class: 'grow' }, 'Кто принимает')),
+      list.length ? h('div', { class: 'list' }, list.map(r => h('button', { type: 'button', class: 'item', onclick: () => go('reception', { code: r.code }) },
+        h('span', { class: 'grow' }, h('strong', { class: 'block' }, r.teacher), h('span', { class: 'block' }, r.subject), h('span', { class: 'soft small' }, [r.room, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', '))),
+        h('span', { class: 'soft small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`))))
+        : h('p', {}, 'Сейчас никто не принимает.'),
+      btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => go('newReception'), 'main wide'),
+      h('h2', {}, 'Как определяется порядок'),
+      h('p', {}, 'Время записи не влияет: когда список закрыт, порядок решает жребий. Первыми идут те, кого не успели принять в прошлый раз. Результат можно пересчитать на своём телефоне.')];
   },
 };
 screens.newReception = {
@@ -552,7 +550,7 @@ screens.newReception = {
       sub.replaceChildren(seg('Для кого', [[0, 'Вся группа'], [1, '1'], [2, '2'], [3, '3']], subgroup, v => { subgroup = v; paint(); }));
     };
     paint();
-    const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), me.role !== 'teacher' && h('p', { class: 'card' }, 'Очередь увидит вся группа с пометкой, что её открыл студент со слов преподавателя.'));
+    const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), me.role !== 'teacher' && h('p', {}, 'Очередь увидит вся группа с пометкой, что её открыл студент со слов преподавателя.'));
     subjectInput(a.subject).then(({ input, field }) => box.append(h('form', { class: 'stack', onsubmit: act(async () => {
       const r = await post('/receptions', { teacher: f.teacher.value, subject: input.value, room: f.room.value, minutes, subgroup });
       await go('reception', { code: r.code }, true);
@@ -569,10 +567,10 @@ screens.reception = {
     const mine = r.entries.find(e => e.me), now = r.entries.find(e => e.state === 'now'), wait = r.entries.filter(e => e.state === 'waiting');
     const n = +r.room.split('-')[0], b = /^\d+-/.test(r.room) && d.buildings.find(v => v.n === n);
     const place = mine ? wait.indexOf(mine) + 1 : 0;
-    const big = (a, c) => h('div', { class: 'hero', role: 'status' }, h('div', { class: 'num' }, a), h('div', {}, c));
+    const big = (a, c) => h('div', { class: 'place' + (mine?.state === 'now' && r.state === 'live' ? ' go' : ''), role: 'status' }, h('div', { class: 'num' }, a), h('div', {}, c));
     const status = r.state === 'done' ? big('Приём закончен', 'Кого не успели принять, в следующий раз пойдут первыми.')
-      : r.state === 'signup' ? big(plural(r.entries.length, 'человек', 'человека', 'человек'), mine ? 'Вы записаны. Порядок решит жребий.' : 'Идёт запись. Успеть первым не нужно.')
-        : r.state === 'closed' ? big('Список закрыт', 'Осталось назвать число.')
+      : r.state === 'signup' ? big(plural(r.entries.length, 'человек', 'человека', 'человек'), mine ? 'Записались, вы тоже. Порядок решит жребий.' : 'Записались. Порядок решит жребий, спешить не нужно.')
+        : r.state === 'closed' ? big('Список закрыт', 'Преподаватель проводит жребий.')
           : mine?.state === 'now' ? big('Ваша очередь', 'Заходите. Когда закончите, нажмите кнопку ниже.')
             : place ? big(place === 1 ? 'Вы следующий' : `Перед вами ${place - 1 + (now ? 1 : 0)}`, now ? `Сейчас отвечает: ${now.name}` : '')
               : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : 'Можно записаться');
@@ -582,26 +580,26 @@ screens.reception = {
     return [backBtn(), h('h1', {}, r.teacher), h('p', {}, r.subject), h('p', { class: 'soft' }, `Аудитория ${r.room}${b ? `, ${b.address}` : ''}. До ${clock(r.until_at)}. ${r.grp}${r.subgroup ? `, подгруппа ${r.subgroup}` : ''}`),
       !r.by_teacher && h('p', { class: 'small soft' }, 'Очередь открыл студент со слов преподавателя.'), status,
       // действия студента
-      !mine && !(r.host && r.by_teacher) && ['signup', 'live'].includes(r.state) && h('form', { class: 'card stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/join`, { work: work.value }); work.blur(); await refresh(); }) },
+      !mine && !(r.host && r.by_teacher) && ['signup', 'live'].includes(r.state) && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/join`, { work: work.value }); work.blur(); await refresh(); }) },
         h('label', {}, 'Что сдаёте', work), h('button', { class: 'btn main' }, r.state === 'live' ? 'Встать в конец очереди' : 'Записаться')),
       mine?.state === 'now' && btn('Я закончил', act1('finished'), 'main wide'),
       mine && r.state === 'live' && mine.state !== 'done' && btn('Уступить и уйти в конец', act1('yield'), 'wide'),
       mine && ['signup', 'live'].includes(r.state) && mine.state === 'waiting' && btn('Выйти из очереди', act1('leave'), 'quiet'),
       // действия того, кто открыл приём
-      r.host && r.state !== 'done' && h('section', { class: 'card stack' }, h('h2', {}, 'Управление'),
+      r.host && r.state !== 'done' && h('section', { class: 'stack' }, h('h2', {}, 'Управление'),
         r.state === 'signup' && btn('Закрыть запись', act1('close'), 'main'),
         r.state === 'closed' && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/draw/number`, { number: number.value }); number.blur(); await refresh(); }) },
           h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Провести жребий')),
         r.state === 'live' && now && [btn('Принято, следующий', act1('finished'), 'main'), btn('Не подошёл, в конец', act1('skip'))],
         btn('Завершить приём', () => ask('Завершить приём?', 'Кто не успел, в следующий раз пойдёт первым.', 'Завершить', async () => { await post(`/receptions/${r.code}/end`); await refresh(); }), 'quiet')),
       r.state !== 'done' && btn('Позвать группу', act(() => shareLink(`${r.teacher} принимает: ${r.subject}, ауд. ${r.room}, до ${clock(r.until_at)}`, r.link)), 'wide'),
-      h('h2', {}, r.number ? 'Очередь' : 'Записались (по алфавиту)'),
+      h('h2', {}, r.number ? 'Очередь' : 'Записались, по алфавиту'),
       h('div', { class: 'list' }, r.entries.map(e => h('div', { class: 'item' + (e.state === 'done' ? ' isdone' : '') + (e.state === 'now' ? ' isnow' : '') },
-        r.number && h('span', { class: 'n' }, e.state === 'done' ? '✓' : e.state === 'now' ? '●' : String(wait.indexOf(e) + 1)),
+        r.number && h('span', { class: 'n' }, e.state === 'done' ? '✓' : e.state === 'now' ? '' : String(wait.indexOf(e) + 1)),
         h('span', { class: 'grow' }, h('span', { class: 'title' }, e.name + (e.me ? ' (вы)' : '')), h('span', { class: 'soft small block' }, why(e)))))),
-      h('details', {}, h('summary', {}, 'Почему это честно'), h('div', { class: 'stack small' },
+      h('details', { class: 'folds gap' }, h('summary', {}, 'Проверить жребий'), h('div', { class: 'stack small' },
         h('p', {}, 'Секрет загадан до записи. Его отпечаток виден с самого начала:'), h('code', { class: 'hash' }, r.commitment),
-        r.number ? [h('p', {}, `Названное число: ${r.number}. Раскрытый секрет:`), h('code', { class: 'hash' }, r.secret), btn('Пересчитать порядок на моём устройстве', act(() => verify(r)))]
+        r.number ? [h('p', {}, `Названное число: ${r.number}. Раскрытый секрет:`), h('code', { class: 'hash' }, r.secret), btn('Пересчитать порядок', act(() => verify(r)))]
           : h('p', { class: 'soft' }, 'После жребия секрет раскроется, и порядок можно будет пересчитать.')))];
   },
 };
@@ -625,28 +623,28 @@ screens.directory = {
     const norm = s => s.toLowerCase().replaceAll('ё', 'е');
     const form = f => h('div', { class: 'item' }, ext(f.name, f.url, 'grow'));
     const building = n => d.buildings.find(b => b.n === n);
-    const help = x => h('details', { class: 'card' }, h('summary', {}, h('strong', {}, x.q)), h('div', { class: 'stack' },
-      h('p', {}, h('b', {}, 'Куда: '), x.where), h('p', {}, x.how), x.phones.length > 0 && h('p', { class: 'row wrap gap' }, x.phones.map(phone)),
+    const help = x => h('details', {}, h('summary', {}, x.q), h('div', { class: 'stack' },
+      h('p', {}, h('b', {}, x.where)), h('p', {}, x.how), x.phones.length > 0 && h('p', { class: 'row wrap gap' }, x.phones.map(phone)),
       x.form && h('div', { class: 'list' }, d.forms.filter(f => f.name.includes(x.form)).map(form)),
       (x.form || x.where.includes('кабинет')) && ext('Открыть заявления в личном кабинете', d.cabinet, 'btn'), x.url && ext('Открыть', x.url, 'btn'),
       h('p', { class: 'small' }, ext('Источник на сайте ВятГУ', x.source))));
-    const faculty = f => { const b = building(f.building); return h('details', { class: 'card' }, h('summary', {}, h('strong', {}, f.name), f.institute && h('span', { class: 'soft small block' }, f.institute)), h('div', { class: 'stack' },
+    const faculty = f => { const b = building(f.building); return h('details', {}, h('summary', {}, f.name, f.institute && h('span', { class: 'soft small block' }, f.institute)), h('div', { class: 'stack' },
       h('p', {}, `Корпус ${f.building}${b ? `, ${b.address}` : ''}${f.room ? `, каб. ${f.room}` : ''}`), h('p', { class: 'row wrap gap' }, f.phone.split(/,\s*/).map(phone)),
       h('p', {}, f.email.map((m, i) => [i ? ', ' : '', h('a', { href: 'mailto:' + m }, m)])))); };
     const paint = q => {
       const words = norm(q).split(/\s+/).filter(Boolean).map(w => w.length > 5 ? w.slice(0, -2) : w), hit = (...s) => words.every(w => norm(s.join(' ')).includes(w));
       const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
-      const part = (title, items, view, extra) => items.length > 0 && [h('h2', {}, title), extra, h('div', { class: 'stack tight' }, items.map(view))];
-      const all = [part('Частые вопросы', H, help), part('Факультеты и институты', F, faculty),
+      const part = (title, items, view) => items.length > 0 && [h('h2', {}, title), h('div', { class: 'folds' }, items.map(view))];
+      const all = [part('Что нужно сделать', H, help), part('Факультеты и институты', F, faculty),
         q ? part('Бланки заявлений', Z, form) : [h('h2', {}, 'Заявления'), h('p', {}, 'В личном кабинете откройте раздел «Документы»: там шаблоны, которые подают онлайн.'), ext('Открыть шаблоны в кабинете', d.cabinet, 'btn main wide'),
-          h('details', { class: 'card' }, h('summary', {}, h('strong', {}, `Официальные бланки: ${Z.length}`)), h('div', { class: 'list' }, Z.map(form)))],
-        q ? part('Корпуса', B, buildingRow) : h('details', { class: 'card' }, h('summary', {}, h('strong', {}, `Адреса корпусов: ${B.length}`)), h('div', { class: 'list' }, B.map(buildingRow)))].filter(Boolean);
+          h('details', {}, h('summary', {}, `Бланки на сайте ВятГУ (${Z.length})`), h('div', { class: 'list' }, Z.map(form)))],
+        q ? part('Корпуса', B, buildingRow) : h('details', {}, h('summary', {}, `Адреса корпусов (${B.length})`), h('div', { class: 'list' }, B.map(buildingRow)))].filter(Boolean);
       out.replaceChildren(...all.flat(9).filter(Boolean));
-      if (!out.childElementCount) out.replaceChildren(h('div', { class: 'card stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`)));
+      if (!out.childElementCount) out.replaceChildren(h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`)));
     };
     const buildingRow = b => h('div', { class: 'item' }, h('span', { class: 'n' }, String(b.n)), h('span', { class: 'grow' }, b.address), phone(b.phone));
     paint('');
-    return [h('h1', {}, 'Справка'), h('input', { type: 'search', class: 'find', placeholder: 'Справка, отпуск, ФАВТ, корпус 3', 'aria-label': 'Поиск по справочнику', oninput: e => paint(e.target.value.trim()) }), out,
+    return [h('h1', {}, 'Справка'), h('input', { type: 'search', class: 'find', placeholder: 'Поиск: справка, деканат, корпус 3', 'aria-label': 'Поиск по справочнику', oninput: e => paint(e.target.value.trim()) }), out,
       h('p', { class: 'small soft' }, `Данные с сайта ВятГУ на ${human(d.checked)}: `, ext('контакты', d.sources.contacts), ', ', ext('бланки', d.sources.forms), '. Перед визитом позвоните: кабинеты меняются.')];
   },
 };

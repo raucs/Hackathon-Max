@@ -1,5 +1,5 @@
 // Граф знаний на canvas: раскладка силами, перетаскивание, масштаб, выбор узла.
-const COLOR = { gap: '#FF6B5E', ok: '#FFB454', strong: '#45CFC5', '': '#C4BBDA' };
+const COLOR = { gap: '#C4231A', ok: '#E08A00', strong: '#1B7A43', '': '#98A1AD' };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 export function drawGraph(canvas, data, { onSelect, selected = null }) {
@@ -7,15 +7,15 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
   const subjects = [...new Set(data.nodes.map(n => n.subject))];
   const nodes = data.nodes.map((n, i) => {
     const s = subjects.indexOf(n.subject), a = s / subjects.length * Math.PI * 2;
-    return { ...n, r: 9, x: Math.cos(a) * 170 + Math.cos(i * 2.4) * 40, y: Math.sin(a) * 210 + Math.sin(i * 2.4) * 40, vx: 0, vy: 0 };
+    return { ...n, r: 5, x: Math.cos(a) * 170 + Math.cos(i * 2.4) * 40, y: Math.sin(a) * 210 + Math.sin(i * 2.4) * 40, vx: 0, vy: 0 };
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
   const edges = data.links.map(l => ({ ...l, s: byId.get(l.a), t: byId.get(l.b), len: 135 }));
-  for (const e of edges) { e.s.r = Math.min(17, e.s.r + 1.3); e.t.r = Math.min(17, e.t.r + 1.3); }
+  for (const e of edges) { e.s.r = Math.min(12, e.s.r + 1); e.t.r = Math.min(12, e.t.r + 1); }
   for (const c of data.concepts || []) {
     const near = c.materials.map(id => byId.get(id)).filter(Boolean);
     if (near.length < 2) continue;
-    const n = { id: 'c:' + c.name, title: c.name, concept: true, r: 4, vx: 0, vy: 0,
+    const n = { id: 'c:' + c.name, title: c.name, concept: true, r: 2.5, vx: 0, vy: 0,
       x: near.reduce((a, b) => a + b.x, 0) / near.length + Math.random() * 20, y: near.reduce((a, b) => a + b.y, 0) / near.length };
     nodes.push(n);
     for (const m of near) edges.push({ s: n, t: m, kind: 'concept', len: 75 });
@@ -66,7 +66,7 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
     }
     if (lines.length > 2) { lines.length = 2; lines[1] += '…'; }
     const size = n.concept ? 10.5 : 12, r = n.r * Math.max(scale, 0.7), tall = (lines.length - 1) * (size + 1);
-    ctx.font = `${n.concept ? 400 : 600} ${size}px system-ui,sans-serif`;
+    ctx.font = `${n.id === pick ? 600 : 400} ${size}px system-ui,sans-serif`;
     const half = Math.max(...lines.map(t => ctx.measureText(t).width)) / 2 + 2;
     let x = n.x * scale + ox, y = n.y * scale + oy + r + size + 3;
     if (x > 0 && x < W) x = Math.max(half + 4, Math.min(W - half - 4, x));
@@ -76,8 +76,8 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
     if (busy(spot(y))) { y = n.y * scale + oy - r - tall - 6; if (busy(spot(y))) return; }
     taken.push(spot(y));
     ctx.textAlign = 'center';
-    ctx.lineWidth = 3; ctx.strokeStyle = '#1B162C';
-    ctx.fillStyle = n.concept ? '#B3A9CC' : '#FFF6E6';
+    ctx.lineWidth = 3; ctx.strokeStyle = '#fff';
+    ctx.fillStyle = n.concept ? '#5D6673' : '#15181E';
     ctx.globalAlpha = dim ? 0.3 : 1;
     lines.forEach((t, i) => { ctx.strokeText(t, x, y + i * (size + 1)); ctx.fillText(t, x, y + i * (size + 1)); });
     ctx.globalAlpha = 1;
@@ -92,22 +92,19 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
       const hot = pick != null && (e.s.id === pick || e.t.id === pick);
       ctx.beginPath();
       ctx.moveTo(e.s.x * scale + ox, e.s.y * scale + oy); ctx.lineTo(e.t.x * scale + ox, e.t.y * scale + oy);
-      ctx.setLineDash(e.kind === 'auto' ? [5, 4] : []);
-      ctx.lineWidth = e.kind === 'concept' ? 0.7 : e.kind === 'auto' ? 1.2 + e.score * 5 : 2.6;
-      ctx.strokeStyle = hot ? '#FF8A1F' : '#7D729C';
-      ctx.globalAlpha = pick != null && !hot ? 0.18 : e.kind === 'concept' ? 0.5 : 0.85;
+      ctx.lineWidth = e.kind === 'concept' ? 0.6 : e.kind === 'auto' ? 0.8 + e.score * 3 : 2;
+      ctx.strokeStyle = hot ? '#0050B2' : '#B4BBC5';
+      ctx.globalAlpha = pick != null && !hot ? 0.35 : e.kind === 'concept' ? 0.7 : 1;
       ctx.stroke();
     }
-    ctx.setLineDash([]);
     for (const n of nodes) {
       const x = n.x * scale + ox, y = n.y * scale + oy, r = n.r * Math.max(scale, 0.7);
       ctx.globalAlpha = dimmed(n) ? 0.25 : 1;
       ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
-      ctx.fillStyle = n.concept ? '#8E83AC' : COLOR[n.level]; ctx.fill();
-      if (n.id === pick) { ctx.lineWidth = 3; ctx.strokeStyle = '#FFF6E6'; ctx.stroke(); }
+      ctx.fillStyle = n.concept ? '#98A1AD' : COLOR[n.level]; ctx.fill();
+      if (n.id === pick) { ctx.lineWidth = 2; ctx.strokeStyle = '#0050B2'; ctx.stroke(); }
       if (n.level === 'gap') { // пробел виден и без цвета
-        ctx.fillStyle = '#1B162C'; ctx.font = `800 ${Math.round(r * 1.35)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('!', x, y + 0.5); ctx.textBaseline = 'alphabetic';
+        ctx.beginPath(); ctx.arc(x, y, r + 3, 0, 7); ctx.lineWidth = 1.5; ctx.strokeStyle = COLOR.gap; ctx.stroke();
       }
     }
     ctx.globalAlpha = 1;
