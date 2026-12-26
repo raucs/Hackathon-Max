@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS answers(
   material_id INTEGER NOT NULL REFERENCES materials ON DELETE CASCADE,
   ok INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(quiz_id, n));
 CREATE INDEX IF NOT EXISTS answers_user ON answers(user_id, material_id);
+-- grps (добавляется ниже): ',ИВТб-1301-06-00,ИВТб-1302-06-00,', когда приём общий для нескольких групп. В grp тогда первая из них
 CREATE TABLE IF NOT EXISTS receptions(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, code TEXT NOT NULL UNIQUE,
   host_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, by_teacher INTEGER NOT NULL,
@@ -109,7 +110,7 @@ def init() -> None:
     db = connect()
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    for table, column, default in (("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
+    for table, column, default in (("receptions", "grps", ""), ("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
         if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
     db.close()

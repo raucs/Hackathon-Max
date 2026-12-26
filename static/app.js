@@ -558,7 +558,7 @@ async function lessonSheet(x, moodle) {
       : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.')),
     studies() && btn('Добавить материал', () => { box.close(); go('add', { subject: x.subject }); }),
     defended(x) && (live || canOpen(x)) && (live ? btn(live.joined ? 'Моя очередь на защиту' : `Записаться на защиту, в очереди ${live.waiting}`, () => { box.close(); go('reception', { code: live.code }); }, 'quiet')
-      : btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => { box.close(); go('newReception', { subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub }); }, 'quiet')));
+      : btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', act(async () => { box.close(); await startReception({ subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub }); }), 'quiet')));
 }
 function subjectSubs(sets) {
   const d = sheet('Подгруппы по предметам', h('p', { class: 'soft' }, 'На физкультуре и лабораторных деление бывает разным.'),
@@ -905,38 +905,58 @@ screens.receptions = {
   view(list) {
     return [h('header', { class: 'top' }, h('h1', { class: 'grow' }, 'Кто принимает')),
       list.length ? h('div', {}, list.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
-        h('span', { class: 'grow' }, h('strong', {}, r.teacher), h('span', {}, r.subject), h('span', { class: 'small' }, [r.room, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', '))),
+        h('span', { class: 'grow' }, h('strong', {}, r.teacher), h('span', {}, r.subject), h('span', { class: 'small' }, [r.room, `до ${clock(r.until_at)}`, (r.groups.length > 1 || me.role === 'teacher') && r.groups.map(shortGroup).join(', '), r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', '))),
         h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди'))))
         : h('div', { class: 'empty' }, icon('receptions'), h('p', { class: 'big' }, 'Сейчас никто не принимает'), h('p', { class: 'soft' }, 'Когда преподаватель откроет приём, он появится здесь и на экране «Сегодня».')),
-      canOpen() ? btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => go('newReception'), 'main wide') : h('p', { class: 'soft' }, 'Приём открывает преподаватель или староста группы.'),
+      canOpen() ? btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', act(() => startReception({})), 'main wide') : h('p', { class: 'soft' }, 'Приём открывает преподаватель или староста группы.'),
       h('h2', {}, 'Как определяется порядок'),
       h('p', {}, 'Записываются только на защиту практик и лабораторных. Время записи не влияет: когда список закрыт, порядок решает жребий. Первыми идут те, кого не успели принять в прошлый раз. Результат можно пересчитать на своём телефоне.')];
   },
 };
+const shortGroup = g => g.split('-').slice(0, 2).join('-');
+/** Преподаватель сначала выбирает, для кого приём: одна его группа или все сразу. */
+async function startReception(a) {
+  if (me.role !== 'teacher' || me.groups.length < 2) return go('newReception', a);
+  const mine = (await get('/receptions/groups')).filter(g => !a.subject || !g.subjects || g.subjects.includes(a.subject)).map(g => g.grp);
+  if (mine.length < 2) return go('newReception', { ...a, groups: mine });
+  const open = groups => () => { d.close(); return go('newReception', { ...a, groups, subgroup: groups.length > 1 || groups[0] !== me.grp ? 0 : a.subgroup }); };
+  const d = sheet('Для кого приём?', a.subject && h('p', { class: 'soft' }, a.subject),
+    h('div', { class: 'stack tight' }, mine.map(g => btn(shortGroup(g), open([g]), 'wide'))),
+    btn('Открыть для всех групп', open(mine), 'main wide'), h('p', { class: 'small soft' }, 'Для всех групп очередь будет одна, порядок решит общий жребий.'));
+}
 screens.newReception = {
-  load: () => get('/receptions/subjects'),
+  async load({ groups }) {
+    if (!groups?.length) return get('/receptions/subjects');
+    const mine = (await get('/receptions/groups')).filter(g => groups.includes(g.grp));
+    if (mine.some(g => !g.subjects)) return null; // расписание недоступно, предмет вписывают сами
+    return [...new Set(mine.flatMap(g => g.subjects))].sort().map(subject => ({ subject, groups: mine.filter(g => g.subjects.includes(subject)).map(g => g.grp) }));
+  },
   view(subjects, a) {
     const elder = me.role !== 'teacher';
+    const audience = subject => subjects?.find(s => s.subject === subject)?.groups || a.groups || [];
+    const whom = h('p', {});
     if (subjects ? !subjects.length : elder) return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), h('p', {}, subjects ? elder ? 'В расписании группы нет практик и лабораторных.' : 'В расписании этой группы нет ваших практик и лабораторных.' : 'Расписание сейчас недоступно, поэтому приём может открыть только преподаватель.'));
     const f = { teacher: elder ? h('select', { required: true }) : h('input', { value: me.name, readonly: true }), room: h('input', { value: a.room || '', required: true, maxlength: 60, placeholder: '1-109' }) };
     let minutes = 90, subgroup = a.subgroup || 0;
     const time = h('div'), sub = h('div');
     const paint = () => {
       time.replaceChildren(seg('Сколько принимаете', [[45, '45 мин'], [90, '1,5 часа'], [180, '3 часа']], minutes, v => { minutes = v; paint(); }));
-      sub.replaceChildren(seg('Для кого', [[0, 'Вся группа'], [1, '1'], [2, '2'], [3, '3']], subgroup, v => { subgroup = v; paint(); }));
+      sub.replaceChildren(seg('Для кого', [[0, a.groups?.length > 1 ? 'Все' : 'Вся группа'], [1, '1'], [2, '2'], [3, '3']], subgroup, v => { subgroup = v; paint(); }));
     };
     paint();
-    const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), h('p', { class: 'soft' }, 'Защита практик и лабораторных. На лекции записи нет.'), elder && h('p', {}, 'Очередь увидит вся группа с пометкой, что её открыл староста.'));
+    const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), h('p', { class: 'soft' }, 'Защита практик и лабораторных. На лекции записи нет.'), !elder && whom, elder && h('p', {}, 'Очередь увидит вся группа с пометкой, что её открыл староста.'));
     const choice = () => {
       const input = h('select', {}, subjects.map(s => h('option', { value: s.subject, selected: s.subject === a.subject }, s.subject)));
       const who = () => elder && f.teacher.replaceChildren(...subjects.find(s => s.subject === input.value).teachers.map(t => h('option', { value: t, selected: t === a.teacher }, t)));
-      input.addEventListener('change', who); who();
+      const tell = () => { const g = audience(input.value); whom.textContent = g.length ? `${g.length > 1 ? 'Группы' : 'Группа'}: ${g.map(shortGroup).join(', ')}` : ''; };
+      input.addEventListener('change', () => { who(); tell(); }); who(); tell();
       return { input, field: h('label', {}, 'Предмет', input) };
     };
     (subjects?.length ? Promise.resolve(choice()) : subjectInput(a.subject)).then(({ input, field }) => box.append(h('form', { class: 'stack', onsubmit: act(async () => {
-      const r = await post('/receptions', { teacher: f.teacher.value, subject: input.value, room: f.room.value, minutes, subgroup });
+      const r = await post('/receptions', { teacher: f.teacher.value, subject: input.value, room: f.room.value, minutes, subgroup, groups: audience(input.value) });
       await go('reception', { code: r.code }, true);
       if (r.existing) toast('По этому предмету приём уже открыт');
+      if (r.added) toast(`Приём уже шёл, добавили: ${r.added}`);
     }) }, field, h('label', {}, 'Кто принимает', f.teacher), h('label', {}, 'Аудитория', f.room),
     h('div', { class: 'stack tight' }, h('span', { class: 'lab' }, 'Сколько'), time), h('div', { class: 'stack tight' }, h('span', { class: 'lab' }, 'Подгруппа'), sub), h('button', { class: 'btn main' }, 'Открыть запись'))));
     return box;
@@ -960,10 +980,11 @@ screens.reception = {
               : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : r.refusal ? 'Сейчас никто не ждёт' : 'Можно записаться');
     const work = h('input', { maxlength: 80, placeholder: 'Лабораторная 3', 'aria-label': 'Что сдаёте' });
     const number = h('input', { inputmode: 'numeric', pattern: '[0-9]{1,18}', required: true, placeholder: 'Например, 2612', 'aria-label': 'Число' });
-    const why = e => [e.unknown ? 'без учётки ВятГУ' : '', e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
+    const why = e => [e.grp && shortGroup(e.grp), e.unknown ? 'без учётки ВятГУ' : '', e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
     return [h('section', { class: 'hero wait' + (mineNow ? ' go' : '') }, h('div', { class: 'top' }, h('span', { class: 'grow' }, backBtn()),
       r.state !== 'done' && round('share', 'Позвать группу', act(() => shareLink(`${r.teacher} принимает: ${r.subject}, ауд. ${r.room}, до ${clock(r.until_at)}`, r.link)))),
     h('h1', {}, r.teacher), h('p', { class: 'soft' }, [r.subject, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', ')),
+    (r.groups.length > 1 || me.role === 'teacher') && h('p', { class: 'soft small' }, r.groups.map(shortGroup).join(', ')),
     h('div', { class: 'row between gap' }, h('span', { class: 'soft small' }, b ? b.address : 'Где', !r.by_teacher && h('span', { class: 'block' }, 'Очередь открыл староста')), h('span', { class: 'plate' }, r.room)), status),
     h('div', { class: 'half' }, h('div', { class: 'stack' },
       // действия студента

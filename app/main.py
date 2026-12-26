@@ -7,7 +7,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -983,6 +983,7 @@ class NewReception(BaseModel):
     minutes: int = Field(ge=10, le=600)
     subgroup: int = Field(0, ge=0, le=9)
     grp: str = Field("", max_length=40)
+    groups: list[Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[^,]+$")]] = Field([], max_length=20)  # одна очередь на несколько групп
 
 
 class Join(BaseModel):
@@ -991,6 +992,17 @@ class Join(BaseModel):
 
 class Number(BaseModel):
     number: str = Field(pattern=r"^\d{1,18}$")
+
+
+FOR_GROUP = "(grp=? OR instr(grps, ','||?||',')>0)"  # приём для этой группы, своей или в числе нескольких
+
+
+def groups_in(r) -> list[str]:
+    return [g for g in r["grps"].split(",") if g] or [r["grp"]]
+
+
+def short(grps: list[str]) -> str:
+    return ", ".join(g.rsplit("-", 2)[0] for g in grps)
 
 
 def add_reception(db, space, host, by_teacher, grp, subgroup, teacher, subject, room, until) -> int:
@@ -1011,7 +1023,8 @@ def reception(db, code: str, u) -> dict:
 
 def line(db, rid: int) -> list[dict]:
     return [dict(e) for e in db.execute(
-        "SELECT e.*, (SELECT space='real' AND account IS NULL FROM users u WHERE u.id=e.user_id) unknown"
+        "SELECT e.*, (SELECT space='real' AND account IS NULL FROM users u WHERE u.id=e.user_id) unknown,"
+        " (SELECT grp FROM users u WHERE u.id=e.user_id) grp"
         " FROM entries e WHERE reception_id=? ORDER BY state='done' DESC, done_at, state='now' DESC, pos, id", (rid,))]
 
 
@@ -1023,8 +1036,8 @@ def refusal(r: dict, u) -> tuple[int, str] | None:
         return 409, "Это ваш приём"
     if u["role"] != "student" or chats.only_admin(u):
         return 403, "На защиту записываются только студенты"
-    if r["grp"] != u["grp"]:
-        return 403, f"Этот приём для группы {r['grp']}"
+    if u["grp"] not in groups_in(r):
+        return 403, f"Этот приём для групп{'ы' if len(groups_in(r)) == 1 else ''} {short(groups_in(r))}"
     mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
     if r["subgroup"] and mine != r["subgroup"]:
         return 403, f"Этот приём для подгруппы {r['subgroup']}. Свою подгруппу можно сменить в расписании"
@@ -1036,15 +1049,15 @@ def refusal(r: dict, u) -> tuple[int, str] | None:
 
 
 def public(db, r: dict, u) -> dict:
-    entries = line(db, r["id"])
+    entries, grps = line(db, r["id"]), groups_in(r)
     out = {k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "grp", "subgroup",
                              "commitment", "number")}
     # до жребия порядок записи не показываем как очередь: сортируем по имени
     if r["state"] in ("signup", "closed"):
         entries.sort(key=lambda e: e["name"])
-    out |= {"by_teacher": bool(r["by_teacher"]), "host": r["host_id"] == u["id"], "link": link("q_" + r["code"], u["space"]),
+    out |= {"groups": grps, "by_teacher": bool(r["by_teacher"]), "host": r["host_id"] == u["id"], "link": link("q_" + r["code"], u["space"]),
             "secret": r["secret"] if r["number"] else None, "refusal": (refusal(r, u) or (0, ""))[1],
-            "entries": [{"id": e["id"], "name": e["name"], "work": e["work"], "ticket": e["ticket"], "prio": e["prio"],
+            "entries": [{"id": e["id"], "name": e["name"], "grp": e["grp"] if len(grps) > 1 else "", "work": e["work"], "ticket": e["ticket"], "prio": e["prio"],
                          "late": e["late"], "unknown": bool(e["unknown"]), "state": e["state"], "drawn_pos": e["drawn_pos"],
                          "me": e["user_id"] == u["id"]} for e in entries]}
     return out
@@ -1067,15 +1080,15 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
     rows = db.execute(
         "SELECT r.*, (SELECT COUNT(*) FROM entries e WHERE e.reception_id=r.id AND e.state<>'done') waiting,"
         " EXISTS(SELECT 1 FROM entries e WHERE e.reception_id=r.id AND e.user_id=?) joined"
-        " FROM receptions r WHERE space=? AND (grp=? OR host_id=?) AND state<>'done'"
+        f" FROM receptions r WHERE space=? AND ({FOR_GROUP} OR host_id=?) AND state<>'done'"
         # начатый приём может затянуться, а просроченную запись видит только тот, кто её открыл
         " AND (until_at>? OR until_at>? AND (state<>'signup' OR host_id=?)) ORDER BY until_at",
-        (u["id"], u["space"], u["grp"], u["id"], now(), now() - 3 * 3600, u["id"])).fetchall()
+        (u["id"], u["space"], u["grp"], u["grp"], u["id"], now(), now() - 3 * 3600, u["id"])).fetchall()
     if u["role"] == "student":  # приём другой подгруппы не показываем: записаться на него нельзя
         subs = json.loads(u["subs"])
         rows = [r for r in rows if r["joined"] or r["host_id"] == u["id"] or not r["subgroup"] or subs.get(r["subject"], u["subgroup"]) == r["subgroup"]]
     return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "subgroup", "waiting")},
-             "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
+             "groups": groups_in(r), "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
 
 
 def opener(u=Depends(auth.current_user)):
@@ -1111,20 +1124,28 @@ def reception_subjects(u=Depends(opener)):
     return defences(u)
 
 
+@app.get("/api/receptions/groups")
+def reception_groups(u=Depends(opener)):
+    """Группы преподавателя и что он в них принимает. subjects=null: расписание недоступно."""
+    found = [(g, defences({**dict(u), "grp": g})) for g in univer.groups_of(u) or [u["grp"]] if g]
+    return [{"grp": g, "subjects": d and [x["subject"] for x in d]} for g, d in found if d is None or d]
+
+
 @app.post("/api/receptions")
 def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
-    grp = x.grp or u["grp"]
+    grps = list(dict.fromkeys(x.groups)) or [x.grp or u["grp"]]
     if u["role"] == "teacher":  # назваться другим преподавателем нельзя
         x.teacher = u["name"] if u["space"] != "real" else u["person"]
-    if not grp:
+    if not grps[0]:
         raise HTTPException(409, "Сначала выберите группу")
-    if u["role"] != "teacher" and grp != u["grp"]:
+    if u["role"] != "teacher" and grps != [u["grp"]]:
         raise HTTPException(403, "Староста открывает приём только для своей группы")
-    allowed = split.defended(grp)
-    if allowed is not None and x.subject.strip() not in allowed:
-        raise HTTPException(409, "Записываются только на защиту практик и лабораторных, а по этому предмету их нет в расписании группы")
-    if u["role"] == "teacher" and allowed is not None and x.subject.strip() not in [d["subject"] for d in defences({**dict(u), "grp": grp}) or []]:
-        raise HTTPException(403, "По расписанию практики и лабораторные по этому предмету у группы ведёте не вы")
+    for grp in grps:
+        allowed = split.defended(grp)
+        if allowed is not None and x.subject.strip() not in allowed:
+            raise HTTPException(409, f"Записываются только на защиту практик и лабораторных, а по этому предмету их нет в расписании группы {short([grp])}")
+        if u["role"] == "teacher" and allowed is not None and x.subject.strip() not in [d["subject"] for d in defences({**dict(u), "grp": grp}) or []]:
+            raise HTTPException(403, f"По расписанию практики и лабораторные по этому предмету у группы {short([grp])} ведёте не вы")
     if u["role"] != "teacher":  # имя преподавателя староста выбирает из расписания, вписать любое нельзя
         known = defences(u)
         if known is None:
@@ -1133,16 +1154,28 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
             raise HTTPException(409, "По расписанию этот преподаватель не ведёт у группы практики или лабораторные по этому предмету")
     with tx(db):
         # второй очереди к тому же преподавателю не заводим, а открываем ту, что уже есть
-        for old in db.execute("SELECT code, teacher FROM receptions WHERE space=? AND grp=? AND subject=? AND state<>'done' AND until_at>?"
-                              " AND (subgroup=? OR subgroup=0 OR ?=0)", (u["space"], grp, x.subject.strip(), now(), x.subgroup, x.subgroup)):
-            if univer.initials(old["teacher"]) == univer.initials(x.teacher):
+        for old in db.execute("SELECT * FROM receptions WHERE space=? AND subject=? AND state<>'done' AND until_at>?"
+                              " AND (subgroup=? OR subgroup=0 OR ?=0)", (u["space"], x.subject.strip(), now(), x.subgroup, x.subgroup)).fetchall():
+            has = groups_in(old)
+            if univer.initials(old["teacher"]) != univer.initials(x.teacher) or not set(has) & set(grps):
+                continue
+            if set(grps) <= set(has):
                 return {"code": old["code"], "existing": True}
+            # приём для одной группы расширяем до нескольких, пока идёт запись: порядок ещё не определён, никто ничего не теряет
+            if old["host_id"] != u["id"] or old["state"] != "signup" or old["subgroup"] != x.subgroup:
+                raise HTTPException(409, f"По этому предмету уже открыт приём: {short(has)}. Завершите его или выберите другую группу")
+            both = sorted({*has, *grps})
+            db.execute("UPDATE receptions SET grp=?, grps=?, room=?, until_at=? WHERE id=?",
+                       (both[0], f",{','.join(both)},", x.room.strip(), max(old["until_at"], now() + x.minutes * 60), old["id"]))
+            return {"code": old["code"], "added": short([g for g in both if g not in has])}
         active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
                             (u["id"], now())).fetchone()["c"]
         if active >= 5:
             raise HTTPException(409, "У вас уже пять открытых приёмов, завершите лишние")
-        rid = add_reception(db, u["space"], u["id"], u["role"] == "teacher", grp, x.subgroup, x.teacher.strip(),
+        rid = add_reception(db, u["space"], u["id"], u["role"] == "teacher", grps[0], x.subgroup, x.teacher.strip(),
                             x.subject.strip(), x.room.strip(), now() + x.minutes * 60)
+        if len(grps) > 1:
+            db.execute("UPDATE receptions SET grps=? WHERE id=?", (f",{','.join(grps)},", rid))
     return {"code": db.execute("SELECT code FROM receptions WHERE id=?", (rid,)).fetchone()["code"]}
 
 
@@ -1187,10 +1220,11 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
                 raise HTTPException(409, "Ещё никто не записался")
             db.execute("UPDATE receptions SET state='closed' WHERE id=?", (r["id"],))
             # кого в прошлый раз не успели принять не по их вине, идут первыми
-            db.execute("""UPDATE entries SET prio=1 WHERE reception_id=? AND user_id IN (
-                SELECT e.user_id FROM entries e WHERE e.state<>'done' AND e.late=0 AND e.reception_id=(
-                  SELECT id FROM receptions WHERE space=? AND grp=? AND subject=? AND teacher=? AND state='done' AND id<?
-                  ORDER BY id DESC LIMIT 1))""", (r["id"], r["space"], r["grp"], r["subject"], r["teacher"], r["id"]))
+            for grp in groups_in(r):  # у каждой группы свой прошлый приём
+                db.execute(f"""UPDATE entries SET prio=1 WHERE reception_id=? AND user_id IN (
+                    SELECT e.user_id FROM entries e JOIN users u ON u.id=e.user_id WHERE u.grp=? AND e.state<>'done' AND e.late=0 AND e.reception_id=(
+                      SELECT id FROM receptions WHERE space=? AND {FOR_GROUP} AND subject=? AND teacher=? AND state='done' AND id<?
+                      ORDER BY id DESC LIMIT 1))""", (r["id"], grp, r["space"], grp, grp, r["subject"], r["teacher"], r["id"]))
         elif action == "leave":
             if r["state"] == "closed":
                 raise HTTPException(409, "Список закрыт. Выйти можно после жребия")

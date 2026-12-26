@@ -510,8 +510,8 @@ def my_receptions(db, u) -> tuple[str, list]:
 def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     """Открытые приёмы группы. В общий чат имена и места в очереди не попадают."""
     space, title = u["space"] if demo else "real", demo or grp
-    found = db.execute("SELECT * FROM receptions WHERE space=? AND (grp=? OR host_id=?) AND state<>'done' AND until_at>? ORDER BY until_at LIMIT 8",
-                       (space, grp, u["id"] if demo else 0, int(time.time()) - 3 * 3600)).fetchall()
+    found = db.execute("SELECT * FROM receptions WHERE space=? AND (grp=? OR instr(grps, ','||?||',')>0 OR host_id=?) AND state<>'done' AND until_at>? ORDER BY until_at LIMIT 8",
+                       (space, grp, grp, u["id"] if demo else 0, int(time.time()) - 3 * 3600)).fetchall()
     if not found:
         return f"{title}\nОткрытых приёмов сейчас нет.", menu(u is not None)
     parts, rows = [], []

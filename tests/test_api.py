@@ -407,3 +407,49 @@ def test_join_button_only_for_those_who_can_join(c):
             r = c.post(f"/api/receptions/{code}/join", json={}, headers=h)
             assert (r.status_code == 200) == (pid in can) == (seen == ""), (pid, seen)
             assert seen == "" or r.json()["detail"] == seen
+
+
+def test_one_reception_for_all_groups(c):
+    """Преподаватель принимает сразу несколько групп: одна очередь, один жребий, у каждой группы свои непринятые."""
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
+    a, b, d = "ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"
+    t, one, two, three = who("t1"), who("s101"), who("s201"), who("s301")
+    assert [g["grp"] for g in c.get("/api/receptions/groups", headers=t).json()] == [a, b, d]
+    assert c.get("/api/receptions/groups", headers=one).status_code == 403
+    new = lambda u, *groups, subject="Сети", sub=0: c.post("/api/receptions", headers=u, json={"teacher": "Любой", "subject": subject, "room": "1-1", "minutes": 60, "subgroup": sub, "groups": groups})  # noqa: E731
+    step = lambda u, code, name, **x: c.post(f"/api/receptions/{code}/{name}", json=x, headers=u)  # noqa: E731
+    sees = lambda u, code: code in [r["code"] for r in c.get("/api/receptions", headers=u).json()]  # noqa: E731
+    assert new(who("s102"), a, b).status_code == 403  # староста только для своей
+    code = new(t, b).json()["code"]
+    assert sees(t, code) and sees(two, code) and not sees(one, code) and step(one, code, "join").status_code == 403
+    assert step(two, code, "join").status_code == 200
+    # запись ещё идёт: приём расширяется, записанные остаются
+    assert new(t, a, b).json() == {"code": code, "added": "ИВТб-1301"}
+    assert sees(one, code) and not sees(three, code) and step(one, code, "join").status_code == 200
+    assert new(t, a).json() == {"code": code, "existing": True}
+    seen = c.get(f"/api/receptions/{code}", headers=one).json()
+    assert seen["groups"] == [a, b] and sorted(e["grp"] for e in seen["entries"]) == [a, b]
+    assert "ИВТб-1301, ИВТб-1302" in step(three, code, "join").json()["detail"]
+    step(t, code, "close")
+    assert new(t, a, b, d).status_code == 409  # список закрыт, менять состав поздно
+    assert c.post(f"/api/receptions/{code}/draw/number", json={"number": "7"}, headers=t).status_code == 200
+    step(t, code, "finished"), step(t, code, "end")
+    left = next(e for e in c.get(f"/api/receptions/{code}", headers=t).json()["entries"] if e["state"] != "done")
+    # непринятый идёт первым и в следующем приёме для всех, остальные нет
+    code = new(t, a, b, d).json()["code"]
+    for u in (one, two, three):
+        assert step(u, code, "join").status_code == 200
+    step(t, code, "close")
+    assert [e["name"] for e in c.get(f"/api/receptions/{code}", headers=t).json()["entries"] if e["prio"]] == [left["name"]]
+
+
+def test_all_groups_checked_by_schedule(c, monkeypatch):
+    monkeypatch.setattr(split, "defended", REAL_DEFENDED)
+    a, b, d = "ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"
+    lab = lambda subject: {"subject": subject, "kind": "Лабораторная работа", "teacher": "Петров П.П.", "sub": 0}  # noqa: E731
+    monkeypatch.setattr(split, "semester", lambda grp: ([lab("Программирование"), lab("Информатика")] if grp != d else [lab("Информатика")], True))
+    t = demo(c, role="teacher")
+    assert {g["grp"]: g["subjects"] for g in c.get("/api/receptions/groups", headers=t).json()}[b] == ["Программирование"]
+    new = lambda subject, *groups: c.post("/api/receptions", headers=t, json={"teacher": "", "subject": subject, "room": "1-1", "minutes": 60, "groups": groups} | {"teacher": "Я я"}).status_code  # noqa: E731
+    assert new("Информатика", a, b) == 403 and new("Программирование", a, d) == 409 and new("Программирование", a, b) == 200
