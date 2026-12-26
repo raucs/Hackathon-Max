@@ -6,6 +6,7 @@ import { splitUi } from './split.js';
 import { ratingUi } from './rating.js';
 import { alertsUi } from './alerts.js';
 import { aiUi } from './ai.js';
+import { placesUi } from './places.js';
 
 // ---------- основа ----------
 const $ = s => document.querySelector(s);
@@ -153,7 +154,7 @@ function go(name, args = {}, replace = false) {
 const back = () => history.state?.depth ? history.back() : go('today', {}, true);
 window.addEventListener('popstate', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); show(); });
 
-const OFFICE = ['chats', 'broadcast', 'directory', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
+const OFFICE = ['chats', 'broadcast', 'directory', 'places', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
 const STUDY = ['graph', 'material', 'add', 'edit', 'quiz', 'rating']; // граф, конспекты и тесты есть только у студентов
 const studies = () => me?.role !== 'teacher' && !me?.office;
 async function show() {
@@ -394,6 +395,8 @@ rating.onQuiz(() => startQuiz({}));
 screens.rating = rating.screen;
 const alerts = alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refresh, backBtn, when: ts => when(ts), me: () => me });
 screens.broadcast = alerts.screen;
+const places = placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, week: d => WEEK[parse(d).getDay()], mins, mskMinutes, when: ts => when(ts) });
+screens.places = places.screen;
 const ai = aiUi({ h, btn, act, get, post, sheet, toast, refresh, render: (...a) => render(...a), startQuiz: x => startQuiz(x), cfg: () => cfg, me: () => me });
 
 // ---------- расписание ----------
@@ -1088,7 +1091,7 @@ screens.directory = {
       out.replaceChildren(...(found.length ? [h('p', { class: 'small soft' }, 'Записи подобрала нейросеть, сами данные из справочника.'), ...found] : [nothing()]));
       out.querySelector('details')?.setAttribute('open', '');
     }) }, search, smart);
-    return [h('h1', {}, 'Справка'), askForm, out,
+    return [h('h1', {}, 'Справка'), places.entry(), askForm, out,
       h('p', { class: 'small soft' }, `Данные с сайта ВятГУ на ${human(d.checked)}: `, ext('контакты', d.sources.contacts), ', ', ext('бланки', d.sources.forms), '. Перед визитом позвоните: кабинеты меняются.')];
   },
 };

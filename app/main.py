@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, places, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -44,6 +44,7 @@ async def lifespan(_: FastAPI):
     db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
     asyncio.get_running_loop().run_in_executor(None, split.warm, [config.MOODLE_GROUP, *univer.groups()])
+    asyncio.get_running_loop().run_in_executor(None, places.warm)
     hook = asyncio.create_task(bot.keep_subscribed()) if bot.enabled() else None
     yield
     for task in filter(None, (job, hook)):
@@ -67,6 +68,7 @@ app.include_router(rating.router)
 app.include_router(alerts.router)
 app.include_router(bot.router)
 app.include_router(ai.router)
+app.include_router(places.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
 account_fails = auth.Limiter(10, 600)
 test_fails = auth.Limiter(200, 600)
