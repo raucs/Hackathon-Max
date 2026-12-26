@@ -57,7 +57,7 @@ podman exec vyatguru python scripts/chat.py "https://max.ru/join/..." ИВТб-1
 podman exec -i vyatguru python scripts/chat.py - < chats.csv
 ```
 
-Показать логины и пароли для экспертов. При первом запуске они создаются, ключ `--new` в конце команды меняет пароли:
+Показать логины и пароли для экспертов. При первом запуске они создаются, повторный запуск добавляет недостающие и не трогает выданные. Ключ `--new` в конце меняет пароли, `--off` отключает тестовый вход и выводит всех, кто вошёл:
 
 ```bash
 podman exec vyatguru python scripts/test_accounts.py

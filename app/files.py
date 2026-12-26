@@ -16,6 +16,7 @@ DIR = Path(config.DB_PATH).with_name("files")
 MB = 1024 * 1024
 MAX_COUNT, MAX_TOTAL = 5, 50 * MB
 MAX_SIZE = {"real": 20 * MB, "demo": 2 * MB}
+ROOM_QUOTA = 10 * MB  # одна демо-комната не должна занять место остальных
 QUOTA = {"real": 1024 * MB, "demo": 200 * MB}  # настоящему преподавателю на всё, демо-комнатам вместе
 MIN_FREE = 1024 * MB
 # HTML, SVG и программы не принимаем
@@ -27,7 +28,7 @@ def init() -> None:
     DIR.mkdir(parents=True, exist_ok=True)
 
 
-def read(uploads, demo: bool, used: int) -> list[tuple[str, bytes]]:
+def read(uploads, demo: bool, used: int, in_room: int = 0) -> list[tuple[str, bytes]]:
     """Проверяет приложенные файлы и возвращает имя и содержимое. Ошибка: ValueError с текстом для человека."""
     kind = "demo" if demo else "real"
     uploads = [f for f in uploads if f.filename]
@@ -48,6 +49,8 @@ def read(uploads, demo: bool, used: int) -> list[tuple[str, bytes]]:
         out.append((f"{stem[:100]}.{ext}", data))
     if total > MAX_TOTAL:
         raise ValueError(f"Вместе файлы больше {MAX_TOTAL // MB} МБ")
+    if out and demo and in_room + total > ROOM_QUOTA:
+        raise ValueError(f"В демо файлы вместе занимают до {ROOM_QUOTA // MB} МБ. Удалите старые объявления с файлами")
     if out and (used + total > QUOTA[kind] or shutil.disk_usage(DIR).free < MIN_FREE + total):
         raise ValueError("Место для файлов закончилось. Удалите старые объявления с файлами")
     return out
