@@ -343,7 +343,7 @@ class Profile(BaseModel):
 @app.get("/api/me")
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
-            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
+            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "office": chats.only_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
             "fixed": [k for k in ("name", "group") if (auth.account_of(u) or {}).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,

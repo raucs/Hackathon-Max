@@ -54,7 +54,7 @@ def person(pid: str) -> dict | None:
     """Человек из эмулятора в виде, готовом для таблицы users."""
     for s in _rows("SELECT * FROM students WHERE id=?", pid):
         return {**s, "role": "student"}
-    for a in _rows("SELECT * FROM admins WHERE id=?", pid):  # права даёт is_admin, в остальном он видит то же, что студент
+    for a in _rows("SELECT * FROM admins WHERE id=?", pid):  # роль нужна таблице users, права даёт is_admin, а учебные разделы приложение ему не показывает
         return {**a, "role": "student", "subgroup": 0}
     for t in teachers():
         if t["id"] == pid:

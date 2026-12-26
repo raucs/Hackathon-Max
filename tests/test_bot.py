@@ -142,6 +142,7 @@ def test_experts_do_not_meet(c, experts):
     assert me(s)["demo"] and me(s)["room"] == me(t)["room"] == me(a)["room"]
     assert len({me(enter("student", **w))["room"] for w in (phone, other, by_id)}) == 3
     assert me(t)["role"] == "teacher" and not me(t)["admin"] and me(a)["admin"]
+    assert me(a)["office"] and not me(t)["office"] and not me(s)["office"]
     # объявление преподавателя видит его же студент, но не чужой
     assert c.post("/api/notices", data={"text": "Проверка связи"}, headers=t).status_code == 200
     assert "Проверка связи" in c.get("/api/notices", headers=s).text
@@ -153,7 +154,7 @@ def test_experts_do_not_meet(c, experts):
     assert c.get("/api/chat", headers=enter("student", **other)).json()["items"]
     # привязка владельца не изменилась, а его кнопка «Тестовые роли» ведёт в ту же комнату, что и пароль
     owner = by_max(c, 60)
-    assert me(owner)["account"] and me(owner)["admin"] and not me(owner)["demo"]
+    assert me(owner)["account"] and me(owner)["admin"] and not me(owner)["demo"] and not me(owner)["office"]  # студент с правами администратора сохраняет свои пары
     assert me(head(c.post("/api/login/test", headers=owner).json()["token"]))["room"] == me(enter("student", **by_id))["room"]
 
 

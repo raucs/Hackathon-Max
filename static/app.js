@@ -150,7 +150,9 @@ function go(name, args = {}, replace = false) {
 const back = () => history.state?.depth ? history.back() : go('today', {}, true);
 window.addEventListener('popstate', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); show(); });
 
+const OFFICE = ['chats', 'directory', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
 async function show() {
+  if (me?.office && !OFFICE.includes(history.state?.name)) history.replaceState({ name: 'chats', args: {}, depth: history.state?.depth || 0 }, '');
   const st = history.state || { name: 'today', args: {} };
   const screen = screens[st.name] || screens.today;
   const run = current = { screen, args: st.args, name: screens[st.name] ? st.name : 'today' };
@@ -168,7 +170,7 @@ async function show() {
     chrome(run);
     shownScreen = ''; root.dataset.screen = 'error';
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message),
-      btn('Повторить', show, 'main'), btn('Выбрать группу', () => go('profile')), btn('На главную', () => go('today', {}, true), 'quiet')));
+      btn('Повторить', show, 'main'), !me?.office && btn('Выбрать группу', () => go('profile')), btn('На главную', () => go('today', {}, true), 'quiet')));
     return;
   }
   clearTimeout(bones);
@@ -187,7 +189,8 @@ function chrome(run) {
   const tab = run.screen.tab, nav = $('#nav'), demo = $('#demo');
   nav.hidden = !me || ['welcome', 'link'].includes(run.name);
   nav.classList.toggle('deep', !tab); // на телефоне вложенные экраны без нижней панели
-  $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.grp || '')));
+  $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.office ? 'Администратор' : me?.grp || '')));
+  nav.querySelectorAll('[data-tab]').forEach(b => { b.hidden = b.dataset.tab !== 'directory' && ['chats', 'profile'].includes(b.dataset.tab) !== !!me?.office; });
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
   demo.hidden = !me?.demo;
@@ -307,7 +310,7 @@ async function enter() {
   const p = start; start = '';
   if (me.demo && /^demo_/.test(p) && p.length === 17) toast('Вы в общей демо-комнате');
   const what = p.replace(/^demo_.{12}/, '');
-  if (what.startsWith('g_')) {
+  if (what.startsWith('g_') && !me.office) {
     const [, hex, sub] = what.split('_');
     const grp = new TextDecoder().decode(new Uint8Array((hex.match(/../g) || []).map(x => parseInt(x, 16))));
     const set = async () => { await api('PATCH', '/me', { grp, subgroup: +sub || 0 }); me = await get('/me'); };
@@ -316,7 +319,7 @@ async function enter() {
   }
   if (what.startsWith('m_')) return go('shared', { code: what.slice(2) }, true);
   if (what.startsWith('q_')) return go('reception', { code: what.slice(2) }, true);
-  return go(me.grp ? 'today' : 'profile', {}, true);
+  return go(me.grp || me.office ? 'today' : 'profile', {}, true);
 }
 
 // ---------- профиль ----------
@@ -337,29 +340,31 @@ function groupPicker(onPick) {
     oninput: e => { clearTimeout(wait); wait = setTimeout(() => find(e.target.value), 250); } }), h('div', { class: 'scroll' }, list)];
 }
 screens.profile = {
+  get tab() { return me?.office ? 'profile' : undefined; },
   load: async () => (me = await get('/me')),
   view(u) {
     const save = async body => { await api('PATCH', '/me', body); await refresh(); };
     const name = h('input', { value: u.name, maxlength: 80, required: true });
-    return h('div', { class: 'stack' }, u.grp && backBtn(), h('h1', {}, u.grp ? 'Профиль' : 'Выберите группу'),
-      u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
+    return h('div', { class: 'stack' }, u.grp && !u.office && backBtn(), h('h1', {}, u.grp || u.office ? 'Профиль' : 'Выберите группу'),
+      u.office ? h('p', {}, 'Администратор: ведёт список чатов групп.') : u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
         subPicker(u.subgroup, v => save({ subgroup: v })),
         !u.fixed.includes('group') && btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
         : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
       cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
       u.fixed.includes('name') ? h('p', {}, h('span', { class: 'soft small block' }, 'Имя из учётки ВятГУ'), u.name) : h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
-        h('label', {}, 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
-      u.role === 'teacher' ? h('p', {}, u.demo ? 'Преподаватель' : `Преподаватель, в расписании: ${u.person}`) : cfg.teacher && !u.demo && btn('Я преподаватель', () => {
+        h('label', {}, u.office ? 'Имя' : 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
+      u.role === 'teacher' ? h('p', {}, u.demo ? 'Преподаватель' : `Преподаватель, в расписании: ${u.person}`) : cfg.teacher && !u.demo && !u.office && btn('Я преподаватель', () => {
         const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
         const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Ваш личный код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
       }),
-      u.grp && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
-      u.admin && btn('Чаты групп', () => go('chats')),
+      !u.demo && u.office && btn('Я ещё и студент, выбрать группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); })); }),
+      u.grp && !u.office && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
+      u.admin && !u.office && btn('Чаты групп', () => go('chats')),
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
       !u.demo && max.inMax && testBtn(),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
-      ai.forProfile(),
+      !u.office && ai.forProfile(),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
       btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
   },
@@ -1006,8 +1011,8 @@ screens.directory = {
 const tel = p => { const n = p.replace(/\D/g, '').replace(/^8?8332/, ''); return '8332' + n; };
 
 // ---------- запуск ----------
-$('#nav').append(h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), 'ВятГУру'), ...[['today', 'Сегодня'], ['graph', 'Граф'], ['receptions', 'Приём'], ['directory', 'Справка']].map(([tab, text]) =>
-  h('button', { type: 'button', 'data-tab': tab, onclick: () => go(tab, {}, true) }, icon(tab), text)),
+$('#nav').append(h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), 'ВятГУру'), ...[['today', 'Сегодня'], ['graph', 'Граф'], ['receptions', 'Приём'], ['chats', 'Чаты'], ['directory', 'Справка'], ['profile', 'Профиль']].map(([tab, text]) =>
+  h('button', { type: 'button', 'data-tab': tab, onclick: () => go(tab, {}, true) }, icon({ chats: 'receptions', profile: 'user' }[tab] || tab), text)),
 h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profile') }));
 
 (async () => {

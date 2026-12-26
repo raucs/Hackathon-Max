@@ -39,12 +39,13 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
       h('span', { class: 'soft small block' }, [c.grp && c.title, c.subgroup > 0 && `${c.subgroup} подгруппа`, !c.link && 'нет ссылки', c.bot && 'бот в чате'].filter(Boolean).join(', '))));
 
   const screen = {
+    get tab() { return me()?.office ? 'chats' : undefined; }, // администратору без группы это главный экран
     load: () => get('/chats'),
     view(list) {
       const text = h('textarea', { rows: 5, required: true, placeholder: 'ИВТб-1301-06-00; https://max.ru/join/…' });
       const file = h('input', { type: 'file', accept: '.csv,.txt', onchange: act(async () => { if (file.files[0]) text.value = await readTable(file.files[0]); }) });
       const fresh = list.filter(c => !c.grp), ready = list.filter(c => c.grp);
-      return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Чаты групп'),
+      return h('div', { class: 'stack' }, !me().office && backBtn(), h('h1', {}, 'Чаты групп'),
         h('p', {}, 'Ссылку увидят студенты группы с учёткой ВятГУ и преподаватели, которые ведут у неё пары.'),
         fresh.length > 0 && [h('h2', {}, 'Выберите группу'), h('p', { class: 'small soft' }, 'В эти чаты добавили бота.'), h('div', { class: 'list' }, fresh.map(row))],
         ready.length > 0 && [h('h2', {}, `Готово: ${ready.length}`), h('div', { class: 'list' }, ready.map(row))],

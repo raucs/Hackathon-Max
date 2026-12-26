@@ -41,6 +41,11 @@ def is_admin(u) -> bool:
     return u["account"] in config.ADMIN_LOGINS or (auth.account_of(u) or {}).get("role") == "admin"
 
 
+def only_admin(u) -> bool:
+    """Чисто административная учётка: без пар, графа и очередей. Студент из команды с правами администратора сюда не входит."""
+    return is_admin(u) and (u["space"] != "real" or (u["role"] == "student" and not u["grp"]))
+
+
 def confirmed(u) -> bool:
     """Группа подтверждена, а не просто выбрана в списке: иначе ссылку на закрытый чат получит любой."""
     if u["space"] != "real" or is_admin(u):
