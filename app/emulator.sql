@@ -2,7 +2,8 @@
 -- Группы и предметы настоящие, из расписания. При запуске сервера из этого файла собирается
 -- отдельная база data/emulator.db, правки вносите сюда. Читает её только app/univer.py.
 CREATE TABLE groups(name TEXT PRIMARY KEY);
-CREATE TABLE students(id TEXT PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL REFERENCES groups, subgroup INTEGER NOT NULL);
+CREATE TABLE students(id TEXT PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL REFERENCES groups, subgroup INTEGER NOT NULL,
+  elder INTEGER NOT NULL DEFAULT 0); -- elder=1: староста, правит деление лабораторных
 CREATE TABLE teachers(id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE teaching(teacher_id TEXT NOT NULL REFERENCES teachers, grp TEXT NOT NULL REFERENCES groups,
   subject TEXT NOT NULL, PRIMARY KEY(grp, subject));
@@ -13,7 +14,7 @@ INSERT INTO groups VALUES
   ('ИВТб-1302-06-00'),
   ('ИВТб-1303-06-00');
 INSERT INTO admins VALUES ('a1', 'Управляев Олег Тестович', 'ИВТб-1301-06-00');
-INSERT INTO students VALUES
+INSERT INTO students(id, name, grp, subgroup) VALUES
   ('s101', 'Примеров Иван', 'ИВТб-1301-06-00', 1),
   ('s102', 'Тестова Мария', 'ИВТб-1301-06-00', 2),
   ('s103', 'Вариантов Глеб', 'ИВТб-1301-06-00', 1),
@@ -38,6 +39,7 @@ INSERT INTO students VALUES
   ('s306', 'Зачётова Нина', 'ИВТб-1303-06-00', 2),
   ('s307', 'Билетов Семён', 'ИВТб-1303-06-00', 1),
   ('s308', 'Лекторова Вера', 'ИВТб-1303-06-00', 2);
+UPDATE students SET elder=1 WHERE id IN ('s102', 's202', 's302');
 INSERT INTO teachers VALUES
   ('t1', 'Образцова Анна Игоревна'),
   ('t2', 'Эталонов Пётр Сергеевич'),

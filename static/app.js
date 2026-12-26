@@ -1,6 +1,7 @@
 import * as max from './max.js';
 import { drawGraph } from './graph.js';
 import { chatsUi } from './chats.js';
+import { splitUi } from './split.js';
 
 // ---------- основа ----------
 const $ = s => document.querySelector(s);
@@ -347,6 +348,7 @@ screens.profile = {
         const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
         const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Ваш личный код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
       }),
+      u.grp && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
       u.admin && btn('Чаты групп', () => go('chats')),
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
@@ -363,6 +365,8 @@ const subPicker = (value, onPick) => h('div', { class: 'stack tight' }, h('span'
 
 const chat = chatsUi({ h, btn, ext, act, get, post, api, go, sheet, ask, toast, refresh, backBtn, me: () => me });
 screens.chats = chat.screen;
+const split = splitUi({ h, btn, act, get, post, sheet, ask, toast, refresh, backBtn, tint, human, week: d => WEEK[parse(d).getDay()], when: ts => when(ts) });
+screens.split = split.screen;
 
 // ---------- расписание ----------
 let wholeGroup = false, nearby = [];
@@ -494,6 +498,7 @@ async function lessonSheet(x, moodle) {
   const box = sheet(x.subject,
     h('p', {}, [x.kind, `${x.start}–${x.end}`, x.teacher].filter(Boolean).join(', ')),
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
+    split.note(x),
     x.own ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), x.topic.title),
     mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
       mine.some(m => !m.empty) && btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
@@ -509,6 +514,7 @@ function subjectSubs(sets) {
       await api('PATCH', '/me', { subs }); me = await get('/me'); toast('Сохранено');
     }) }, [['', me.subgroup ? `Как обычно (${me.subgroup})` : 'Показывать все'], ...nums.map(n => [n, `Подгруппа ${n}`]), [0, 'Показывать все']].map(([v, t]) =>
       h('option', { value: v, selected: String(me.subs[subject] ?? '') === String(v) }, t))))));
+  d.append(btn('Кто на какую лабораторную идёт', () => { d.close(); go('split'); }, 'quiet'));
   d.addEventListener('close', refresh);
 }
 

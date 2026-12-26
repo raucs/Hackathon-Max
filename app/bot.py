@@ -21,7 +21,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
-from . import auth, chats, config, schedule, topics, univer
+from . import auth, chats, config, schedule, split as labs, topics, univer
 from .db import connect
 
 log = logging.getLogger("bot")
@@ -450,6 +450,10 @@ def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
         return str(e.args[0] if e.args else "Расписание сейчас недоступно"), rows
     subs = json.loads(u["subs"]) if u else {}
     teacher = u is not None and u["role"] == "teacher"
+    try:
+        s["lessons"] = labs.apply(db, "real", grp, s["lessons"])
+    except LookupError:  # деление требует расписания за семестр, без него показываем как у вуза
+        pass
     mine = [x for x in s["lessons"] if (univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"] if u else subgroup, subs))]
     now, known = int(time.time()), topics.titles(db, "real", grp)
 

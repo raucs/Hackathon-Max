@@ -21,7 +21,7 @@ from .db import connect
 log = logging.getLogger("schedule")
 INDEX = "/studentu-1/spravochnaya-informatsiya/raspisanie-zanyatiy-dlya-studentov.html"
 TZ = ZoneInfo("Europe/Moscow")
-INDEX_TTL, PDF_TTL = 6 * 3600, 2 * 3600
+INDEX_TTL, PDF_TTL, PAST_TTL = 6 * 3600, 2 * 3600, 30 * 86400  # прошедшие недели почти не меняются
 RETRY = 300  # после сбоя сайт ВятГУ не дёргаем пять минут
 KINDS = "Лекция|Практическое занятие|Лабораторная работа|Семинарское занятие|Семинар|Консультация|Экзамен|Зачет|Зачёт"
 _lock = threading.Lock()
@@ -152,7 +152,7 @@ def for_group(group: str, day: date | None = None) -> dict:
         period = next((p for p in periods if p["from"] > day), periods[-1])
     path = f"/reports/schedule/Group/{period['id']}.pdf"
     start = date.fromisoformat(period["from"])
-    lessons, at = _cached("pdf:" + period["id"], PDF_TTL, lambda: {"v": parse_pdf(_get(path).content, start)})
+    lessons, at = _cached("pdf:" + period["id"], PAST_TTL if period["to"] < today().isoformat() else PDF_TTL, lambda: {"v": parse_pdf(_get(path).content, start)})
     i = periods.index(period)
     return {"group": group, "from": period["from"], "to": period["to"], "lessons": lessons["v"], "updated_at": at,
             "source": config.SCHEDULE_HOST + path,

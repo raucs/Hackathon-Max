@@ -66,6 +66,14 @@ def is_admin(pid: str) -> bool:
     return bool(pid) and bool(_rows("SELECT 1 FROM admins WHERE id=?", pid))
 
 
+def is_elder(pid: str, grp: str) -> bool:
+    return bool(pid) and bool(_rows("SELECT 1 FROM students WHERE id=? AND grp=? AND elder=1", pid, grp))
+
+
+def groups() -> list[str]:
+    return [r["name"] for r in _rows("SELECT name FROM groups ORDER BY name")]
+
+
 def groups_of(u) -> list[str]:
     """Группы преподавателя. Пусто: неизвестно, у настоящих преподавателей такого списка пока нет."""
     if u["role"] != "teacher" or u["space"] == "real":

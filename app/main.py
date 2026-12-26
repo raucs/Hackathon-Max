@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, topics, univer
+from . import auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -30,10 +30,12 @@ async def lifespan(_: FastAPI):
     univer.init()
     files.init()
     chats.init()
+    split.init()
     db = connect()
     files.sweep(db)
     db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
+    asyncio.get_running_loop().run_in_executor(None, split.warm, [config.MOODLE_GROUP, *univer.groups()])
     hook = asyncio.create_task(bot.keep_subscribed()) if bot.enabled() else None
     yield
     for task in filter(None, (job, hook)):
@@ -52,6 +54,7 @@ async def watch_moodle():
 
 app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(chats.router)
+app.include_router(split.router)
 app.include_router(bot.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
 account_fails = auth.Limiter(10, 600)
@@ -335,7 +338,7 @@ class Profile(BaseModel):
 @app.get("/api/me")
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
-            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "account": bool(u["account"]),
+            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]),
             "fixed": [k for k in ("name", "group") if (auth.account_of(u) or {}).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
@@ -424,14 +427,14 @@ def get_schedule(day: date | None = None, u=Depends(auth.current_user), db=Depen
     except LookupError as e:
         raise HTTPException(503, str(e)) from e
     subs = json.loads(u["subs"])
-    s["lessons"] = univer.assign(u, s["lessons"])
+    s["subgroups"] = schedule.subgroup_sets(s["lessons"])  # до деления: в эти две недели лаба может быть только у одной
+    s["lessons"] = univer.assign(u, split.apply(db, u["space"], u["grp"], s["lessons"]))
     teacher = u["role"] == "teacher"
     set_topics = topics.titles(db, u["space"], u["grp"])
     s["lessons"] = [{**x, "mine": univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"], subs),
                      "own": univer.owns(u, x),
                      "topic": set_topics.get((x["date"], x["start"], x["subject"], x["sub"]))} for x in s["lessons"]]
     s["moodle"] = moodle.enabled() and u["space"] == "real" and u["grp"] == config.MOODLE_GROUP
-    s["subgroups"] = schedule.subgroup_sets(s["lessons"])
     s["today"] = schedule.today().isoformat()
     return s
 
