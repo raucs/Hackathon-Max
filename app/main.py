@@ -660,12 +660,12 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
     if _links.get(u["id"], (None,))[0] != key:  # экран спрашивает граф раз в пять секунд, а меняется он редко
         if len(_links) > 200:
             _links.clear()
-        _links[u["id"]] = (key, knowledge.build_links(items, marks))
-    links, concepts = _links[u["id"]][1]
+        _links[u["id"]] = (key, knowledge.build_graph(items, marks))
+    links, concepts, bridges = _links[u["id"]][1]
     return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
                        "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
                        "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
-            "links": links, "concepts": concepts, "moodle": moodle_state(u)}
+            "links": links, "concepts": concepts, "bridges": bridges, "moodle": moodle_state(u)}
 
 
 def moodle_state(u) -> dict | None:

@@ -106,7 +106,11 @@ def wiki_links(text: str) -> set[str]:
 
 
 def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[list[dict], list[dict]]:
-    """items: id, title, body, у тем лекций ещё start_at. marks: решения студента, 1 связь подтверждена, -1 скрыта."""
+    return build_graph(items, marks)[:2]
+
+
+def build_graph(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Связи материалов, общие понятия и связи предметов. items: id, title, body, у тем лекций ещё start_at. marks: решения студента, 1 связь подтверждена, -1 скрыта."""
     # тема, которую только что поставили, состоит из одного названия: ей хватает одного общего понятия
     bare = {m["id"] for m in items if not m["body"]}
     course: dict[str, list] = {}
@@ -159,7 +163,20 @@ def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[l
             keep.append(e)
             used[e["a"]] += 1
             used[e["b"]] += 1
-    return keep, _concepts(bags, vec, df, n)
+    return keep, _concepts(bags, vec, df, n), _bridges(items, found)
+
+
+def _bridges(items: list[dict], found: list[dict]) -> list[dict]:
+    """Какие предметы перекликаются: сколько пар тем связано и какими понятиями."""
+    subject = {m["id"]: m.get("subject", "") for m in items}
+    words: dict[tuple[str, str], Counter] = {}
+    count: Counter = Counter()
+    for e in found:
+        pair = tuple(sorted((subject[e["a"]], subject[e["b"]])))
+        if pair[0] != pair[1]:
+            count[pair] += 1
+            words.setdefault(pair, Counter()).update(e["why"])
+    return [{"a": a, "b": b, "count": c, "why": [w for w, _ in words[a, b].most_common(3)]} for (a, b), c in count.most_common()]
 
 
 def _top(parts: dict[str, float], limit: int = 5) -> list[str]:

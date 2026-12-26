@@ -37,6 +37,7 @@ Python, FastAPI, SQLite и обычные HTML, CSS, JS без сборки. Н�
 |---|---|---|
 | FastAPI, python-pptx, python-docx, pdfplumber, pymorphy3 | сервер, чтение файлов, разбор русских слов | MIT |
 | Uvicorn, HTTPX | веб-сервер, запросы к сайту ВятГУ | BSD-3-Clause |
+| Onest | шрифт интерфейса, `static/onest-*.woff2` | OFL 1.1, текст в `static/onest-LICENSE.txt` |
 | python-multipart | приём файлов | Apache-2.0 |
 | MAX Bridge | работа внутри MAX, загружается с st.max.ru | условия MAX |
 

@@ -122,8 +122,8 @@ def only_lectures(sections: list[dict]) -> list[dict]:
 def section_title(section: dict) -> str:
     """Название темы без даты и слова «Лекция 5». Если от названия ничего не осталось, первая строка описания."""
     for line in [_plain(section.get("name", "")), *_plain(section.get("summary", "")).split("\n")]:
-        line = re.sub(_DATE, " ", line, flags=re.I)
         line = re.sub(r"^\W*(?:[А-ЯЁ]{1,3}\s?\d+(?:\.\d+)+(?!\w)\.?|Л\s?\d+(?!\w)\.?|\d+(?:(?:\.\d+)+\.?|[.)])(?=\s))\s*", "", line)
+        line = re.sub(_DATE, " ", line, flags=re.I)
         line = re.sub(r"(?i)^[\s\W]*(?:(?:лекция|тема|раздел|неделя|занятие|глава|topic|section|week)(?!\w)\s*(?:№\s*)?[\d.]*)+", "", line)
         line = " ".join(line.split()).strip(" -–—.,:;()")
         if len(re.findall(r"[^\W\d_]", line)) >= 3:

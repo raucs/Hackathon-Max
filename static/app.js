@@ -12,11 +12,31 @@ function h(tag, props, ...kids) {
     if (v == null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'value') el.value = v;
+    else if (k === 'css') for (const [p, x] of Object.entries(v)) el.style.setProperty(p, x); // атрибут style запрещает политика безопасности
     else el.setAttribute(k, v === true ? '' : v);
   }
   el.append(...kids.flat(9).filter(x => x != null && x !== false && x !== ''));
   return el;
 }
+const PATH = {
+  today: 'M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 10h16M8 3v4M16 3v4M8 14h3', graph: 'M9 6.500a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM20 9a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM13.500 18a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM8.900 7.100l6.200 1.400M7.300 8.900l2.900 6.700M16.200 11.100l-3.900 4.900',
+  receptions: 'M12 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM3 20c0-4 2.500-6 6-6s6 2 6 6M15.500 5.200a3 3 0 0 1 0 5.600M17.500 14.300c2.300.7 3.500 2.700 3.500 5.700', directory: 'M5 5.500A1.500 1.500 0 0 1 6.500 4H19v16H6.500A1.500 1.500 0 0 1 5 18.500zM5 17.500h14M9 8h6M9 11.500h4',
+  back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21c.6-4.200 3.600-6 8-6s7.400 1.800 8 6', share: 'M12 15V4M8 7.500L12 3.500l4 4M6 11H5v9h14v-9h-1', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
+  fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01', words: 'M4 7h10M4 12h16M4 17h7', repeat: 'M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.300L4 15M4 20v-5h5', bell: 'M6 10a6 6 0 0 1 12 0c0 5 2 6.500 2 6.500H4S6 15 6 10zM10 20h4',
+  close: 'M6 6l12 12M18 6L6 18', check: 'M5 12.500l4.500 4.500L19 7.500', file: 'M7 3h7l5 5v13H7zM14 3v5h5', write: 'M4 20l1-4L16.500 4.500l3 3L8 19zM14 7l3 3',
+};
+const icon = name => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'ic'); svg.setAttribute('aria-hidden', 'true'); path.setAttribute('d', PATH[name]); svg.append(path);
+  return svg;
+};
+const round = (name, label, onclick, cls = '', props = {}) => h('button', { type: 'button', class: 'round ' + cls, 'aria-label': label, title: label, onclick, ...props }, icon(name));
+/** Цвет предмета: светлый фон и тёмный текст. Выдаётся по порядку появления, одинаков в расписании и на карте. */
+const HUES = [['#D9E7FB', '#0B4A9E'], ['#D6F1DF', '#0F6237'], ['#FBDDE6', '#9E1547'], ['#E5DEFB', '#5230AE'], ['#FFE2CB', '#934000'], ['#CFF0F1', '#075C63'], ['#EFEBB4', '#5A5400'], ['#E3E7ED', '#3B4758'], ['#FBE3F6', '#8A1C7C'], ['#DDEBC9', '#3F5E0B'], ['#FFE7A8', '#7A5200'], ['#D3E1EF', '#274C77'], ['#F6D9CE', '#8B2E12'], ['#D8D4F7', '#3A2C9B']];
+const hues = new Map();
+const hue = subject => { if (!hues.has(subject)) hues.set(subject, HUES[hues.size % HUES.length]); return hues.get(subject); };
+const tint = subject => ({ '--tint': hue(subject)[0], '--tone': hue(subject)[1] });
+const wide = matchMedia('(min-width:1000px)');
 const btn = (text, onclick, cls = '', props = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick, ...props }, text);
 const ext = (text, href, cls = '') => h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: cls }, text);
 const plural = (n, one, few, many) => {
@@ -115,7 +135,7 @@ const mins = t => { const [a, b] = t.split(':'); return a * 60 + +b; };
 
 // ---------- переходы ----------
 // Адрес не меняем: в нём лежат данные запуска MAX. Экран хранится в history.state и переживает обновление.
-let current, last = '', timer;
+let current, last = '', timer, shownScreen;
 function go(name, args = {}, replace = false) {
   const depth = replace ? (history.state?.depth || 0) : (history.state?.depth || 0) + 1;
   history[replace ? 'replaceState' : 'pushState']({ name, args, depth }, '');
@@ -127,33 +147,50 @@ window.addEventListener('popstate', () => { document.querySelectorAll('dialog[op
 async function show() {
   const st = history.state || { name: 'today', args: {} };
   const screen = screens[st.name] || screens.today;
-  const run = current = { screen, args: st.args };
+  const run = current = { screen, args: st.args, name: screens[st.name] ? st.name : 'today' };
   clearTimeout(timer);
+  const bones = setTimeout(() => { // долгая загрузка: заготовка вместо пустоты
+    if (run !== current || shownScreen === st.name) return;
+    root.dataset.screen = 'load';
+    root.replaceChildren(...[34, 120, 64, 64, 64].map(x => h('div', { class: 'bone', css: { '--h': x + 'px' } })));
+    chrome(run);
+  }, 250);
   let data;
   try { data = screen.load ? await screen.load(st.args) : null; } catch (e) {
+    clearTimeout(bones);
     if (run !== current || e.status === 401) return;
     chrome(run);
+    shownScreen = ''; root.dataset.screen = 'error';
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message),
       btn('Повторить', show, 'main'), btn('Выбрать группу', () => go('profile')), btn('На главную', () => go('today', {}, true), 'quiet')));
     return;
   }
+  clearTimeout(bones);
   if (run !== current) return;
   last = JSON.stringify(data);
+  const moved = shownScreen !== st.name;
+  shownScreen = st.name;
   draw(run, data);
+  root.classList.remove('enter');
+  if (moved && st.name !== 'graph') { void root.offsetWidth; root.classList.add('enter'); }
   scrollTo(0, 0);
   root.focus({ preventScroll: true });
   if (screen.poll) timer = setTimeout(() => poll(run), screen.poll);
 }
 function chrome(run) {
   const tab = run.screen.tab, nav = $('#nav'), demo = $('#demo');
-  nav.hidden = !tab || !me;
+  nav.hidden = !me || ['welcome', 'link'].includes(run.name);
+  nav.classList.toggle('deep', !tab); // на телефоне вложенные экраны без нижней панели
+  $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.grp || '')));
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
   demo.hidden = !me?.demo;
   if (me?.demo) demo.replaceChildren(h('span', {}, `Демо: ${me.name}`),
     h('button', { type: 'button', onclick: act(pickPerson) }, 'Сменить'));
+  root.style.setProperty('--bar', demo.offsetHeight + 'px'); // карта занимает всё, что осталось под этой строкой
 }
 function draw(run, data) {
+  root.dataset.screen = run.name;
   root.replaceChildren(...[run.screen.view(data, run.args)].flat(9).filter(Boolean));
   chrome(run);
 }
@@ -175,7 +212,7 @@ async function poll(run) {
   timer = setTimeout(() => poll(run), run.screen.poll);
 }
 const refresh = async () => { const y = scrollY; await show(); scrollTo(0, y); };
-const backBtn = (text = 'Назад') => h('button', { type: 'button', class: 'back', onclick: back }, '← ' + text);
+const backBtn = (text = 'Назад') => h('button', { type: 'button', class: 'back', onclick: back }, icon('back'), text);
 
 /** В демо можно стать любым человеком из тестовой базы, комната остаётся той же. */
 async function pickPerson() {
@@ -204,15 +241,30 @@ const accountForm = (button, cls = 'main wide') => {
   h('button', { class: 'btn ' + cls }, button),
   h('p', { class: 'small soft' }, 'Пока подходят только учётки участников пилота. Пароль проверяет наш сервер, в ВятГУ он не отправляется.'));
 };
-const brand = () => h('div', { class: 'row' }, h('img', { src: '/static/icon.svg', alt: '', width: 48, height: 48 }), h('h1', {}, 'ВятГУру'));
+const owl = () => { // сова с герба ВятГУ
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 400 330'); svg.setAttribute('aria-hidden', 'true');
+  for (const [d, fill] of [
+    ['M62 330V120C62 84 64 48 58 14c40 2 78 18 100 40h84c22-22 60-38 100-40-6 34-4 70-4 106v210z', '#FFED00'],
+    ['M62 330V190c34 20 52 70 54 140zM338 330V190c-34 20-52 70-54 140z', '#E8D200'],
+    ['M58 14c40 2 78 18 100 40-34 0-70 14-96 44 0-30 0-58-4-84zM342 14c-40 2-78 18-100 40 34 0 70 14 96 44 0-30 0-58 4-84z', '#FFF680'],
+    ['M200 134a62 62 0 1 1-124 0 62 62 0 0 1 124 0zM324 134a62 62 0 1 1-124 0 62 62 0 0 1 124 0z', '#fff'],
+    ['M178 134a40 40 0 1 1-80 0 40 40 0 0 1 80 0zM302 134a40 40 0 1 1-80 0 40 40 0 0 1 80 0z', '#003A85'],
+    ['M160 118a13 13 0 1 1-26 0 13 13 0 0 1 26 0zM284 118a13 13 0 1 1-26 0 13 13 0 0 1 26 0z', '#fff'],
+    ['M182 176h36l-18 38z', '#101623'],
+    ['M146 236q18 22 36 0 18 22 36 0 18 22 36 0v10q-18 22-36 0-18 22-36 0-18 22-36 0zM146 276q18 22 36 0 18 22 36 0 18 22 36 0v10q-18 22-36 0-18 22-36 0-18 22-36 0z', '#D9C400'],
+  ]) { const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); p.setAttribute('fill', fill); svg.append(p); }
+  return svg;
+};
+const gate = (...body) => h('div', { class: 'gate' }, h('div', { class: 'art' }, owl()), h('div', { class: 'form' }, h('h1', {}, 'ВятГУру'), body));
 screens.welcome = {
   view() {
-    if (cfg.max) return h('div', { class: 'stack welcome' }, brand(), h('p', { class: 'big' }, 'Зайдите через MAX'),
+    if (cfg.max) return gate(h('p', { class: 'big' }, 'Зайдите через MAX'),
       h('p', {}, 'Приложение узнаёт вас по профилю MAX, поэтому в браузере оно не открывается.'),
       cfg.bot && ext('Открыть в MAX', `https://max.ru/${encodeURIComponent(cfg.bot)}?startapp${/^[\w-]+$/.test(start) ? '=' + start : ''}`, 'btn main wide'),
       max.inMax && h('p', { class: 'small soft' }, 'Уже в MAX? Закройте мини-приложение и откройте снова.'),
       h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
-    return h('div', { class: 'stack welcome' }, brand(),
+    return gate(
       h('p', {}, 'Расписание группы, конспекты и очередь к преподавателю.'),
       cfg.account ? accountForm('Войти') : h('p', {}, 'Вход по цифровому аккаунту ВятГУ скоро подключим. Пока всё можно попробовать в демо.'),
       cfg.demo && btn('Открыть демо', act(async () => { await signIn('demo', { room: '' }); return enter(); }), cfg.account ? 'wide' : 'main wide'),
@@ -221,7 +273,7 @@ screens.welcome = {
 };
 /** Один раз после первого входа через MAX, потом из профиля. */
 screens.link = {
-  view: () => h('div', { class: 'stack welcome' }, brand(), h('p', { class: 'big' }, 'Привяжите учётку ВятГУ'),
+  view: () => gate(h('p', { class: 'big' }, 'Привяжите учётку ВятГУ'),
     h('p', {}, 'Это нужно один раз. Имя и группа подставятся сами, а объявления преподавателей увидит только их получатель.'),
     accountForm('Привязать'), btn('Позже', () => enter(), 'quiet')),
 };
@@ -295,17 +347,19 @@ const chat = chatsUi({ h, btn, ext, act, get, post, api, go, sheet, ask, toast, 
 screens.chats = chat.screen;
 
 // ---------- расписание ----------
-let wholeGroup = false;
+let wholeGroup = false, nearby = [];
 screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
     const [s, live, g, notes, groupChat] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')), get('/receptions'), get('/graph'), get('/notices'), get('/chat')]);
-    return { s, live, notes, groupChat, gaps: g.nodes.filter(n => n.level === 'gap') };
+    const d = await directory();
+    if (s.today >= s.from && s.today <= s.to) nearby = s.lessons;
+    return { s, live, notes, groupChat, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
   },
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
-    const { s, live, gaps, notes, groupChat } = data, teacher = me.role === 'teacher';
+    const { s, live, gaps, notes, groupChat, d: dirs } = data, teacher = me.role === 'teacher';
     const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
     const inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
@@ -315,45 +369,78 @@ screens.today = {
     const strip = h('div', { class: 'days' },
       s.prev && h('button', { type: 'button', 'aria-label': 'Предыдущие две недели', onclick: () => pickDay(s.prev) }, '‹'),
       days.map(d => h('button', { type: 'button', 'aria-pressed': String(d === day), class: (d === s.today ? 'now ' : '') + (show.some(x => x.date === d) ? '' : 'free'), onclick: () => pickDay(d), 'aria-label': human(d) },
-        h('small', {}, WEEK[parse(d).getDay()]), h('b', {}, String(parse(d).getDate())))),
+        h('small', {}, WEEK[parse(d).getDay()]), h('b', {}, String(parse(d).getDate())),
+        h('i', {}, [...new Set(show.filter(x => x.date === d).map(x => x.start))].slice(0, 5).map(t => h('u', { css: tint(show.find(x => x.date === d && x.start === t).subject) }))))),
       s.next && h('button', { type: 'button', 'aria-label': 'Следующие две недели', onclick: () => pickDay(s.next) }, '›'));
-    requestAnimationFrame(() => { const b = strip.querySelector('[aria-pressed=true]'); if (b) strip.scrollLeft = b.offsetLeft - strip.clientWidth / 2 + 22; });
+    requestAnimationFrame(() => { const b = strip.querySelector('[aria-pressed=true]'); if (b) strip.scrollLeft = b.offsetLeft - strip.clientWidth / 2 + 24; });
     // Выбранный день и дальше подряд до конца периода: завтрашние пары видны без лишних нажатий.
     const list = days.filter(d => d === day || (d > day && show.some(x => x.date === d))).map(d => {
       const lessons = show.filter(x => x.date === d), name = DAY[parse(d).getDay()];
-      return [h('h2', { class: 'date' }, h('b', {}, d === s.today ? 'Сегодня' : d === shift(s.today, 1) ? 'Завтра' : name[0].toUpperCase() + name.slice(1)), `, ${human(d)}`),
-        lessons.length ? h('div', { class: 'lessons' }, lessons.map(x => lesson(x, d === s.today, s.moodle))) : h('p', {}, 'Пар нет')];
+      return [h('h2', { class: 'date' }, d === s.today ? 'Сегодня' : d === shift(s.today, 1) ? 'Завтра' : name[0].toUpperCase() + name.slice(1), h('span', {}, ` ${human(d)}`)),
+        lessons.length ? h('div', { class: 'lessons' }, lessons.map((x, i) => [i > 0 && pause(lessons[i - 1], x), lesson(x, s)])) : h('p', { class: 'soft' }, 'Пар нет')];
     });
+    const alerts = live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
+      h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает`), h('span', { class: 'small' }, `${r.subject}, ${r.room}, до ${clock(r.until_at)}`)),
+      h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди')));
+    const plan = [
+      h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
+        !teacher && Object.keys(s.subgroups).length > 0 && btn('Подгруппы', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
+      wide.matches ? week(s, day, show, pickDay) : [strip, list],
+      h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${when(s.updated_at)}`)];
     return [
-      h('header', { class: 'top' }, me.groups.length > 1
-        ? h('h1', { class: 'grow' }, h('select', { class: 'pick', 'aria-label': 'Группа', onchange: act(async e => { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); await refresh(); }) },
+      h('section', { class: 'hero' }, h('header', { class: 'top' }, me.groups.length > 1
+        ? h('span', { class: 'grow' }, h('select', { 'aria-label': 'Группа', onchange: act(async e => { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); await refresh(); }) },
           me.groups.map(g => h('option', { value: g, selected: g === s.group }, g.split('-').slice(0, 2).join('-')))))
         : h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
-        btn('Поделиться', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link)), 'quiet'),
-        btn('Профиль', () => go('profile'), 'quiet')),
-      chat.button(groupChat),
-      live.length > 0 && h('section', {}, live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
-        h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает до ${clock(r.until_at)}`), h('span', { class: 'small' }, `${r.subject}, ${r.room}`)),
-        h('span', { class: 'small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`)))),
-      !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
-      !teacher && notes.length > unread.length && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
-      teacher && btn('Написать группе', () => go('notices'), 'wide'),
-      gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, h('span', {}, 'Повторить: '), gaps.map(g => g.title).join(', ')),
-      strip,
-      h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
-        !teacher && Object.keys(s.subgroups).length > 0 && btn('Настроить', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
-      list,
-      h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${new Date(s.updated_at * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })}`),
+        round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
+        round('user', 'Профиль', () => go('profile'))),
+      upcoming(s, dirs)),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.length > 0 && h('section', {}, alerts), chat.button(groupChat),
+        !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
+        !teacher && notes.length > unread.length && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
+        teacher && btn([icon('write'), 'Написать группе'], () => go('notices'), 'wide'),
+        gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
+      h('div', { class: 'plan' }, plan)),
     ];
   },
 };
-function lesson(x, today, moodle) {
-  const t = mskMinutes(), now = today && t >= mins(x.start) && t < mins(x.end);
-  return h('button', { type: 'button', class: 'lesson' + (now ? ' now' : ''), onclick: act(() => lessonSheet(x, moodle)) },
+wide.addEventListener('change', () => { if (me) refresh(); });
+const inMinutes = n => n < 60 ? `${n} мин` : `${Math.floor(n / 60)} ч${n % 60 ? ` ${n % 60} мин` : ''}`;
+/** Главное на экране: какая пара идёт или будет следующей и куда идти. */
+function upcoming(s, dirs) {
+  const t = mskMinutes(), x = nearby.find(x => x.mine && (x.date > s.today || (x.date === s.today && mins(x.end) > t)));
+  if (!x) return h('div', { class: 'next' }, h('span', { class: 'what' }, 'Ближайших пар нет'));
+  const today = x.date === s.today, on = today && t >= mins(x.start), name = DAY[parse(x.date).getDay()];
+  const at = on ? ['Идёт сейчас, ещё ', h('b', {}, inMinutes(mins(x.end) - t))] : today ? ['Следующая через ', h('b', {}, inMinutes(mins(x.start) - t)), `, в ${x.start}`]
+    : ['Следующая: ', h('b', {}, x.date === shift(s.today, 1) ? 'завтра' : x.date < shift(s.today, 7) ? name : human(x.date)), `, ${x.start}`];
+  const b = /^\d+-/.test(x.room) && dirs.buildings.find(v => v.n === +x.room.split('-')[0]);
+  return h('button', { type: 'button', class: 'next' + (on ? ' on' : ''), onclick: act(() => lessonSheet(x, s.moodle)) },
+    h('span', { class: 'when' }, at), h('span', { class: 'what' + (x.subject.length > 26 ? ' long' : ''), lang: 'ru' }, x.subject), x.room && h('span', { class: 'plate' }, x.room),
+    h('span', { class: 'who' }, [x.topic && `Тема: ${x.topic.title}`, x.kind, me.role !== 'teacher' && x.teacher, b && b.address].filter(Boolean).join(', ')),
+    on && h('span', { class: 'bar' }, h('i', { css: { width: (t - mins(x.start)) / (mins(x.end) - mins(x.start)) * 100 + '%' } })));
+}
+const pause = (a, b) => { const n = mins(b.start) - mins(a.end); return n >= 60 && h('p', { class: 'break' }, `Окно ${inMinutes(n)}`); };
+const phase = (x, s) => { const t = mskMinutes(); return x.date < s.today || (x.date === s.today && t >= mins(x.end)) ? ' past' : x.date === s.today && t >= mins(x.start) ? ' now' : ''; };
+/** Неделя сеткой, только на широком экране. */
+function week(s, day, show, pickDay) {
+  const start = day => shift(day, -((parse(day).getDay() + 6) % 7));
+  // пары этой недели закончились: сразу открываем следующую
+  const over = day === s.today && !show.some(x => x.date < shift(start(day), 7) && !phase(x, s).includes('past'));
+  const mon = start(over && show.some(x => x.date > day) ? show.find(x => x.date > day).date : day), days = [0, 1, 2, 3, 4, 5, 6].map(i => shift(mon, i)).filter((d, i) => i < 6 || show.some(x => x.date === d));
+  const times = [...new Map(show.map(x => [x.start, x.end]))].sort();
+  return [h('div', { class: 'row between' }, h('h2', {}, `${human(days[0])} – ${human(days.at(-1))}`), h('div', { class: 'row' },
+    round('back', 'Прошлая неделя', () => pickDay(shift(mon, -7))), round('next', 'Следующая неделя', () => pickDay(shift(mon, 7))))),
+  h('div', { class: 'week', css: { '--n': days.length } }, h('span'), days.map(d => h('div', { class: 'wd' + (d === s.today ? ' now' : '') }, WEEK[parse(d).getDay()], h('span', {}, human(d)))),
+    times.map(([start, end]) => [h('div', { class: 'hour' }, start, h('small', {}, end)), days.map(d => h('div', { class: 'slot' }, show.filter(x => x.date === d && x.start === start).map(x =>
+      h('button', { type: 'button', class: 'cell' + phase(x, s), css: tint(x.subject), onclick: act(() => lessonSheet(x, s.moodle)) },
+        h('b', { lang: 'ru' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title), h('span', {}, [x.kind, x.sub && `${x.sub} подгр.`].filter(Boolean).join(', ')), h('span', { class: 'room' }, x.room)))))]))];
+}
+function lesson(x, s) {
+  return h('button', { type: 'button', class: 'lesson' + phase(x, s), css: tint(x.subject), onclick: act(() => lessonSheet(x, s.moodle)) },
     h('span', { class: 'time' }, h('span', {}, x.start), h('small', {}, x.end)),
-    h('span', { class: 'grow' }, h('span', {}, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title),
+    h('span', { class: 'grow' }, h('span', { class: 'name' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title),
       h('span', { class: 'soft small' }, [x.kind, x.sub && `подгруппа ${x.sub}`, x.teacher].filter(Boolean).join(', '))),
-    h('span', { class: 'room' }, x.room));
+    x.room && h('span', { class: 'room' }, x.room));
 }
 let dir;
 const directory = async () => (dir ||= await get('/directory'));
@@ -411,7 +498,7 @@ function subjectSubs(sets) {
 const when = ts => new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 const size = n => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} КБ` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
 const attached = n => n.files.map(f => h('a', { class: 'file', href: f.url, download: f.name, onclick: e => { if (max.download(new URL(f.url, location.origin).href, f.name)) e.preventDefault(); } },
-  h('span', {}, f.name), h('span', { class: 'soft small' }, size(f.size))));
+  icon('file'), h('span', {}, f.name), h('span', { class: 'soft small' }, size(f.size))));
 const noticeRow = (n, note, button) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), attached(n), h('p', { class: 'soft small' }, note)), button);
 const inbox = list => list.map(n => noticeRow(n, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`,
   !n.read && h('button', { type: 'button', class: 'icon yes', onclick: act(async () => { await post(`/notices/${n.id}/read`); await refresh(); }) }, 'Понятно')));
@@ -444,60 +531,100 @@ screens.notices = {
 
 // ---------- граф ----------
 const nodeTag = n => n.empty ? h('span', { class: 'tag l-none' }, 'нет конспекта') : tag(n.level);
-let picked = null, pickedFor, known = null;
-let withConcepts = store.get('concepts') === '1', onlySubject = '';
+let picked = null, pickedFor, known = null, asList = false, scope = '', findTopic = '';
+let withConcepts = store.get('concepts') === '1';
 screens.graph = {
   tab: 'graph', poll: 5000, // тема, которую поставили на паре, появляется сама
   load: () => get('/graph'),
   view(g, args) {
     const fresh = known && g.nodes.filter(n => n.kind === 'lecture' && !known.has(n.id));
     known = new Set(g.nodes.map(n => n.id));
-    if (fresh?.length) toast(`Новая тема: ${fresh.at(-1).title}`);
-    if (pickedFor !== args) { pickedFor = args; picked = args.id ?? null; }
-    if (!g.nodes.length) return h('div', { class: 'stack' }, h('h1', {}, 'Граф'),
-      h('p', {}, 'Загрузите презентации и конспекты. Приложение само свяжет близкие темы и составит по ним тест.'),
-      btn('Добавить материалы', () => go('add'), 'main'));
-    const subjects = [...new Set(g.nodes.map(n => n.subject))];
-    if (!subjects.includes(onlySubject)) onlySubject = '';
-    const nodes = g.nodes.filter(n => !onlySubject || n.subject === onlySubject), ids = new Set(nodes.map(n => n.id));
-    const shown = { nodes, links: g.links.filter(l => ids.has(l.a) && ids.has(l.b)), concepts: withConcepts ? g.concepts : [] };
-    const canvas = h('canvas', { role: 'img', 'aria-label': `Граф: ${plural(nodes.length, 'материал', 'материала', 'материалов')}, ${plural(shown.links.length, 'связь', 'связи', 'связей')}. Список ниже` });
-    const panel = h('div', { class: 'panel' });
-    const view = drawGraph(canvas, shown, { selected: picked, onSelect: n => { picked = n?.id ?? null; details(n); if (n) panel.scrollIntoView({ block: 'nearest' }); } });
+    if (fresh?.length) toast(fresh.length > 1 ? `Добавлено тем: ${fresh.length}` : `Новая тема: ${fresh[0].title}`);
+    const fromMoodle = g.moodle && g.moodle.state !== 'ok' && (g.moodle.state === 'loading' ? 'Загружаем темы ваших курсов из Moodle…' : `Темы из Moodle не загрузились. ${g.moodle.text}`);
+    const pickedNew = pickedFor !== args;
+    if (pickedNew) { pickedFor = args; picked = args.id ?? null; }
+    if (!g.nodes.length) return h('div', { class: 'catalog' }, h('h1', {}, 'Граф'), h('div', { class: 'empty' }, icon('graph'),
+      h('p', { class: 'big' }, 'Здесь появится карта ваших предметов'), fromMoodle && h('p', { class: 'lab' }, fromMoodle), h('p', { class: 'soft' }, 'Загрузите презентации и конспекты. Приложение само свяжет близкие темы и составит по ним тест.'),
+      btn('Добавить материалы', () => go('add'), 'main')));
+    const many = g.nodes.length > 70, cap = t => t[0].toUpperCase() + t.slice(1);
+    const terms = [...new Map([...g.nodes].sort((a, b) => !a.term - !b.term || b.ord - a.ord).map(n => [n.term, n.ord])).keys()].filter(Boolean);
+    // открываем текущий семестр: последний, который уже начался и в котором есть лекции
+    const started = terms.filter(t => g.nodes.some(n => n.term === t && n.ord * 1000 <= Date.now()));
+    const target = pickedNew && g.nodes.find(n => n.id === picked);
+    if (target) asList = false;
+    if (target && many) scope = 's:' + target.subject;
+    const subjects = [...new Set(g.nodes.map(n => n.subject))].sort((a, b) => a.localeCompare(b, 'ru'));
+    if (scope !== 'all' && !(scope[0] === 's' ? subjects : terms).includes(scope.slice(2))) scope = '';
+    const at = scope || (many && started.length ? 't:' + started[0] : 'all'), kind = at === 'all' ? '' : at[0], value = at.slice(2);
+    const onlySubject = kind === 's' ? value : '';
+    const nodes = g.nodes.filter(n => !kind || (kind === 's' ? n.subject : n.term) === value), ids = new Set(nodes.map(n => n.id));
+    const mode = kind === 's' ? (nodes.length > 6 ? 'course' : 'free') : nodes.length <= 70 && !(kind && many) ? 'free' : kind ? 'bubbles' : 'rows';
+    const shown = { nodes, links: g.links.filter(l => ids.has(l.a) && ids.has(l.b)), concepts: withConcepts ? g.concepts : [], bridges: g.bridges };
+    const canvas = h('canvas', { role: 'img', 'aria-label': `Граф: ${plural(nodes.length, 'материал', 'материала', 'материалов')}, ${plural(shown.links.length, 'связь', 'связи', 'связей')}. Список открывается кнопкой вверху` });
+    const panel = h('div', { class: 'sheet panel' });
+    const view = drawGraph(canvas, shown, { selected: picked, hue,
+      inset: () => wide.matches ? { top: 70, bottom: 20, right: 380 } : { top: 60, bottom: panel.offsetHeight || 150, right: 50 },
+      mode, onSubject: s => { scope = 's:' + s; picked = null; refresh(); },
+      onSelect: n => { picked = n?.id ?? null; details(n); if (n) view.select(n.id); } });
+    const row = (n, open) => h('button', { type: 'button', class: 'item', onclick: () => open(n.id) }, h('span', { class: 'grow' }, n.title), nodeTag(n));
+    const fold = (s, own, open) => h('details', { class: 'fold', css: tint(s) }, h('summary', {}, h('i', { class: 'swatch' }), h('span', { class: 'grow' }, s), h('span', { class: 'soft' }, String(own.length))), h('div', { class: 'list' }, own.map(n => row(n, open))));
+    const bySubject = (list, view) => [...new Set(list.map(n => n.subject))].map(s => view(s, list.filter(n => n.subject === s)));
+    // список тем: до 70 сразу все, больше свёрнуты по предметам и семестрам; поиск ищет по всем семестрам
+    function catalog(open) {
+      const out = h('div'), draw = () => {
+        const words = findTopic.toLowerCase().split(/\s+/).filter(Boolean);
+        const found = words.length && g.nodes.filter(n => words.every(w => (n.title + ' ' + n.subject).toLowerCase().includes(w)));
+        out.replaceChildren(...(found ? [found.length ? h('div', { class: 'list' }, found.slice(0, 60).map(n => h('button', { type: 'button', class: 'item', onclick: () => open(n.id) }, h('span', { class: 'grow' }, n.title, h('span', { class: 'soft small block' }, n.subject)), nodeTag(n)))) : h('p', { class: 'soft gap' }, 'Такой темы нет')]
+          : nodes.length > 70 && !kind ? [...terms, ...(nodes.some(n => !n.term) ? [''] : [])].map(t => h('section', {}, h('h2', {}, t ? cap(t) : 'Свои материалы и темы пар'), bySubject(nodes.filter(n => n.term === t), (s, own) => fold(s, own, open))))
+            : many && !onlySubject ? bySubject(nodes, (s, own) => fold(s, own, open))
+              : bySubject(nodes, (s, own) => h('section', {}, h('h2', { class: 'sub', css: tint(s) }, s), h('div', { class: 'list' }, own.map(n => row(n, open)))))));
+      };
+      draw();
+      return [many && h('input', { type: 'search', placeholder: 'Найти лекцию', 'aria-label': 'Найти лекцию', value: findTopic, oninput: e => { findTopic = e.target.value; draw(); } }), out];
+    }
     const title = id => g.nodes.find(n => n.id === id)?.title;
     function details(n) {
+      const close = round('close', 'Снять выделение', () => { picked = null; view.select(null); details(null); });
       if (!n) {
-        return panel.replaceChildren();
+        const gaps = nodes.filter(x => x.level === 'gap'), near = onlySubject ? g.bridges.filter(b => b.a === onlySubject || b.b === onlySubject).slice(0, 3) : [];
+        return panel.replaceChildren(h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => nodes.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || 'none') }), LEVEL[l])),
+          nodes.some(n => n.empty) && h('span', {}, h('i', { class: 'dot hollow' }), 'нет конспекта'), nodes.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
+        fromMoodle ? h('p', { class: 'small' }, fromMoodle) : '',
+        gaps.length ? h('p', {}, h('b', {}, 'Повторить: '), gaps.map(x => x.title).join(', ')) : '',
+        near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === onlySubject ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
+        nodes.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add'), 'wide')
+          : btn(onlySubject ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(onlySubject ? { subject: onlySubject } : {})), 'main wide'),
+        ...(wide.matches ? catalog(choose) : []).filter(Boolean)); // на широком экране список тем виден рядом с картой
       }
       if (n.concept) {
         const c = g.concepts.find(x => 'c:' + x.name === n.id);
-        return panel.replaceChildren(h('strong', { class: 'big' }, `«${c.name}»`), h('p', { class: 'soft small' }, 'Встречается в материалах'),
+        return panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, `«${c.name}»`), close), h('p', { class: 'soft small' }, 'Встречается в материалах'),
           h('div', { class: 'list' }, c.materials.map(id => h('button', { type: 'button', class: 'item', onclick: () => choose(id) }, title(id)))));
       }
       const near = g.links.filter(l => l.a === n.id || l.b === n.id);
-      panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), nodeTag(n)), h('p', { class: 'soft small' }, n.subject),
+      panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'row small' }, h('span', { class: 'soft' }, n.subject), nodeTag(n)),
         h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), !n.empty && btn('Тест', act(() => startQuiz({ material_id: n.id })))),
-        near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, title, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
+        near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, id => { const x = g.nodes.find(x => x.id === id); return x.subject === n.subject ? x.title : `${x.title} (${x.subject})`; }, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
     }
-    function choose(id) { picked = id; view.select(id); details(nodes.find(x => x.id === id) || g.nodes.find(x => x.id === id)); }
+    function choose(id) {
+      const far = !ids.has(id) && g.nodes.find(x => x.id === id);
+      if (far) { scope = 's:' + far.subject; picked = id; return refresh(); }
+      picked = id;
+      details(nodes.find(x => x.id === id) || g.nodes.find(x => x.id === id)); view.select(id); panel.scrollTop = 0;
+    }
     details(nodes.find(n => n.id === picked) || (withConcepts && g.concepts.some(c => 'c:' + c.name === picked) ? { id: picked, concept: true } : null));
-    return [
-      h('header', { class: 'top' }, h('h1', {}, 'Граф'),
-        h('select', { class: 'pick', 'aria-label': 'Предмет', onchange: e => { onlySubject = e.target.value; refresh(); } },
-          [['', 'все предметы'], ...subjects.map(s => [s, s])].map(([v, t]) => h('option', { value: v, selected: v === onlySubject }, t))),
-        h('span', { class: 'grow' }), btn('Добавить', () => go('add'), 'quiet')),
-      h('div', { class: 'graph' }, canvas, h('div', { class: 'tools' },
-        h('button', { type: 'button', 'aria-label': 'Крупнее', onclick: () => view.zoom(1.3) }, '+'),
-        h('button', { type: 'button', 'aria-label': 'Мельче', onclick: () => view.zoom(1 / 1.3) }, '−'),
-        h('button', { type: 'button', 'aria-label': 'Показать весь граф', onclick: view.reset }, '⤢'))),
-      h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].map(l => h('span', {}, h('i', { class: 'dot l-' + (l || 'none') }), LEVEL[l])),
-        nodes.some(n => n.empty) && h('span', {}, h('i', { class: 'dot hollow' }), 'нет конспекта'), nodes.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
-      panel,
-      btn(onlySubject ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(onlySubject ? { subject: onlySubject } : {})), 'main wide'),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: withConcepts, onchange: e => { withConcepts = e.target.checked; store.set('concepts', withConcepts ? '1' : '0'); refresh(); } }), 'Показать общие понятия'),
-      subjects.filter(s => !onlySubject || s === onlySubject).map(s => [h('h2', {}, s),
-        h('div', { class: 'list' }, nodes.filter(n => n.subject === s).map(n => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: n.id }) }, h('span', { class: 'grow' }, n.title), nodeTag(n))))]),
-    ];
+    const bar = h('header', { class: 'maptop' }, h('h1', {}, 'Граф'),
+      h('select', { 'aria-label': 'Что показать', onchange: e => { scope = e.target.value; picked = null; findTopic = ''; refresh(); } },
+        [['all', terms.length ? 'Вся учёба' : 'Все предметы'], ...terms.map(t => ['t:' + t, cap(t)]), ...subjects.map(s => ['s:' + s, s])].map(([v, t]) => h('option', { value: v, selected: v === at }, t))),
+      h('span', { class: 'grow' }), !wide.matches && round(asList ? 'graph' : 'list', asList ? 'Показать картой' : 'Показать списком', () => { asList = !asList; refresh(); }), round('plus', 'Добавить', () => go('add'), 'main'));
+    if (kind === 's' && many) bar.firstChild.replaceWith(h('button', { type: 'button', class: 'round', 'aria-label': 'К предметам семестра', onclick: () => { scope = nodes[0].term ? 't:' + nodes.at(-1).term : ''; picked = null; refresh(); } }, icon('back')));
+    if (asList && !wide.matches) return h('div', { class: 'map' }, h('div', { class: 'catalog' }, catalog(id => go('material', { id }))), bar);
+    return h('div', { class: 'map' }, canvas, bar, h('div', { class: 'tools' },
+      h('button', { type: 'button', class: 'pc', 'aria-label': 'Крупнее', onclick: () => view.zoom(1.3) }, icon('plus')),
+      h('button', { type: 'button', class: 'pc', 'aria-label': 'Мельче', onclick: () => view.zoom(1 / 1.3) }, icon('minus')),
+      h('button', { type: 'button', 'aria-label': 'Показать весь граф', onclick: view.reset }, icon('fit')),
+      mode === 'free' && h('button', { type: 'button', 'aria-label': 'Общие понятия', title: 'Общие понятия', 'aria-pressed': String(withConcepts), onclick: () => { withConcepts = !withConcepts; store.set('concepts', withConcepts ? '1' : '0'); refresh(); } }, icon('words'))),
+    panel);
   },
 };
 function linkRow(l, from, title, onOpen) {
@@ -533,11 +660,11 @@ screens.add = {
           toast('Загружаю и ищу связи');
           const r = await api('POST', '/materials/upload', f);
           if (r.errors.length) sheet('Не всё загрузилось', r.errors.map(e => h('p', {}, h('strong', {}, e.name), ': ' + e.error)));
-          if (r.added.length) { onlySubject = ''; await go('graph', { id: r.added[0] }, true); }
+          if (r.added.length) { scope = ''; await go('graph', { id: r.added[0] }, true); }
         }) }, h('h2', {}, 'Файлы'), h('p', { class: 'soft small' }, 'Презентации, документы и заметки Obsidian: pptx, pdf, docx, md, txt. Можно сразу несколько.'), files, h('button', { class: 'btn main' }, 'Загрузить')),
         h('form', { class: 'stack', onsubmit: act(async () => {
           const r = await post('/materials', { subject: check(), title: title.value, body: body.value });
-          onlySubject = ''; await go('graph', { id: r.id }, true);
+          scope = ''; await go('graph', { id: r.id }, true);
         }) }, h('h2', {}, 'Свой конспект'), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body, h('small', {}, 'Определения вида «Термин — это…» превращаются в вопросы теста. [[Тема]] создаёт ссылку.')), h('button', { class: 'btn' }, 'Сохранить')),
         h('p', { class: 'small soft' }, 'Материалы видите только вы, пока сами не поделитесь ссылкой. Чужие лекции добавляйте с согласия автора.', cfg.llm && ' Вопросы по тексту составляет подключённая нейросеть.'));
     });
@@ -567,8 +694,8 @@ screens.material = {
     const node = g.nodes.find(n => n.id === m.id), near = g.links.filter(l => l.a === m.id || l.b === m.id);
     const title = id => g.nodes.find(n => n.id === id)?.title;
     const wiki = name => { const n = g.nodes.find(x => x.title.toLowerCase() === name.split('/').pop().toLowerCase()); n ? go('material', { id: n.id }) : toast('Такого материала пока нет'); };
-    return [backBtn(), h('div', { class: 'row between' }, h('h1', {}, m.title), node ? nodeTag(node) : null), h('p', { class: 'soft' }, m.subject + (m.mine ? '' : ', вам поделились')),
-      h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { onlySubject = ''; go('graph', { id: m.id }); }),
+    return [backBtn(), h('span', { class: 'sub', css: { ...tint(m.subject), margin: '12px 0 0' } }, m.subject), h('h1', {}, m.title), h('p', { class: 'row small' }, node ? nodeTag(node) : null, !m.mine && h('span', { class: 'soft' }, 'вам поделились')),
+      h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { scope = ''; go('graph', { id: m.id }); }),
         m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link)))),
       near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }))))],
       h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
@@ -602,7 +729,7 @@ screens.shared = {
   load: ({ code }) => get('/shared/' + code),
   view(m, { code }) {
     return h('div', { class: 'stack' }, h('h1', {}, m.title), h('p', { class: 'soft' }, `${m.subject}. Поделился: ${m.owner}`), h('article', { class: 'answer' }, render(m.body, () => {}), h('p', { class: 'soft' }, '…')),
-      btn('Добавить в мой граф', act(async () => { const r = await post('/shared/' + code); onlySubject = ''; await go('graph', { id: r.id }, true); }), 'main'), btn('На главную', () => go('today', {}, true), 'quiet'));
+      btn('Добавить в мой граф', act(async () => { const r = await post('/shared/' + code); scope = ''; await go('graph', { id: r.id }, true); }), 'main'), btn('На главную', () => go('today', {}, true), 'quiet'));
   },
 };
 
@@ -628,15 +755,16 @@ screens.quiz = {
       after.scrollIntoView({ block: 'nearest' });
     }) }, text));
     return h('div', { class: 'stack' }, h('div', { class: 'row between' }, backBtn('Выйти'), h('span', { class: 'soft' }, `${quiz.n + 1} из ${quiz.items.length}`)),
+      h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.items.map((_, i) => h('i', { class: i === quiz.n ? 'cur' : quiz.results[i] ? (quiz.results[i].ok ? 'ok' : 'bad') : '' }))),
       h('p', { class: 'soft small' }, q.title), h('p', { class: 'question' }, q.q), h('div', { class: 'options' }, options), after);
   },
 };
 function quizResult() {
   const good = quiz.results.filter(r => r.ok).length;
   const topics = [...new Map(quiz.results.map(r => [r.id, r])).values()], gaps = topics.filter(t => t.level === 'gap');
-  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, `${good} из ${quiz.items.length}`), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : 'Пробелов не нашлось.'),
+  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : 'Пробелов не нашлось.'),
     h('div', { class: 'list' }, topics.map(t => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: t.id }) }, h('span', { class: 'grow' }, t.title), tag(t.level)))),
-    btn('Показать на графе', () => { onlySubject = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), btn('Ещё раз', act(() => startQuiz(quiz.what))));
+    btn('Показать на графе', () => { scope = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), btn('Ещё раз', act(() => startQuiz(quiz.what))));
 }
 
 // ---------- «Принимаю сейчас» ----------
@@ -645,10 +773,10 @@ screens.receptions = {
   load: () => get('/receptions'),
   view(list) {
     return [h('header', { class: 'top' }, h('h1', { class: 'grow' }, 'Кто принимает')),
-      list.length ? h('div', { class: 'list' }, list.map(r => h('button', { type: 'button', class: 'item', onclick: () => go('reception', { code: r.code }) },
-        h('span', { class: 'grow' }, h('strong', { class: 'block' }, r.teacher), h('span', { class: 'block' }, r.subject), h('span', { class: 'soft small' }, [r.room, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', '))),
-        h('span', { class: 'soft small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`))))
-        : h('p', {}, 'Сейчас никто не принимает.'),
+      list.length ? h('div', {}, list.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
+        h('span', { class: 'grow' }, h('strong', {}, r.teacher), h('span', {}, r.subject), h('span', { class: 'small' }, [r.room, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', '))),
+        h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди'))))
+        : h('div', { class: 'empty' }, icon('receptions'), h('p', { class: 'big' }, 'Сейчас никто не принимает'), h('p', { class: 'soft' }, 'Когда преподаватель откроет приём, он появится здесь и на экране «Сегодня».')),
       btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => go('newReception'), 'main wide'),
       h('h2', {}, 'Как определяется порядок'),
       h('p', {}, 'Время записи не влияет: когда список закрыт, порядок решает жребий. Первыми идут те, кого не успели принять в прошлый раз. Результат можно пересчитать на своём телефоне.')];
@@ -682,18 +810,22 @@ screens.reception = {
     const mine = r.entries.find(e => e.me), now = r.entries.find(e => e.state === 'now'), wait = r.entries.filter(e => e.state === 'waiting');
     const n = +r.room.split('-')[0], b = /^\d+-/.test(r.room) && d.buildings.find(v => v.n === n);
     const place = mine ? wait.indexOf(mine) + 1 : 0;
-    const big = (a, c) => h('div', { class: 'place' + (mine?.state === 'now' && r.state === 'live' ? ' go' : ''), role: 'status' }, h('div', { class: 'num' }, a), h('div', {}, c));
+    const mineNow = mine?.state === 'now' && r.state === 'live';
+    const big = (a, c) => h('div', { class: 'place', role: 'status' }, h('div', { class: 'num' + (/^\d+$/.test(a) ? ' huge' : '') }, a), h('p', {}, c));
     const status = r.state === 'done' ? big('Приём закончен', 'Кого не успели принять, в следующий раз пойдут первыми.')
-      : r.state === 'signup' ? big(plural(r.entries.length, 'человек', 'человека', 'человек'), mine ? 'Записались, вы тоже. Порядок решит жребий.' : 'Записались. Порядок решит жребий, спешить не нужно.')
+      : r.state === 'signup' ? big(String(r.entries.length), mine ? 'записались, вы тоже. Порядок решит жребий.' : 'записались. Порядок решит жребий, спешить не нужно.')
         : r.state === 'closed' ? big('Список закрыт', 'Преподаватель проводит жребий.')
           : mine?.state === 'now' ? big('Ваша очередь', 'Заходите. Когда закончите, нажмите кнопку ниже.')
-            : place ? big(place === 1 ? 'Вы следующий' : `Перед вами ${place - 1 + (now ? 1 : 0)}`, now ? `Сейчас отвечает: ${now.name}` : '')
+            : place ? place === 1 ? big('Вы следующий', now ? `Сейчас отвечает: ${now.name}` : '') : big(String(place - 1 + (now ? 1 : 0)), `перед вами. ${now ? `Сейчас отвечает: ${now.name}` : ''}`)
               : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : 'Можно записаться');
     const work = h('input', { maxlength: 80, placeholder: 'Лабораторная 3', 'aria-label': 'Что сдаёте' });
     const number = h('input', { inputmode: 'numeric', pattern: '[0-9]{1,18}', required: true, placeholder: 'Например, 2612', 'aria-label': 'Число' });
     const why = e => [e.unknown ? 'без учётки ВятГУ' : '', e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
-    return [backBtn(), h('h1', {}, r.teacher), h('p', {}, r.subject), h('p', { class: 'soft' }, `Аудитория ${r.room}${b ? `, ${b.address}` : ''}. До ${clock(r.until_at)}. ${r.grp}${r.subgroup ? `, подгруппа ${r.subgroup}` : ''}`),
-      !r.by_teacher && h('p', { class: 'small soft' }, 'Очередь открыл студент со слов преподавателя.'), status,
+    return [h('section', { class: 'hero wait' + (mineNow ? ' go' : '') }, h('div', { class: 'top' }, h('span', { class: 'grow' }, backBtn()),
+      r.state !== 'done' && round('share', 'Позвать группу', act(() => shareLink(`${r.teacher} принимает: ${r.subject}, ауд. ${r.room}, до ${clock(r.until_at)}`, r.link)))),
+    h('h1', {}, r.teacher), h('p', { class: 'soft' }, [r.subject, `до ${clock(r.until_at)}`, r.subgroup && `подгруппа ${r.subgroup}`].filter(Boolean).join(', ')),
+    h('div', { class: 'row between gap' }, h('span', { class: 'soft small' }, b ? b.address : 'Где', !r.by_teacher && h('span', { class: 'block' }, 'Очередь открыл студент со слов преподавателя')), h('span', { class: 'plate' }, r.room)), status),
+    h('div', { class: 'half' }, h('div', { class: 'stack' },
       // действия студента
       !mine && !(r.host && r.by_teacher) && ['signup', 'live'].includes(r.state) && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/join`, { work: work.value }); work.blur(); await refresh(); }) },
         h('label', {}, 'Что сдаёте', work), h('button', { class: 'btn main' }, r.state === 'live' ? 'Встать в конец очереди' : 'Записаться')),
@@ -707,15 +839,14 @@ screens.reception = {
           h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Провести жребий')),
         r.state === 'live' && now && [btn('Принято, следующий', act1('finished'), 'main'), btn('Не подошёл, в конец', act1('skip'))],
         btn('Завершить приём', () => ask('Завершить приём?', 'Кто не успел, в следующий раз пойдёт первым.', 'Завершить', async () => { await post(`/receptions/${r.code}/end`); await refresh(); }), 'quiet')),
-      r.state !== 'done' && btn('Позвать группу', act(() => shareLink(`${r.teacher} принимает: ${r.subject}, ауд. ${r.room}, до ${clock(r.until_at)}`, r.link)), 'wide'),
-      h('h2', {}, r.number ? 'Очередь' : 'Записались, по алфавиту'),
+      ), h('div', {}, h('h2', {}, r.number ? 'Очередь' : 'Записались, по алфавиту'),
       h('div', { class: 'list' }, r.entries.map(e => h('div', { class: 'item' + (e.state === 'done' ? ' isdone' : '') + (e.state === 'now' ? ' isnow' : '') },
         r.number && h('span', { class: 'n' }, e.state === 'done' ? '✓' : e.state === 'now' ? '' : String(wait.indexOf(e) + 1)),
         h('span', { class: 'grow' }, h('span', { class: 'title' }, e.name + (e.me ? ' (вы)' : '')), h('span', { class: 'soft small block' }, why(e)))))),
-      h('details', { class: 'folds gap' }, h('summary', {}, 'Проверить жребий'), h('div', { class: 'stack small' },
+      h('details', { class: 'gap' }, h('summary', {}, 'Проверить жребий'), h('div', { class: 'stack small' },
         h('p', {}, 'Секрет загадан до записи. Его отпечаток виден с самого начала:'), h('code', { class: 'hash' }, r.commitment),
         r.number ? [h('p', {}, `Названное число: ${r.number}. Раскрытый секрет:`), h('code', { class: 'hash' }, r.secret), btn('Пересчитать порядок', act(() => verify(r)))]
-          : h('p', { class: 'soft' }, 'После жребия секрет раскроется, и порядок можно будет пересчитать.')))];
+          : h('p', { class: 'soft' }, 'После жребия секрет раскроется, и порядок можно будет пересчитать.')))))];
   },
 };
 const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => p2(b.toString(16))).join('');
@@ -733,7 +864,7 @@ screens.directory = {
   tab: 'directory',
   load: directory,
   view(d) {
-    const out = h('div');
+    const out = h('div', { class: 'dir' });
     const phone = p => h('a', { href: 'tel:+7' + tel(p), class: 'tel' }, p);
     const norm = s => s.toLowerCase().replaceAll('ё', 'е');
     const form = f => h('div', { class: 'item' }, ext(f.name, f.url, 'grow'));
@@ -749,10 +880,10 @@ screens.directory = {
     const paint = q => {
       const words = norm(q).split(/\s+/).filter(Boolean).map(w => w.length > 5 ? w.slice(0, -2) : w), hit = (...s) => words.every(w => norm(s.join(' ')).includes(w));
       const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
-      const part = (title, items, view) => items.length > 0 && [h('h2', {}, title), h('div', { class: 'folds' }, items.map(view))];
+      const part = (title, items, view) => items.length > 0 && h('section', {}, h('h2', {}, title), items.map(view));
       const all = [part('Что нужно сделать', H, help), part('Факультеты и институты', F, faculty),
-        q ? part('Бланки заявлений', Z, form) : [h('h2', {}, 'Заявления'), h('p', {}, 'В личном кабинете откройте раздел «Документы»: там шаблоны, которые подают онлайн.'), ext('Открыть шаблоны в кабинете', d.cabinet, 'btn main wide'),
-          h('details', {}, h('summary', {}, `Бланки на сайте ВятГУ (${Z.length})`), h('div', { class: 'list' }, Z.map(form)))],
+        q ? part('Бланки заявлений', Z, form) : h('section', {}, h('h2', {}, 'Заявления и корпуса'), h('p', {}, 'В личном кабинете откройте раздел «Документы»: там шаблоны, которые подают онлайн.'), ext('Открыть шаблоны в кабинете', d.cabinet, 'btn main wide'),
+          h('details', {}, h('summary', {}, `Бланки на сайте ВятГУ (${Z.length})`), h('div', { class: 'list' }, Z.map(form)))),
         q ? part('Корпуса', B, buildingRow) : h('details', {}, h('summary', {}, `Адреса корпусов (${B.length})`), h('div', { class: 'list' }, B.map(buildingRow)))].filter(Boolean);
       out.replaceChildren(...all.flat(9).filter(Boolean));
       if (!out.childElementCount) out.replaceChildren(h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`)));
@@ -767,15 +898,9 @@ screens.directory = {
 const tel = p => { const n = p.replace(/\D/g, '').replace(/^8?8332/, ''); return '8332' + n; };
 
 // ---------- запуск ----------
-const ICON = {
-  today: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', graph: 'M6 7a2 2 0 1 0 0-.1M18 9a2 2 0 1 0 0-.1M10 18a2 2 0 1 0 0-.1M8 7.500l8 1M7 9l2 7M17 11l-5 6',
-  receptions: 'M8 8a3 3 0 1 0 0-.1M2.500 20c0-4 2-6 5.500-6s5.500 2 5.500 6M17 7v6l3 2', directory: 'M5 4h12l2 2v14H5zM9 9h6M9 13h6M9 17h3',
-};
-$('#nav').append(...[['today', 'Сегодня'], ['graph', 'Граф'], ['receptions', 'Приём'], ['directory', 'Справка']].map(([tab, text]) => {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); path.setAttribute('d', ICON[tab]); svg.append(path);
-  return h('button', { type: 'button', 'data-tab': tab, onclick: () => go(tab, {}, true) }, svg, text);
-}));
+$('#nav').append(h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), 'ВятГУру'), ...[['today', 'Сегодня'], ['graph', 'Граф'], ['receptions', 'Приём'], ['directory', 'Справка']].map(([tab, text]) =>
+  h('button', { type: 'button', 'data-tab': tab, onclick: () => go(tab, {}, true) }, icon(tab), text)),
+h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profile') }));
 
 (async () => {
   await max.boot();
