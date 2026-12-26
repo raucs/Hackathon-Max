@@ -286,6 +286,11 @@ def test_history_topics():
         section(4, "Информационная безопасность") | {"id": 5}, section(5, "Контроль версий") | {"id": 6}, section(6, "Итоговый контроль") | {"id": 7}])
     assert [t for _, t in got] == ["Множества", "Графы", "Автоматы", "Информационная безопасность", "Контроль версий"]
     assert moodle.course_name("Дискретная математика (ИВТб-1301) 09.03.01 2023/2024 уч. год") == "Дискретная математика"
+    assert moodle.course_name("Математика ФАВТ 2022 г.") == "Математика ФАВТ" and moodle.course_name("Графы 2022 группа") == "Графы группа"
+    titles = {"Видеолекция 1. Условная вероятность": "Условная вероятность", "Система случайных величин (часть 1)": "Система случайных величин (часть 1)",
+              "Лекция 3. Интеграл (12.01)": "Интеграл"}
+    assert {n: moodle.section_title({"name": n}) for n in titles} == titles
+    assert moodle._NO_LECTURES.search("Проверка остаточных знаний по дисциплинам")
     assert moodle.term(topics.moment("2023-09-01", "10:00")) == "осень 2023"
 
 
@@ -350,13 +355,14 @@ def test_history(c, plan, monkeypatch):
     db.execute("UPDATE materials SET body='мой конспект' WHERE id=?", (kept,))
     db.close()
     first = moodle.call
+    monkeypatch.setattr(moodle, "course_name", lambda s: "Философия и логика")  # курс переименовали
     monkeypatch.setattr(moodle, "call", lambda f, **p: first(f, **p) if f != "core_course_get_contents" or p["courseid"] == 7 else
                         [section(1, "П1.1 Ряды") | {"id": 1}, section(2, "Л1.1 Пределы и ряды") | {"id": 2}])
     moodle._history["next"] = 0
     moodle.load_history()
     left = [(n["subject"], n["title"]) for n in c.get("/api/graph", headers=head(me)).json()["nodes"]]
-    assert sorted(t for t in left if t[0] in ("Математика", "Философия")) == [
-        ("Математика", "Пределы и ряды"), ("Математика", "Ряды"), ("Философия", "Пределы и ряды")]
+    assert sorted(t for t in left if t[0] in ("Математика", "Философия", "Философия и логика")) == [
+        ("Математика", "Пределы и ряды"), ("Математика", "Ряды"), ("Философия и логика", "Пределы и ряды")]
     # одногруппник получает только предметы из расписания
     db = connect()
     db.execute("INSERT INTO users(name,grp,account,created_at) VALUES('Другой',?, 'stud000099', 0)", (grp,))

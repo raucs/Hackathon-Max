@@ -91,7 +91,10 @@ def put_history(db, grp: str, course: int, item: str, subject: str, title: str, 
         db.execute("INSERT INTO moodle_topics(grp,course_id,item,subject,title,term,ord,wide) VALUES(?,?,?,?,?,?,?,?)",
                    (grp, course, item, subject, title, term, order, wide))
         return
-    db.execute("UPDATE moodle_topics SET title=?, term=?, ord=?, wide=MAX(wide,?) WHERE id=?", (title, term, order, wide, old["id"]))
+    db.execute("UPDATE moodle_topics SET subject=?, title=?, term=?, ord=?, wide=MAX(wide,?) WHERE id=?", (subject, title, term, order, wide, old["id"]))
+    if old["subject"] != subject:
+        db.execute("UPDATE materials SET subject=? WHERE subject=? AND id IN (SELECT material_id FROM moodle_copies WHERE topic_id=?)",
+                   (subject, old["subject"], old["id"]))
     if old["title"] != title:
         db.execute("UPDATE materials SET title=? WHERE title=? AND id IN (SELECT material_id FROM moodle_copies WHERE topic_id=?)",
                    (title, old["title"], old["id"]))
