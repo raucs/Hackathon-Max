@@ -122,7 +122,7 @@ def people(db, u, scope: str) -> list[dict]:
 
 @router.get("/rating")
 def rating(scope: str = Query("group", pattern="^(group|faculty)$"), u=Depends(auth.current_user), db=Depends(get_db)):
-    if u["role"] != "student":
+    if u["role"] != "student" or chats.only_admin(u):
         raise HTTPException(403, "Рейтинг видят только студенты")
     if not u["grp"]:
         raise HTTPException(409, "Сначала выберите группу")

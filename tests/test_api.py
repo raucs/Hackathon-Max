@@ -278,3 +278,29 @@ def test_demo_is_filled(c):
         f = [f for n in c.get("/api/notices", headers=who).json() for f in n["files"]]
         assert f and all(c.get(x["url"]).content[:2] == b"PK" for x in f)
     assert len(pairs) + 10 < main.DEMO_MATERIALS  # эксперту есть куда добавить свои
+
+
+def test_reception_is_closed_for_strangers(c, monkeypatch):
+    """В очередь попадают только студенты своей группы, вторую такую же очередь открыть нельзя."""
+    lesson = lambda subject, teacher: {"subject": subject, "kind": "Лабораторная работа", "teacher": teacher, "sub": 0}  # noqa: E731
+    monkeypatch.setattr(split, "semester", lambda grp: ([lesson("Программирование", "Петров П.П."), lesson("Сети", "Петров П.П.")], True))
+    monkeypatch.setattr(split, "defended", REAL_DEFENDED)
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
+    new = lambda u, subject, **extra: c.post("/api/receptions", headers=u, json={"teacher": "Петров П.П.", "subject": subject, "room": "1-1", "minutes": 60, **extra})  # noqa: E731
+    teacher, elder, student = who("t1"), who("s102"), who("s101")
+    assert new(teacher, "Сети").status_code == 403  # предмет группы, но ведёт его другой
+    assert new(teacher, "Программирование", grp="ЮРб-1101-01-00").status_code == 403
+    first, second = new(elder, "Сети").json(), new(elder, "Сети").json()
+    assert second == {"code": first["code"], "existing": True}
+    join = lambda u: c.post(f"/api/receptions/{first['code']}/join", json={}, headers=u).status_code  # noqa: E731
+    assert [join(who(p)) for p in ("s201", "t1", "a1")] == [403, 403, 403] and join(student) == 200
+    assert c.get("/api/rating", headers=who("a1")).status_code == 403
+    # имя и группа в демо взяты из тестовой базы
+    for body in ({"name": "Образцова Анна Игоревна"}, {"grp": "ИВТб-1302-06-00"}):
+        assert c.patch("/api/me", json=body, headers=student).status_code == 403
+    db = connect()
+    db.execute("UPDATE receptions SET until_at=? WHERE code=?", (int(time.time()) - 60, first["code"]))
+    db.close()
+    codes = lambda u: [x["code"] for x in c.get("/api/receptions", headers=u).json()]  # noqa: E731
+    assert first["code"] not in codes(who("s103")) and first["code"] in codes(elder) and join(who("s103")) == 409

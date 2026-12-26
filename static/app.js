@@ -352,7 +352,7 @@ screens.profile = {
         !u.fixed.includes('group') && btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
         : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
       cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
-      u.fixed.includes('name') ? h('p', {}, h('span', { class: 'soft small block' }, 'Имя из учётки ВятГУ'), u.name) : h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
+      u.fixed.includes('name') ? h('p', {}, h('span', { class: 'soft small block' }, u.demo ? 'Имя из тестовой базы' : 'Имя из учётки ВятГУ'), u.name) : h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
         h('label', {}, u.office ? 'Имя' : 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
       u.role === 'teacher' ? h('p', {}, u.demo ? 'Преподаватель' : `Преподаватель, в расписании: ${u.person}`) : cfg.teacher && !u.demo && !u.office && btn('Я преподаватель', () => {
         const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
@@ -895,7 +895,7 @@ screens.newReception = {
   load: () => get('/receptions/subjects'),
   view(subjects, a) {
     const elder = me.role !== 'teacher';
-    if (elder && !subjects?.length) return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), h('p', {}, subjects ? 'В расписании группы нет практик и лабораторных.' : 'Расписание сейчас недоступно, поэтому приём может открыть только преподаватель.'));
+    if (subjects ? !subjects.length : elder) return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), h('p', {}, subjects ? elder ? 'В расписании группы нет практик и лабораторных.' : 'В расписании этой группы нет ваших практик и лабораторных.' : 'Расписание сейчас недоступно, поэтому приём может открыть только преподаватель.'));
     const f = { teacher: elder ? h('select', { required: true }) : h('input', { value: me.name, readonly: true }), room: h('input', { value: a.room || '', required: true, maxlength: 60, placeholder: '1-109' }) };
     let minutes = 90, subgroup = a.subgroup || 0;
     const time = h('div'), sub = h('div');
@@ -914,6 +914,7 @@ screens.newReception = {
     (subjects?.length ? Promise.resolve(choice()) : subjectInput(a.subject)).then(({ input, field }) => box.append(h('form', { class: 'stack', onsubmit: act(async () => {
       const r = await post('/receptions', { teacher: f.teacher.value, subject: input.value, room: f.room.value, minutes, subgroup });
       await go('reception', { code: r.code }, true);
+      if (r.existing) toast('По этому предмету приём уже открыт');
     }) }, field, h('label', {}, 'Кто принимает', f.teacher), h('label', {}, 'Аудитория', f.room),
     h('div', { class: 'stack tight' }, h('span', { class: 'lab' }, 'Сколько'), time), h('div', { class: 'stack tight' }, h('span', { class: 'lab' }, 'Подгруппа'), sub), h('button', { class: 'btn main' }, 'Открыть запись'))));
     return box;

@@ -354,11 +354,18 @@ class Profile(BaseModel):
     subs: dict[str, int] | None = None
 
 
+def fixed_of(u) -> dict:
+    """Имя и группа, которые сменить нельзя: из учётки ВятГУ, а в демо из тестовой базы."""
+    if u["space"] != "real":
+        return {"name": u["name"], "group": u["grp"]}
+    return auth.account_of(u) or {}
+
+
 @app.get("/api/me")
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
             "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "office": chats.only_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
-            "fixed": [k for k in ("name", "group") if (auth.account_of(u) or {}).get(k) and (k == "name" or u["role"] != "teacher")],
+            "fixed": [k for k in ("name", "group") if fixed_of(u).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
             "room_link": link("", u["space"]) if u["space"] != "real" else None,
@@ -372,11 +379,11 @@ def group_code(grp: str) -> str:
 
 @app.patch("/api/me")
 def patch_me(x: Profile, u=Depends(auth.current_user), db=Depends(get_db)):
-    known = auth.account_of(u) or {}
+    known = fixed_of(u)
     if x.name and known.get("name") and x.name != u["name"]:
-        raise HTTPException(403, "Имя взято из учётки ВятГУ, сменить его нельзя")
+        raise HTTPException(403, "Имя взято из учётки, сменить его нельзя")
     if x.grp and known.get("group") and x.grp != u["grp"] and u["role"] != "teacher":
-        raise HTTPException(403, "Группа взята из учётки ВятГУ, сменить её нельзя")
+        raise HTTPException(403, "Группа взята из учётки, сменить её нельзя")
     if x.grp:
         try:
             if x.grp not in schedule.index():
@@ -939,8 +946,13 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
     rows = db.execute(
         "SELECT r.*, (SELECT COUNT(*) FROM entries e WHERE e.reception_id=r.id AND e.state<>'done') waiting,"
         " EXISTS(SELECT 1 FROM entries e WHERE e.reception_id=r.id AND e.user_id=?) joined"
-        " FROM receptions r WHERE space=? AND (grp=? OR host_id=?) AND state<>'done' AND until_at>? ORDER BY until_at",
-        (u["id"], u["space"], u["grp"], u["id"], now() - 3 * 3600))
+        " FROM receptions r WHERE space=? AND (grp=? OR host_id=?) AND state<>'done'"
+        # начатый приём может затянуться, а просроченную запись видит только тот, кто её открыл
+        " AND (until_at>? OR until_at>? AND (state<>'signup' OR host_id=?)) ORDER BY until_at",
+        (u["id"], u["space"], u["grp"], u["id"], now(), now() - 3 * 3600, u["id"])).fetchall()
+    if u["role"] == "student":  # приём другой подгруппы не показываем: записаться на него нельзя
+        subs = json.loads(u["subs"])
+        rows = [r for r in rows if r["joined"] or r["host_id"] == u["id"] or not r["subgroup"] or subs.get(r["subject"], u["subgroup"]) == r["subgroup"]]
     return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "subgroup", "waiting")},
              "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
 
@@ -959,7 +971,9 @@ def defences(u) -> list[dict] | None:
         return None
     lessons = [x for x in univer.assign(u, split.semester(u["grp"])[0]) if split.is_defended(x)]
     if u["role"] == "teacher":
-        found = [s for s in found if any(x["subject"] == s and univer.owns(u, x) for x in lessons)] or found
+        own = [s for s in found if any(x["subject"] == s and univer.owns(u, x) for x in lessons)]
+        # вымышленный преподаватель может не совпасть с расписанием своей группы, тогда выбирает из всех её предметов
+        found = own or (found if u["grp"] in univer.groups_of(u) else [])
     return [{"subject": s, "teachers": sorted({x["teacher"] for x in lessons if x["subject"] == s and x["teacher"]})} for s in found]
 
 
@@ -988,6 +1002,8 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
     allowed = split.defended(grp)
     if allowed is not None and x.subject.strip() not in allowed:
         raise HTTPException(409, "Записываются только на защиту практик и лабораторных, а по этому предмету их нет в расписании группы")
+    if u["role"] == "teacher" and allowed is not None and x.subject.strip() not in [d["subject"] for d in defences({**dict(u), "grp": grp}) or []]:
+        raise HTTPException(403, "По расписанию практики и лабораторные по этому предмету у группы ведёте не вы")
     if u["role"] != "teacher":  # имя преподавателя староста выбирает из расписания, вписать любое нельзя
         known = defences(u)
         if known is None:
@@ -995,6 +1011,11 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
         if not any(d["subject"] == x.subject.strip() and x.teacher.strip() in d["teachers"] for d in known):
             raise HTTPException(409, "По расписанию этот преподаватель не ведёт у группы практики или лабораторные по этому предмету")
     with tx(db):
+        # второй очереди к тому же преподавателю не заводим, а открываем ту, что уже есть
+        for old in db.execute("SELECT code, teacher FROM receptions WHERE space=? AND grp=? AND subject=? AND state<>'done' AND until_at>?"
+                              " AND (subgroup=? OR subgroup=0 OR ?=0)", (u["space"], grp, x.subject.strip(), now(), x.subgroup, x.subgroup)):
+            if univer.initials(old["teacher"]) == univer.initials(x.teacher):
+                return {"code": old["code"], "existing": True}
         active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
                             (u["id"], now())).fetchone()["c"]
         if active >= 5:
@@ -1017,6 +1038,12 @@ def join(code: str, x: Join, u=Depends(auth.current_user), db=Depends(get_db)):
             raise HTTPException(409, "Приём уже закончился")
         if r["host_id"] == u["id"] and u["role"] == "teacher":
             raise HTTPException(409, "Это ваш приём")
+        if u["role"] != "student" or chats.only_admin(u):
+            raise HTTPException(403, "На защиту записываются только студенты")
+        if r["grp"] != u["grp"]:
+            raise HTTPException(403, f"Этот приём для группы {r['grp']}")
+        if r["state"] == "signup" and r["until_at"] <= now():
+            raise HTTPException(409, "Время приёма вышло")
         mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
         if r["subgroup"] and mine != r["subgroup"]:
             raise HTTPException(403, f"Этот приём для подгруппы {r['subgroup']}. Свою подгруппу можно сменить в расписании")
