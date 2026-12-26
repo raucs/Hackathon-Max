@@ -109,7 +109,7 @@ def init() -> None:
     db = connect()
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    for table, column, default in (("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
+    for table, column, default in (("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
         if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
     db.close()

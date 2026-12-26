@@ -120,11 +120,31 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def new_session(db, user_id: int) -> str:
+def new_session(db, user_id: int, device: str = "", via: str = "") -> str:
+    """device и via нужны только демо: чей это телефон и за кого вошли паролем до кнопки «Сменить»."""
     token, now = secrets.token_urlsafe(32), int(time.time())
     db.execute("DELETE FROM sessions WHERE expires_at<?", (now,))
-    db.execute("INSERT INTO sessions VALUES(?,?,?)", (_hash(token), user_id, now + SESSION_TTL))
+    if device:  # телефон занимает только того человека, за которого вошёл последним
+        db.execute("UPDATE sessions SET device='' WHERE device=?", (device,))
+    db.execute("INSERT INTO sessions(token_hash,user_id,expires_at,device,via) VALUES(?,?,?,?,?)", (_hash(token), user_id, now + SESSION_TTL, device, via))
     return token
+
+
+def device_mark(who: str) -> str:
+    """Профиль MAX или номер браузера в базе демо не храним, для сравнения хватает отпечатка."""
+    return _hash(who)[:16]
+
+
+def session(db, authorization: str) -> dict:
+    row = db.execute("SELECT s.device, s.via, u.space FROM sessions s JOIN users u ON u.id=s.user_id WHERE token_hash=? AND s.expires_at>?",
+                     (_hash(authorization.removeprefix("Bearer ")), int(time.time()))).fetchone()
+    return dict(row) if row else {"device": "", "via": "", "space": ""}
+
+
+def busy(db, space: str, device: str = "") -> set[str]:
+    """За кого в этой комнате уже вошли с других телефонов."""
+    return {r["person"] for r in db.execute("SELECT DISTINCT u.person FROM sessions s JOIN users u ON u.id=s.user_id"
+                                            " WHERE u.space=? AND s.device NOT IN ('',?) AND s.expires_at>?", (space, device, int(time.time())))}
 
 
 def end_session(db, authorization: str) -> None:

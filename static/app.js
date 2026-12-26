@@ -87,6 +87,7 @@ async function signIn(path, body) {
   token = r.token; store.set('token', token);
   store.set('max', max.userId());
   me = await get('/me');
+  return r;
 }
 
 let toastTimer;
@@ -227,20 +228,20 @@ const backBtn = (text = 'Назад') => h('button', { type: 'button', class: 'b
 
 /** В демо можно стать любым человеком из тестовой базы, комната остаётся той же. */
 async function pickPerson() {
-  const { teachers, students, admins } = await get('/demo/people');
+  const [{ teachers, students, admins }, busy] = await Promise.all([get('/demo/people'), get('/demo/busy')]);
   const row = (p, note) => h('button', { type: 'button', class: 'item', 'aria-current': String(p.id === me.person), onclick: act(async () => {
     d.close(); picked = known = null;
-    await signIn('demo', { person: p.id, room: me.room });
+    await signIn('demo', { person: p.id, room: me.room, device: device() });
     await go('today', {}, true);
-  }) }, h('span', { class: 'grow' }, p.name, h('span', { class: 'soft small block' }, note)));
+  }) }, h('span', { class: 'grow' }, p.name, h('span', { class: 'soft small block' }, note + (p.id !== me.person && busy.includes(p.id) ? ', занят другим гостем' : ''))));
   const d = sheet('За кого войти', h('p', { class: 'small soft' }, 'Тестовая база: люди вымышлены, группы и предметы настоящие.'),
-    h('div', { class: 'scroll people' }, h('h2', {}, 'Администратор'), h('div', { class: 'list' }, admins.map(a => row(a, 'ведёт список чатов'))), h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
+    h('div', { class: 'scroll people' }, h('h2', {}, 'Администратор'), h('div', { class: 'list' }, admins.map(a => row(a, 'чаты групп, сообщения всем'))), h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
       [...new Set(students.map(x => x.grp))].map(g => [h('h2', {}, g), h('div', { class: 'list' }, students.filter(x => x.grp === g).map(x => row(x, `${x.subgroup} подгруппа`)))])));
 }
 
 // ---------- вход ----------
 const screens = {};
-/** Номер этого браузера: по нему все три тестовые учётки попадают в одну комнату. */
+/** Номер этого браузера: по нему сервер понимает, что студента уже занял другой телефон. */
 function device() {
   let id = store.get('device');
   if (!id) { id = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); store.set('device', id); }
@@ -249,11 +250,12 @@ function device() {
 const testForm = () => {
   const login = h('input', { name: 'login', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', required: true, placeholder: 'student' });
   const password = h('input', { name: 'password', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', required: true });
-  const d = sheet('Тестовый вход', h('p', {}, 'Для экспертов: логин и пароль с листка команды. Люди внутри вымышлены, можно нажимать всё.'),
+  const d = sheet('Тестовый вход', h('p', {}, 'Для экспертов: логин и пароль с листка команды. Люди внутри вымышлены, комната одна на всех: очередь, рейтинг и объявления общие.'),
     h('form', { class: 'stack', onsubmit: act(async () => {
-      await signIn('account', { login: login.value, password: password.value, init_data: max.initData(), device: device() });
+      const { instead } = await signIn('account', { login: login.value, password: password.value, init_data: max.initData(), device: device() });
       d.close();
-      return enter();
+      await enter();
+      if (instead) sheet(`Вы вошли как ${me.name}`, h('p', {}, `${instead}: за этого студента уже вошли с другого телефона. Вам достался свободный студент той же группы, ${me.grp}.`));
     }) }, h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password), h('button', { class: 'btn main wide' }, 'Войти')));
 };
 const testBtn = () => cfg.test && btn('Тестовый вход для экспертов', testForm, 'wide');
@@ -366,10 +368,12 @@ screens.profile = {
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
       !u.demo && max.inMax && testBtn(),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
+      u.demo && h('p', { class: 'small soft' }, u.shared ? 'Вы в общей демо-комнате: в ней все, кто вошёл тестовым логином.' : 'Это отдельная демо-комната. Чтобы попасть в общую, выйдите и войдите тестовым логином.'),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
+      u.reset && btn('Начать демо-комнату заново', () => ask('Начать комнату заново?', 'Записи, объявления, ответы и правки всех гостей исчезнут, вернётся начальное наполнение. Всем остальным придётся войти ещё раз.', 'Начать заново', async () => { const r = await post('/demo/reset'); token = r.token; store.set('token', token); me = await get('/me'); await refresh(); toast('Комната как в начале'); })),
       !u.office && ai.forProfile(),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
-      btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Материалы пропадут и у тех, с кем вы поделились. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
+      !u.shared && btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Материалы пропадут и у тех, с кем вы поделились. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
   },
 };
 const seg = (label, options, value, onPick) => h('div', { class: 'seg', role: 'group', 'aria-label': label },
@@ -1061,7 +1065,7 @@ h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profi
     const code = new URLSearchParams(location.hash.slice(1)).get('demo');
     if (code) history.replaceState(history.state, '', location.pathname + location.search); // код не остаётся в адресе
     if (code && cfg.demo && !me?.demo) await signIn('demo', { code }).catch(e => toast(e.message, true));
-    if (room && cfg.demo && (!me || (me.demo && me.room !== room))) await signIn('demo', { room }).catch(e => toast(e.message, true));
+    if (room && cfg.demo && (!me || (me.demo && me.room !== room))) await signIn('demo', { room, device: device() }).catch(e => toast(e.message, true));
     if (!me && max.inMax && cfg.max) await signIn('max', { init_data: max.initData() }).catch(e => toast(e.message, true));
   } catch (e) {
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message), btn('Повторить', () => location.reload(), 'main')));

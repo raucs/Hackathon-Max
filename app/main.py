@@ -125,6 +125,7 @@ class DemoLogin(BaseModel):
     role: Literal["student", "teacher"] = "student"
     person: str = Field("", max_length=10)
     code: str = Field("", max_length=100)
+    device: str = Field("", max_length=64)
 
 
 @app.get("/api/config")
@@ -165,7 +166,11 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
             raise HTTPException(401, "Логин или пароль не подошли")
         who = "max:" + str(max_user(x.init_data)["id"]) if x.init_data and config.BOT_TOKEN else "device:" + (x.device or secrets.token_hex(16))
         with tx(db):
-            return {"token": auth.new_session(db, enter_room(db, test_room(db, who), pid))}
+            space = test_room(db)
+            who = auth.device_mark(who)
+            mine = seat(db, space, pid, who)
+            token = auth.new_session(db, enter_room(db, space, mine), who, pid)
+        return {"token": token, "instead": univer.person(pid)["name"] if mine != pid else ""}
     if not auth.accounts():
         raise HTTPException(503, "Вход по цифровому аккаунту ещё не настроен на сервере")
     # с ботом учётку можно только привязать к профилю MAX: одного пароля в браузере мало
@@ -217,7 +222,7 @@ def demo_people():
 
 
 @app.post("/api/login/demo")
-def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
+def login_demo(x: DemoLogin, request: Request, authorization: str = Header(""), db=Depends(get_db)):
     if not config.DEMO_MODE:
         raise HTTPException(403, "Демо-режим выключен")
     demo_logins.check(client_ip(request))
@@ -232,14 +237,49 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
             space = "demo_" + secrets.token_urlsafe(9)  # всегда 12 знаков, на это опирается разбор ссылки
             seed_demo(db, space)
         pid = x.person or (demo.TEACHER if x.role == "teacher" else free_student(db, space))
+        before = auth.session(db, authorization)
         uid = enter_room(db, space, pid)
-    return {"token": auth.new_session(db, uid)}
+        if before["space"] != space:
+            before = {"device": auth.device_mark("device:" + x.device) if x.device else "", "via": ""}
+        # «Сменить» не отнимает права, полученные паролем: сбросить комнату может только вошедший логином администратора
+        token = auth.new_session(db, uid, before["device"], before["via"])
+    return {"token": token}
+
+
+@app.get("/api/demo/busy")
+def demo_busy(u=Depends(auth.current_user), authorization: str = Header(""), db=Depends(get_db)):
+    """За кого в комнате уже вошли с других телефонов."""
+    return sorted(auth.busy(db, u["space"], auth.session(db, authorization)["device"])) if u["space"] != "real" else []
+
+
+def may_reset(db, u, authorization: str) -> bool:
+    return u["space"] != "real" and univer.is_admin(u["person"]) and univer.is_admin(auth.session(db, authorization)["via"])
+
+
+@app.post("/api/demo/reset")
+def reset_room(u=Depends(auth.current_user), authorization: str = Header(""), db=Depends(get_db)):
+    """Комната к показу: всё, что в ней сделали, стирается, остальные входят заново."""
+    if not may_reset(db, u, authorization):
+        raise HTTPException(403, "Сбросить комнату может только тот, кто вошёл логином администратора")
+    space, mine = u["space"], auth.session(db, authorization)
+    with tx(db):
+        clear_room(db, space)
+        seed_demo(db, space)
+        token = auth.new_session(db, enter_room(db, space, u["person"]), mine["device"], mine["via"])
+    files.sweep(db)
+    return {"token": token}
+
+
+def clear_room(db, space: str) -> None:
+    db.execute("DELETE FROM users WHERE space=?", (space,))
+    for table in ("topics", "group_chats", "split_fixes", "split_modes"):
+        db.execute(f"DELETE FROM {table} WHERE space=?", (space,))
 
 
 def drop_old_rooms(db) -> None:
     db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
-    db.execute("DELETE FROM users WHERE space IN (SELECT space FROM users WHERE space<>'real' GROUP BY space"
-               " ORDER BY MAX(id) DESC LIMIT -1 OFFSET ?)", (MAX_ROOMS,))  # самые давние освобождают место новым
+    db.execute("DELETE FROM users WHERE space IN (SELECT space FROM users WHERE space NOT IN ('real',?) GROUP BY space"
+               " ORDER BY MAX(id) DESC LIMIT -1 OFFSET ?)", (shared_room(db), MAX_ROOMS))  # самые давние освобождают место новым
     for table in ("topics", "group_chats"):
         db.execute(f"DELETE FROM {table} WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
 
@@ -254,29 +294,53 @@ def enter_room(db, space: str, pid: str) -> int:
     return uid
 
 
-def test_room(db, who: str) -> str:
-    """У каждого эксперта своя комната: одна и та же для всех трёх тестовых учёток на его телефоне.
+def shared_room(db) -> str:
+    """Имя общей комнаты. Получается из секрета, поэтому попасть в неё можно только по паролю или по ссылке из неё.
 
-    Имя получается из секрета и профиля MAX или устройства: угадать чужую комнату нельзя, хранить их список не нужно.
     С новой demo.VERSION комната тоже новая: иначе в старой не появятся добавленные конспекты и файлы.
     """
+    find = "SELECT value FROM cache WHERE key='test_seed'"
+    if not db.execute(find).fetchone():
+        db.execute("INSERT OR IGNORE INTO cache VALUES('test_seed',?,?)", (secrets.token_hex(32), now()))
+    key = db.execute(find).fetchone()["value"]
+    return "demo_" + base64.urlsafe_b64encode(hmac.digest(key.encode(), f"{demo.VERSION}:all".encode(), "sha256")[:9]).decode()
+
+
+def test_room(db) -> str:
+    """Все, кто вошёл тестовым логином, в одной комнате: видят одну очередь, рейтинг и объявления."""
     drop_old_rooms(db)
-    db.execute("INSERT OR IGNORE INTO cache VALUES('test_seed',?,?)", (secrets.token_hex(32), now()))
-    seed = db.execute("SELECT value FROM cache WHERE key='test_seed'").fetchone()["value"]
-    space = "demo_" + base64.urlsafe_b64encode(hmac.digest(seed.encode(), f"{demo.VERSION}:{who}".encode(), "sha256")[:9]).decode()
+    space = shared_room(db)
     if not db.execute("SELECT 1 FROM users WHERE space=? AND person=?", (space, demo.TEACHER)).fetchone():
-        db.execute("DELETE FROM users WHERE space=?", (space,))
+        clear_room(db, space)
         seed_demo(db, space)
-    elif not db.execute("SELECT 1 FROM receptions WHERE space=? AND state<>'done' AND until_at>?", (space, now())).fetchone():
-        seed_queue(db, space)  # эксперт вернулся через день: очередь снова есть на что посмотреть
+    # новую очередь заводим, когда вышло время прежней: завершённая на показе не должна сразу сменяться другой
+    elif not db.execute("SELECT 1 FROM receptions WHERE space=? AND until_at>?", (space, now())).fetchone():
+        seed_queue(db, space)
     return space
+
+
+def seat(db, space: str, pid: str, who: str) -> str:
+    """Двое под одним логином студента мешали бы друг другу, поэтому второй получает свободного из той же группы.
+
+    Преподаватель, староста и администратор одни на всех: у них общая очередь и общие объявления.
+    """
+    p = univer.person(pid)
+    taken = auth.busy(db, space, who)
+    if p["role"] != "student" or univer.is_admin(pid) or univer.is_elder(pid, p["grp"]) or pid not in taken:
+        return pid
+    given = {r["test"] for r in auth.test_accounts()}  # у этих студентов есть свои логины, их отдаём последними
+    queued = {r["person"] for r in db.execute("SELECT u.person FROM entries e JOIN users u ON u.id=e.user_id JOIN receptions r ON r.id=e.reception_id"
+                                              " WHERE u.space=? AND r.until_at>?", (space, now()))}
+    free = [x for x in univer.students(p["grp"]) if x["id"] not in taken and not univer.is_elder(x["id"], p["grp"])]
+    free.sort(key=lambda x: (x["id"] in given, x["id"] in queued, x["subgroup"] != p["subgroup"], x["id"]))
+    return free[0]["id"] if free else pid
 
 
 @app.post("/api/login/test")
 def login_test(u=Depends(chats.admin), db=Depends(get_db)):
     """Администратор с телефона переходит в тестовую комнату без пароля. Его привязка к MAX не меняется."""
     with tx(db):
-        return {"token": auth.new_session(db, enter_room(db, test_room(db, "max:" + str(u["max_id"] or u["id"])), demo.TEACHER))}
+        return {"token": auth.new_session(db, enter_room(db, test_room(db), demo.TEACHER), auth.device_mark("max:" + str(u["max_id"] or u["id"])), "a1")}
 
 
 def free_student(db, space: str) -> str:
@@ -373,12 +437,13 @@ def fixed_of(u) -> dict:
 
 
 @app.get("/api/me")
-def get_me(u=Depends(auth.current_user)):
+def get_me(u=Depends(auth.current_user), authorization: str = Header(""), db=Depends(get_db)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
             "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "office": chats.only_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
             "fixed": [k for k in ("name", "group") if fixed_of(u).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
+            "shared": u["space"] != "real" and u["space"] == shared_room(db), "reset": may_reset(db, u, authorization),
             "room_link": link("", u["space"]) if u["space"] != "real" else None,
             "group_link": link(f"g_{group_code(u['grp'])}_{u['subgroup']}", u["space"]) if u["grp"] else None}
 
@@ -437,6 +502,8 @@ def become_teacher(x: Code, request: Request, u=Depends(auth.current_user), db=D
 
 @app.delete("/api/me")
 def delete_me(u=Depends(auth.current_user), db=Depends(get_db)):
+    if u["space"] != "real" and u["space"] == shared_room(db):
+        raise HTTPException(409, "Этот человек вымышлен, и за него могут войти другие. Удалить его из общей комнаты нельзя")
     db.execute("DELETE FROM users WHERE id=?", (u["id"],))
     files.sweep(db)
     return {}

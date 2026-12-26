@@ -132,7 +132,7 @@ def experts():
     auth.TEST_CSV.unlink()
 
 
-def test_experts_do_not_meet(c, experts):
+def test_experts_share_one_room(c, experts):
     enter = lambda login, **who: head(c.post("/api/login/account", json={"login": login, "password": experts[login], **who}).json()["token"])  # noqa: E731
     me = lambda h: c.get("/api/me", headers=h).json()  # noqa: E731
     account(c, 60)
@@ -140,22 +140,73 @@ def test_experts_do_not_meet(c, experts):
     phone, other, by_id = {"device": "a" * 32}, {"device": "b" * 32}, {"init_data": init_data(60)}
     s, t, a = (enter(x, **phone) for x in ("student", "teacher", "admin"))
     assert me(s)["demo"] and me(s)["room"] == me(t)["room"] == me(a)["room"]
-    assert len({me(enter("student", **w))["room"] for w in (phone, other, by_id)}) == 3
+    assert len({me(enter("student", **w))["room"] for w in (phone, other, by_id)}) == 1 and me(s)["shared"]
     assert me(t)["role"] == "teacher" and not me(t)["admin"] and me(a)["admin"]
     assert me(a)["office"] and not me(t)["office"] and not me(s)["office"]
-    # объявление преподавателя видит его же студент, но не чужой
+    # объявление преподавателя видят студенты на всех телефонах, но не в отдельной комнате
     assert c.post("/api/notices", data={"text": "Проверка связи"}, headers=t).status_code == 200
     assert "Проверка связи" in c.get("/api/notices", headers=s).text
-    assert "Проверка связи" not in c.get("/api/notices", headers=enter("student", **other)).text
+    assert "Проверка связи" in c.get("/api/notices", headers=enter("student", **other)).text
+    apart = head(c.post("/api/login/demo", json={"code": "demo-1"}).json()["token"])
+    assert not me(apart)["shared"] and "Проверка связи" not in c.get("/api/notices", headers=apart).text
     # администратор ведёт только свою комнату и настоящих чатов не видит
     assert LINK not in c.get("/api/chats", headers=a).text and c.get("/api/chats", headers=t).status_code == 403
     for row in c.get("/api/chats", headers=a).json():
         c.delete(f"/api/chats/{row['id']}", headers=a)
-    assert c.get("/api/chat", headers=enter("student", **other)).json()["items"]
+    assert c.get("/api/chat", headers=apart).json()["items"]
     # привязка владельца не изменилась, а его кнопка «Тестовые роли» ведёт в ту же комнату, что и пароль
     owner = by_max(c, 60)
     assert me(owner)["account"] and me(owner)["admin"] and not me(owner)["demo"] and not me(owner)["office"]  # студент с правами администратора сохраняет свои пары
     assert me(head(c.post("/api/login/test", headers=owner).json()["token"]))["room"] == me(enter("student", **by_id))["room"]
+
+
+def test_one_login_on_many_phones(c, experts):
+    """Второй под логином student получает свободного студента, и все трое видят одну очередь."""
+    def enter(login, n):
+        r = c.post("/api/login/account", json={"login": login, "password": experts[login], "device": n * 32}).json()
+        return head(r["token"]), r["instead"]
+    me = lambda h: c.get("/api/me", headers=h).json()  # noqa: E731
+    with main.connect() as db:
+        db.execute("DELETE FROM users WHERE space<>'real'")
+    (ivan, same), (second, instead), (teacher, _), (twin, no) = enter("student", "a"), enter("student", "b"), enter("teacher", "c"), enter("teacher", "d")
+    assert (same, instead, no) == ("", "Примеров Иван", "") and me(ivan)["person"] == "s101"
+    assert me(second)["person"] not in ("s101", "s102") and me(second)["grp"] == me(ivan)["grp"] and me(twin)["person"] == "t1"
+    code = c.get("/api/receptions", headers=teacher).json()[0]["code"]
+    for h in (ivan, second):
+        assert c.post(f"/api/receptions/{code}/join", json={}, headers=h).status_code == 200
+    for h in (ivan, second, teacher, twin):
+        names = {e["name"] for e in c.get(f"/api/receptions/{code}", headers=h).json()["entries"]}
+        assert {me(ivan)["name"], me(second)["name"]} <= names and len(names) == 5
+    # тот же телефон входит снова и остаётся собой, «Сменить» освобождает прежнего человека
+    assert me(enter("student", "a")[0])["person"] == "s101"
+    busy = lambda h: c.get("/api/demo/busy", headers=h).json()  # noqa: E731
+    assert "s101" in busy(second) and me(second)["person"] not in busy(second)
+    moved = c.post("/api/login/demo", json={"room": me(second)["room"], "person": "s108"}, headers=second).json()["token"]
+    assert "s108" in busy(ivan) and me(second)["person"] not in busy(ivan) and me(head(moved))["person"] == "s108"
+    # когда свободных нет, вход всё равно работает
+    assert all(me(enter("student", n)[0])["grp"] == me(ivan)["grp"] for n in "efghijkl")
+    assert c.delete("/api/me", headers=teacher).status_code == 409  # иначе очередь исчезла бы у всех
+
+
+def test_only_admin_login_resets_the_room(c, experts):
+    enter = lambda login, n: head(c.post("/api/login/account", json={"login": login, "password": experts[login], "device": n * 32}).json()["token"])  # noqa: E731
+    student, teacher, admin = enter("student", "a"), enter("teacher", "b"), enter("admin", "c")
+    room = c.get("/api/me", headers=admin).json()["room"]
+    switch = lambda h, pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}, headers=h).json()["token"])  # noqa: E731
+    fake = switch(student, "a1")  # стал администратором кнопкой «Сменить», пароля не вводил
+    assert c.get("/api/me", headers=fake).json()["admin"] and not c.get("/api/me", headers=fake).json()["reset"]
+    for h in (student, teacher, fake, by_max(c, 77)):
+        assert c.post("/api/demo/reset", json={}, headers=h).status_code == 403
+    for r in c.get("/api/receptions", headers=teacher).json():
+        c.post(f"/api/receptions/{r['code']}/end", json={}, headers=teacher)
+    assert enter("student", "a") and c.get("/api/receptions", headers=teacher).json() == []  # закрытая очередь сама не возвращается
+    back = switch(switch(admin, "t1"), "a1")  # показал преподавателя и вернулся
+    assert c.get("/api/me", headers=back).json()["reset"]
+    fresh = head(c.post("/api/demo/reset", json={}, headers=back).json()["token"])
+    assert c.get("/api/me", headers=fresh).json()["reset"] and c.get("/api/me", headers=fresh).json()["room"] == room
+    assert c.get("/api/me", headers=student).status_code == 401
+    live = c.get("/api/receptions", headers=enter("student", "a")).json()
+    assert len(live) == 1 and live[0]["waiting"] == 3 and len(c.get("/api/chats", headers=fresh).json()) == 3
 
 
 def test_expert_password_opens_nothing_real(c, experts):
@@ -273,9 +324,10 @@ def test_public_passwords_have_limits(c, experts, monkeypatch):
     from scripts import test_accounts as script
     monkeypatch.setattr(main, "MAX_ROOMS", 2)
     enter = lambda n, login="student": head(c.post("/api/login/account", json={"login": login, "password": experts[login], "device": n * 32}).json()["token"])  # noqa: E731
-    first = enter("1")
+    code = lambda: head(c.post("/api/login/demo", json={"code": "demo-1"}).json()["token"])  # noqa: E731
+    first = code()
     owner = head(account(c, 60).json()["token"])
-    enter("2"), enter("3"), enter("4")
+    code(), code(), code()
     assert c.get("/api/me", headers=first).status_code == 401  # самая давняя комната уступила место
     assert c.get("/api/me", headers=owner).status_code == 200
     t = enter("4", "teacher")
