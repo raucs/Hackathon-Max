@@ -154,8 +154,11 @@ const back = () => history.state?.depth ? history.back() : go('today', {}, true)
 window.addEventListener('popstate', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); show(); });
 
 const OFFICE = ['chats', 'broadcast', 'directory', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
+const STUDY = ['graph', 'material', 'add', 'edit', 'quiz', 'rating']; // граф, конспекты и тесты есть только у студентов
+const studies = () => me?.role !== 'teacher' && !me?.office;
 async function show() {
   if (me?.office && !OFFICE.includes(history.state?.name)) history.replaceState({ name: 'chats', args: {}, depth: history.state?.depth || 0 }, '');
+  else if (me && !studies() && STUDY.includes(history.state?.name)) history.replaceState({ name: 'today', args: {}, depth: history.state?.depth || 0 }, '');
   const st = history.state || { name: 'today', args: {} };
   const screen = screens[st.name] || screens.today;
   const run = current = { screen, args: st.args, name: screens[st.name] ? st.name : 'today' };
@@ -193,7 +196,7 @@ function chrome(run) {
   nav.hidden = !me || ['welcome', 'link'].includes(run.name);
   nav.classList.toggle('deep', !tab); // на телефоне вложенные экраны без нижней панели
   $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.office ? 'Администратор' : me?.grp || '')));
-  nav.querySelectorAll('[data-tab]').forEach(b => { b.hidden = b.dataset.tab !== 'directory' && ['chats', 'broadcast', 'profile'].includes(b.dataset.tab) !== !!me?.office; });
+  nav.querySelectorAll('[data-tab]').forEach(b => { b.hidden = b.dataset.tab !== 'directory' && ['chats', 'broadcast', 'profile'].includes(b.dataset.tab) !== !!me?.office || b.dataset.tab === 'graph' && !studies(); });
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
   demo.hidden = !me?.demo;
@@ -371,7 +374,7 @@ screens.profile = {
       u.demo && h('p', { class: 'small soft' }, u.shared ? 'Вы в общей демо-комнате: в ней все, кто вошёл тестовым логином.' : 'Это отдельная демо-комната. Чтобы попасть в общую, выйдите и войдите тестовым логином.'),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
       u.reset && btn('Начать демо-комнату заново', () => ask('Начать комнату заново?', 'Записи, объявления, ответы и правки всех гостей исчезнут, вернётся начальное наполнение. Всем остальным придётся войти ещё раз.', 'Начать заново', async () => { const r = await post('/demo/reset'); token = r.token; store.set('token', token); me = await get('/me'); await refresh(); toast('Комната как в начале'); })),
-      !u.office && ai.forProfile(),
+      studies() && ai.forProfile(),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
       !u.shared && btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Материалы пропадут и у тех, с кем вы поделились. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
   },
@@ -406,7 +409,7 @@ screens.today = {
     const [s, live, g, notes, groupChat, calls] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')).catch(e => {
       if (e.status !== 503 && e.status !== 404) throw e;
       return { missing: e.message, wrong: e.status === 404 }; // без расписания остальное на экране работает
-    }), get('/receptions'), get('/graph'), get('/notices'), get('/chat'), get('/alerts')]);
+    }), get('/receptions'), studies() ? get('/graph') : { nodes: [] }, get('/notices'), get('/chat'), get('/alerts')]);
     const d = await directory();
     if (!s.missing && s.today >= s.from && s.today <= s.to) nearby = s.lessons;
     return { s, live, notes, groupChat, calls, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
@@ -538,10 +541,10 @@ function topicForm(x, moodle, done) {
       moodle && !x.topic && x.kind.toLowerCase() === 'лекция' && ' Если оставить пустой, возьмём из Moodle.'),
     h('div', { class: 'row wrap' }, h('button', { class: 'btn main' }, 'Сохранить'), !open && btn('Показать сейчас', save(true))));
 }
-const canOpen = () => me.role === 'teacher' || me.elder; // остальные только записываются
+const canOpen = x => me.role === 'teacher' ? !x || x.mine : me.elder; // остальные только записываются, преподаватель открывает приём на своих парах
 const defended = x => /^(лаб|практ)/i.test(x.kind); // на лекции защищать нечего, записи на них нет
 async function lessonSheet(x, moodle) {
-  const [d, g, live] = await Promise.all([directory(), get('/graph'), defended(x) && openReception(x.subject)]);
+  const [d, g, live] = await Promise.all([directory(), studies() ? get('/graph') : { nodes: [] }, defended(x) && openReception(x.subject)]);
   const n = +x.room.split('-')[0], b = /^\d+-/.test(x.room) && d.buildings.find(v => v.n === n);
   const mine = g.nodes.filter(m => m.subject === x.subject), now = x.topic && mine.find(m => m.title === x.topic.title);
   mine.sort((a, b) => (b === now) - (a === now)); // тема этой пары первой
@@ -550,11 +553,11 @@ async function lessonSheet(x, moodle) {
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
     split.note(x),
     x.own ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), now ? h('button', { type: 'button', class: 'link inline', onclick: () => { box.close(); scope = ''; go('graph', { id: now.id }); } }, x.topic.title) : x.topic.title),
-    mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
+    studies() && (mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
       mine.some(m => !m.empty) && btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
-      : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.'),
-    btn('Добавить материал', () => { box.close(); go('add', { subject: x.subject }); }),
-    defended(x) && (live || canOpen()) && (live ? btn(live.joined ? 'Моя очередь на защиту' : `Записаться на защиту, в очереди ${live.waiting}`, () => { box.close(); go('reception', { code: live.code }); }, 'quiet')
+      : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.')),
+    studies() && btn('Добавить материал', () => { box.close(); go('add', { subject: x.subject }); }),
+    defended(x) && (live || canOpen(x)) && (live ? btn(live.joined ? 'Моя очередь на защиту' : `Записаться на защиту, в очереди ${live.waiting}`, () => { box.close(); go('reception', { code: live.code }); }, 'quiet')
       : btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => { box.close(); go('newReception', { subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub }); }, 'quiet')));
 }
 function subjectSubs(sets) {
@@ -855,7 +858,7 @@ screens.shared = {
   load: ({ code }) => get('/shared/' + code),
   view(m, { code }) {
     return h('div', { class: 'stack' }, h('h1', {}, m.title), h('p', { class: 'soft' }, `${m.subject}. Поделился: ${m.owner}`), h('article', { class: 'answer' }, render(m.body, () => {}), h('p', { class: 'soft' }, '…')),
-      btn('Добавить в мой граф', act(async () => { const r = await post('/shared/' + code); scope = ''; await go('graph', { id: r.id }, true); }), 'main'), btn('На главную', () => go('today', {}, true), 'quiet'));
+      studies() && btn('Добавить в мой граф', act(async () => { const r = await post('/shared/' + code); scope = ''; await go('graph', { id: r.id }, true); }), 'main'), btn('На главную', () => go('today', {}, true), 'quiet'));
   },
 };
 
@@ -954,7 +957,7 @@ screens.reception = {
         : r.state === 'closed' ? big('Список закрыт', r.host ? 'Проведите жребий, он расставит всех по порядку.' : 'Сейчас жребий расставит всех по порядку.')
           : mine?.state === 'now' ? big('Ваша очередь', 'Заходите. Когда закончите, нажмите кнопку ниже.')
             : place ? place === 1 ? big('Вы следующий', now ? `Сейчас отвечает: ${now.name}` : '') : big(String(place - 1 + (now ? 1 : 0)), `перед вами. ${now ? `Сейчас отвечает: ${now.name}` : ''}`)
-              : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : 'Можно записаться');
+              : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : r.refusal ? 'Сейчас никто не ждёт' : 'Можно записаться');
     const work = h('input', { maxlength: 80, placeholder: 'Лабораторная 3', 'aria-label': 'Что сдаёте' });
     const number = h('input', { inputmode: 'numeric', pattern: '[0-9]{1,18}', required: true, placeholder: 'Например, 2612', 'aria-label': 'Число' });
     const why = e => [e.unknown ? 'без учётки ВятГУ' : '', e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
@@ -964,14 +967,15 @@ screens.reception = {
     h('div', { class: 'row between gap' }, h('span', { class: 'soft small' }, b ? b.address : 'Где', !r.by_teacher && h('span', { class: 'block' }, 'Очередь открыл староста')), h('span', { class: 'plate' }, r.room)), status),
     h('div', { class: 'half' }, h('div', { class: 'stack' },
       // действия студента
-      !mine && !(r.host && r.by_teacher) && ['signup', 'live'].includes(r.state) && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/join`, { work: work.value }); work.blur(); await refresh(); }) },
+      !mine && !r.refusal && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/join`, { work: work.value }); work.blur(); await refresh(); }) },
         h('label', {}, 'Что сдаёте', work), h('button', { class: 'btn main' }, r.state === 'live' ? 'Встать в конец очереди' : 'Записаться')),
+      !mine && !(r.host && r.by_teacher) && r.refusal && ['signup', 'live'].includes(r.state) && h('p', { class: 'soft' }, `${r.refusal}.`),
       mine?.state === 'now' && btn('Я закончил', act1('finished'), 'main wide'),
       mine && r.state === 'live' && mine.state !== 'done' && btn('Уступить и уйти в конец', act1('yield'), 'wide'),
       mine && ['signup', 'live'].includes(r.state) && mine.state === 'waiting' && btn('Выйти из очереди', act1('leave'), 'quiet'),
       // действия того, кто открыл приём
       r.host && r.state !== 'done' && h('section', { class: 'stack' }, h('h2', {}, 'Управление'),
-        r.state === 'signup' && btn('Закрыть запись', act1('close'), 'main'),
+        r.state === 'signup' && (r.entries.length ? btn('Закрыть запись', act1('close'), 'main') : h('p', { class: 'soft' }, 'Закрыть запись и провести жребий можно, когда кто-нибудь запишется.')),
         r.state === 'closed' && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/draw/number`, { number: number.value }); number.blur(); await refresh(); }) },
           h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Провести жребий')),
         r.state === 'live' && now && [btn('Принято, следующий', act1('finished'), 'main'), btn('Не подошёл, в конец', act1('skip'))],

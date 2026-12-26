@@ -392,3 +392,18 @@ def test_edited_text_can_be_returned(c):
     for _ in range(5):
         c.post(back, headers=u)
     assert seen()[1] == texts[0]
+
+
+def test_join_button_only_for_those_who_can_join(c):
+    """Экран прячет запись по полю refusal, и оно не расходится с ответом сервера."""
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
+    make = lambda sub: c.post("/api/receptions", headers=who("t1"), json={"teacher": "Петров П.П.", "subject": f"Сети {sub}", "room": "1-1", "minutes": 60, "subgroup": sub}).json()["code"]  # noqa: E731
+    whole, second = make(0), make(2)
+    for code, can in ((whole, {"s102", "s106", "s107"}), (second, {"s102", "s106"})):
+        for pid in ("t1", "t2", "a1", "s201", "s107", "s106", "s102"):  # чужая группа и подгруппа, преподаватели, администратор
+            h = who(pid)
+            seen = c.get(f"/api/receptions/{code}", headers=h).json()["refusal"]
+            r = c.post(f"/api/receptions/{code}/join", json={}, headers=h)
+            assert (r.status_code == 200) == (pid in can) == (seen == ""), (pid, seen)
+            assert seen == "" or r.json()["detail"] == seen

@@ -1014,6 +1014,26 @@ def line(db, rid: int) -> list[dict]:
         " FROM entries e WHERE reception_id=? ORDER BY state='done' DESC, done_at, state='now' DESC, pos, id", (rid,))]
 
 
+def refusal(r: dict, u) -> tuple[int, str] | None:
+    """Почему этого человека нельзя записать. По этому же ответу экран решает, показывать ли кнопку записи."""
+    if r["state"] == "done":
+        return 409, "Приём уже закончился"
+    if r["host_id"] == u["id"] and u["role"] == "teacher":
+        return 409, "Это ваш приём"
+    if u["role"] != "student" or chats.only_admin(u):
+        return 403, "На защиту записываются только студенты"
+    if r["grp"] != u["grp"]:
+        return 403, f"Этот приём для группы {r['grp']}"
+    mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
+    if r["subgroup"] and mine != r["subgroup"]:
+        return 403, f"Этот приём для подгруппы {r['subgroup']}. Свою подгруппу можно сменить в расписании"
+    if r["state"] == "signup" and r["until_at"] <= now():
+        return 409, "Время приёма вышло"
+    if r["state"] == "closed":
+        return 409, "Список закрыт, сейчас будет жребий. Записаться можно сразу после него"
+    return None
+
+
 def public(db, r: dict, u) -> dict:
     entries = line(db, r["id"])
     out = {k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "grp", "subgroup",
@@ -1022,7 +1042,7 @@ def public(db, r: dict, u) -> dict:
     if r["state"] in ("signup", "closed"):
         entries.sort(key=lambda e: e["name"])
     out |= {"by_teacher": bool(r["by_teacher"]), "host": r["host_id"] == u["id"], "link": link("q_" + r["code"], u["space"]),
-            "secret": r["secret"] if r["number"] else None,
+            "secret": r["secret"] if r["number"] else None, "refusal": (refusal(r, u) or (0, ""))[1],
             "entries": [{"id": e["id"], "name": e["name"], "work": e["work"], "ticket": e["ticket"], "prio": e["prio"],
                          "late": e["late"], "unknown": bool(e["unknown"]), "state": e["state"], "drawn_pos": e["drawn_pos"],
                          "me": e["user_id"] == u["id"]} for e in entries]}
@@ -1134,25 +1154,12 @@ def get_reception(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
 def join(code: str, x: Join, u=Depends(auth.current_user), db=Depends(get_db)):
     with tx(db):
         r = reception(db, code, u)
-        if r["state"] == "done":
-            raise HTTPException(409, "Приём уже закончился")
-        if r["host_id"] == u["id"] and u["role"] == "teacher":
-            raise HTTPException(409, "Это ваш приём")
-        if u["role"] != "student" or chats.only_admin(u):
-            raise HTTPException(403, "На защиту записываются только студенты")
-        if r["grp"] != u["grp"]:
-            raise HTTPException(403, f"Этот приём для группы {r['grp']}")
-        if r["state"] == "signup" and r["until_at"] <= now():
-            raise HTTPException(409, "Время приёма вышло")
-        mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
-        if r["subgroup"] and mine != r["subgroup"]:
-            raise HTTPException(403, f"Этот приём для подгруппы {r['subgroup']}. Свою подгруппу можно сменить в расписании")
-        late = int(r["state"] in ("closed", "live"))
+        if no := refusal(r, u):
+            raise HTTPException(*no)
+        late = int(r["state"] == "live")
         pos = None
         if r["state"] == "live":
             pos = db.execute("SELECT COALESCE(MAX(pos),0)+1 p FROM entries WHERE reception_id=?", (r["id"],)).fetchone()["p"]
-        elif r["state"] == "closed":
-            raise HTTPException(409, "Список закрыт, сейчас будет жребий. Записаться можно сразу после него")
         db.execute("INSERT OR IGNORE INTO entries(reception_id,user_id,name,work,ticket,late,pos) VALUES(?,?,?,?,?,?,?)",
                    (r["id"], u["id"], u["name"], x.work.strip(), secrets.token_hex(4), late, pos))
         if late:
