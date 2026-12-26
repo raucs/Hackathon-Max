@@ -398,6 +398,8 @@ const ai = aiUi({ h, btn, act, get, post, sheet, toast, refresh, render: (...a) 
 
 // ---------- расписание ----------
 let wholeGroup = false, nearby = [];
+let oneGroup = false; // преподаватель выбрал одну группу, иначе видит свои пары во всех
+const everywhere = () => me.role === 'teacher' && me.groups.length > 1 && !oneGroup;
 const SCHEDULE_PAGE = 'https://old.vyatsu.ru/studentu-1/spravochnaya-informatsiya/raspisanie-zanyatiy-dlya-studentov.html';
 const planned = r => r.start_at * 1000 > Date.now();
 /** «до 17:05» у идущего приёма, «28 декабря, 14:00–15:30» у запланированного. */
@@ -409,7 +411,7 @@ screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
-    const [s, live, g, notes, groupChat, calls] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')).catch(e => {
+    const [s, live, g, notes, groupChat, calls] = await Promise.all([get(`/schedule?everywhere=${everywhere()}${day ? '&day=' + day : ''}`).catch(e => {
       if (e.status !== 503 && e.status !== 404) throw e;
       return { missing: e.message, wrong: e.status === 404 }; // без расписания остальное на экране работает
     }), get('/receptions'), studies() ? get('/graph') : { nodes: [] }, get('/notices'), get('/chat'), get('/alerts')]);
@@ -423,13 +425,13 @@ screens.today = {
     const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
     return [
       h('section', { class: 'hero' }, h('header', { class: 'top' }, me.groups.length > 1
-        ? h('span', { class: 'grow' }, h('select', { 'aria-label': 'Группа', onchange: act(async e => { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); await refresh(); }) },
-          me.groups.map(g => h('option', { value: g, selected: g === me.grp }, g.split('-').slice(0, 2).join('-')))))
+        ? h('span', { class: 'grow' }, h('select', { 'aria-label': 'Группа', onchange: act(async e => { oneGroup = !!e.target.value; if (oneGroup) { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); } await refresh(); }) },
+          h('option', { value: '', selected: everywhere() }, 'Все группы'), me.groups.map(g => h('option', { value: g, selected: !everywhere() && g === me.grp }, g.split('-').slice(0, 2).join('-')))))
         : h('h1', { class: 'grow' }, me.grp.split('-').slice(0, 2).join('-')),
-        round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
+        !everywhere() && round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
         round('user', 'Профиль', () => go('profile'))),
       s.missing ? h('div', { class: 'next' }, h('span', { class: 'what' }, 'Расписания пока нет')) : upcoming(s, dirs)),
-      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', {}, live.map(liveRow)), chat.button(groupChat),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', {}, live.map(liveRow)), !everywhere() && chat.button(groupChat),
         !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
         !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
         teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide'),
@@ -442,7 +444,7 @@ screens.today = {
   plan(s, args) {
     const teacher = me.role === 'teacher', inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
-    const show = s.lessons.filter(x => wholeGroup || x.mine);
+    const show = s.lessons.filter(x => wholeGroup || x.mine), all = everywhere();
     const days = []; for (let d = s.from; d <= s.to; d = shift(d, 1)) days.push(d);
     const pickDay = d => go('today', { day: d }, true);
     const strip = h('div', { class: 'days' },
@@ -459,7 +461,7 @@ screens.today = {
         lessons.length ? h('div', { class: 'lessons' }, lessons.map((x, i) => [i > 0 && pause(lessons[i - 1], x), lesson(x, s)])) : h('p', { class: 'soft' }, 'Пар нет')];
     });
     return [
-      h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
+      all ? s.skipped?.length > 0 && h('p', { class: 'small late' }, `Не загрузилось расписание: ${s.skipped.map(shortGroup).join(', ')}.`) : h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
         !teacher && Object.keys(s.subgroups).length > 0 && btn('Подгруппы', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
       wide.matches ? week(s, day, show, pickDay) : [strip, list],
       h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${when(s.updated_at)}`), s.stale && h('p', { class: 'small late' }, 'Сайт ВятГУ сейчас не отвечает, это сохранённая копия.')];
@@ -477,7 +479,7 @@ function upcoming(s, dirs) {
   const b = /^\d+-/.test(x.room) && dirs.buildings.find(v => v.n === +x.room.split('-')[0]);
   return h('button', { type: 'button', class: 'next' + (on ? ' on' : ''), onclick: act(() => lessonSheet(x, s.moodle)) },
     h('span', { class: 'when' }, at), h('span', { class: 'what' + (x.subject.length > 26 ? ' long' : ''), lang: 'ru' }, x.subject), x.room && h('span', { class: 'plate' }, x.room),
-    h('span', { class: 'who' }, [x.topic && `Тема: ${x.topic.title}`, x.topic ? x.kind.toLowerCase() : x.kind, me.role !== 'teacher' && x.teacher, b && b.address].filter(Boolean).join(', ')),
+    h('span', { class: 'who' }, [x.topic && `Тема: ${x.topic.title}`, x.topic ? x.kind.toLowerCase() : x.kind, me.role !== 'teacher' && x.teacher, everywhere() && x.groups.map(shortGroup).join(', '), b && b.address].filter(Boolean).join(', ')),
     on && h('span', { class: 'bar' }, h('i', { css: { width: (t - mins(x.start)) / (mins(x.end) - mins(x.start)) * 100 + '%' } })));
 }
 const pause = (a, b) => { const n = mins(b.start) - mins(a.end); return n >= 60 && h('p', { class: 'break' }, `Окно ${inMinutes(n)}`); };
@@ -494,13 +496,13 @@ function week(s, day, show, pickDay) {
   h('div', { class: 'week', css: { '--n': days.length } }, h('span'), days.map(d => h('div', { class: 'wd' + (d === s.today ? ' now' : '') }, WEEK[parse(d).getDay()], h('span', {}, human(d)))),
     times.map(([start, end]) => [h('div', { class: 'hour' }, start, h('small', {}, end)), days.map(d => h('div', { class: 'slot' }, show.filter(x => x.date === d && x.start === start).map(x =>
       h('button', { type: 'button', class: 'cell' + phase(x, s), css: tint(x.subject), onclick: act(() => lessonSheet(x, s.moodle)) },
-        h('b', { lang: 'ru' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title), h('span', {}, [x.kind, x.sub && `${x.sub} подгр.`].filter(Boolean).join(', ')), h('span', { class: 'room' }, x.room)))))]))];
+        h('b', { lang: 'ru' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title), h('span', {}, [x.kind, everywhere() && x.groups.map(shortGroup).join(', '), x.sub && `${x.sub} подгр.`].filter(Boolean).join(', ')), h('span', { class: 'room' }, x.room)))))]))];
 }
 function lesson(x, s) {
   return h('button', { type: 'button', class: 'lesson' + phase(x, s), css: tint(x.subject), onclick: act(() => lessonSheet(x, s.moodle)) },
     h('span', { class: 'time' }, h('span', {}, x.start), h('small', {}, x.end)),
     h('span', { class: 'grow' }, h('span', { class: 'name' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title),
-      h('span', { class: 'soft small' }, [x.kind, x.sub && `подгруппа ${x.sub}`, x.teacher].filter(Boolean).join(', '))),
+      h('span', { class: 'soft small' }, [x.kind, everywhere() && x.groups.map(shortGroup).join(', '), x.sub && `подгруппа ${x.sub}`, !everywhere() && x.teacher].filter(Boolean).join(', '))),
     x.room && h('span', { class: 'room' }, x.room));
 }
 /** Открытый приём по предмету: последний шаг от пробела в знаниях к преподавателю. */
@@ -534,7 +536,7 @@ function topicForm(x, moodle, done) {
   title.addEventListener('input', mark);
   const save = at_once => act(async () => {
     if (at_once && !title.value.trim()) { title.focus(); throw new ApiError(400, 'Впишите тему'); }
-    await post('/topics', { day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value, at_once });
+    await post('/topics', { day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value, at_once, groups: x.groups });
     done(); await refresh();
     toast(!title.value.trim() ? 'Тема убрана' : at_once ? 'Тема на графе у группы' : 'Тема сохранена');
   });
@@ -553,6 +555,7 @@ async function lessonSheet(x, moodle) {
   mine.sort((a, b) => (b === now) - (a === now)); // тема этой пары первой
   const box = sheet(x.subject,
     h('p', {}, [x.kind, `${x.start}–${x.end}`, x.teacher].filter(Boolean).join(', ')),
+    me.role === 'teacher' && x.groups.length > 0 && h('p', {}, x.groups.map(shortGroup).join(', ')),
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
     split.note(x),
     x.own ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), now ? h('button', { type: 'button', class: 'link inline', onclick: () => { box.close(); scope = ''; go('graph', { id: now.id }); } }, x.topic.title) : x.topic.title),

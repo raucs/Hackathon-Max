@@ -522,26 +522,54 @@ def groups(q: str = Query("", max_length=40)):
 
 
 @app.get("/api/schedule")
-def get_schedule(day: date | None = None, u=Depends(auth.current_user), db=Depends(get_db)):
+def get_schedule(day: date | None = None, everywhere: bool = False, u=Depends(auth.current_user), db=Depends(get_db)):
+    """Расписание группы. everywhere: все пары преподавателя во всех его группах."""
     if not u["grp"]:
         raise HTTPException(409, "Сначала выберите группу")
     try:
-        s = schedule.for_group(u["grp"], day)
+        return own_schedule(db, u, day) if everywhere and len(univer.groups_of(u)) > 1 else group_schedule(db, u, day)
     except KeyError as e:
         raise HTTPException(404, e.args[0]) from e
     except LookupError as e:
         raise HTTPException(503, str(e)) from e
+
+
+def group_schedule(db, u, day: date | None) -> dict:
+    s = schedule.for_group(u["grp"], day)
     subs = json.loads(u["subs"])
     s["subgroups"] = schedule.subgroup_sets(s["lessons"])  # до деления: в эти две недели лаба может быть только у одной
     s["lessons"] = univer.assign(u, split.apply(db, u["space"], u["grp"], s["lessons"]))
     teacher = u["role"] == "teacher"
     set_topics = topics.titles(db, u["space"], u["grp"])
     s["lessons"] = [{**x, "mine": univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"], subs),
-                     "own": univer.owns(u, x),
+                     "own": univer.owns(u, x), "groups": [u["grp"]],
                      "topic": set_topics.get((x["date"], x["start"], x["subject"], x["sub"]))} for x in s["lessons"]]
     s["moodle"] = moodle.enabled() and u["space"] == "real" and u["grp"] == config.MOODLE_GROUP
     s["today"] = schedule.today().isoformat()
     return s
+
+
+def own_schedule(db, u, day: date | None) -> dict:
+    """Пары преподавателя во всех группах. Общая для потока лекция стоит один раз, с перечнем групп."""
+    found, skipped, error = [], [], None
+    for g in univer.groups_of(u):
+        try:
+            found.append(group_schedule(db, {**dict(u), "grp": g}, day))
+        except LookupError as e:  # одна недоступная группа не прячет остальные
+            skipped.append(g)
+            error = e
+    if not found:
+        raise error
+    whole: dict[tuple, dict] = {}
+    for x in (x for s in found for x in s["lessons"] if x["own"]):
+        key = (x["date"], x["start"], x["end"], x["subject"], x["sub"], x["kind"], x["room"], (x["topic"] or {}).get("title"))
+        if key in whole:
+            whole[key]["groups"] += x["groups"]
+        else:
+            whole[key] = {**x, "groups": list(x["groups"])}
+    return {**found[0], "group": "", "subgroups": {}, "skipped": skipped, "lessons": sorted(whole.values(), key=lambda x: (x["date"], x["start"], x["groups"])),
+            "from": min(s["from"] for s in found), "to": max(s["to"] for s in found), "updated_at": min(s["updated_at"] for s in found),
+            "stale": any(s.get("stale") for s in found)}
 
 
 class Topic(BaseModel):
@@ -551,6 +579,7 @@ class Topic(BaseModel):
     sub: int = Field(0, ge=0, le=9)
     title: str = Field("", max_length=120)
     at_once: bool = False
+    groups: list[Annotated[str, Field(max_length=40)]] = Field([], max_length=20)  # пусто: выбранная группа
 
 
 @app.get("/api/topics/choices")
@@ -579,6 +608,18 @@ def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
         raise HTTPException(403, "Тему занятия ставит преподаватель")
     if not u["grp"]:
         raise HTTPException(409, "Сначала выберите группу")
+    ready = [(g, own_lesson({**dict(u), "grp": g}, x)) for g in dict.fromkeys(x.groups or [u["grp"]])]  # сначала проверяем все
+    title = " ".join(x.title.split())
+    with tx(db):
+        for grp, lesson in ready:
+            if title:
+                topics.put(db, u["space"], grp, lesson, title, "teacher", x.at_once)
+            else:
+                topics.remove(db, u["space"], grp, lesson)
+    return {}
+
+
+def own_lesson(u, x: Topic) -> dict:
     try:
         lessons = univer.assign(u, schedule.for_group(u["grp"], x.day)["lessons"])
     except LookupError as e:
@@ -589,13 +630,7 @@ def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
         raise HTTPException(404, "Такой пары нет в расписании")
     if not univer.owns(u, lesson):
         raise HTTPException(403, f"Эту пару ведёт {lesson['teacher'] or 'другой преподаватель'}, тему ставит он")
-    title = " ".join(x.title.split())
-    with tx(db):
-        if title:
-            topics.put(db, u["space"], u["grp"], lesson, title, "teacher", x.at_once)
-        else:
-            topics.remove(db, u["space"], u["grp"], lesson)
-    return {}
+    return lesson
 
 
 # ---------- объявления ----------

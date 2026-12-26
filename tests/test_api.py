@@ -488,3 +488,30 @@ def test_planned_reception(c):
     assert new().json()["code"] != code  # начать сейчас запланированный не мешает
     assert new(**at(later + timedelta(minutes=30))).json() == {"code": code, "existing": True}  # пересекается по времени
     assert new(**at(later + timedelta(minutes=61))).json()["code"] != code
+
+
+def test_teacher_sees_own_lessons_in_all_groups(c, monkeypatch):
+    day = schedule.today().isoformat()
+    base = {"date": day, "start": "08:20", "end": "09:50", "subject": "Математика", "kind": "Лекция", "teacher": "", "room": "1-1", "sub": 0}
+    lab = lambda start, room: {**base, "start": start, "end": start[:3] + "59", "subject": "Программирование", "kind": "Лабораторная работа", "room": room, "sub": 1}  # noqa: E731
+    a, b, d = "ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"
+    plans = {a: [base, lab("10:00", "1-2")], b: [base, lab("11:45", "1-3"), {**base, "start": "14:00", "subject": "Физкультура"}]}
+
+    def for_group(g, when=None):
+        if g not in plans:
+            raise LookupError("нет ответа")
+        return {"group": g, "from": day, "to": day, "lessons": plans[g], "updated_at": 5, "source": "", "prev": None, "next": None}
+    monkeypatch.setattr(schedule, "for_group", for_group)
+    monkeypatch.setattr(split, "apply", lambda db, space, grp, lessons: lessons)
+    t = demo(c, role="teacher")
+    s = c.get("/api/schedule?everywhere=true", headers=t).json()
+    assert [(x["start"], x["groups"]) for x in s["lessons"]] == [("08:20", [a, b]), ("10:00", [a]), ("11:45", [b])] and s["skipped"] == [d]
+    assert len(c.get("/api/schedule", headers=t).json()["lessons"]) == 2  # одна группа, как раньше
+    student = demo(c)
+    assert len(c.get("/api/schedule?everywhere=true", headers=student).json()["lessons"]) == 2
+    # тема общей лекции ставится сразу всем её группам, чужая группа не проходит целиком
+    put = lambda **x: c.post("/api/topics", headers=t, json={"day": day, "start": "08:20", "subject": "Математика", "title": "Пределы", **x}).status_code  # noqa: E731
+    assert put(groups=[a, d]) == 503 and all(not x["topic"] for x in c.get("/api/schedule?everywhere=true", headers=t).json()["lessons"])
+    assert put(groups=[a, b]) == 200
+    first = c.get("/api/schedule?everywhere=true", headers=t).json()["lessons"][0]
+    assert first["topic"]["title"] == "Пределы" and first["groups"] == [a, b]
