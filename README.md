@@ -38,11 +38,19 @@ Python, FastAPI, SQLite и обычные HTML, CSS, JS без сборки. Н�
 |---|---|---|
 | FastAPI, python-pptx, python-docx, pdfplumber, pymorphy3 | сервер, чтение файлов, разбор русских слов | MIT |
 | Uvicorn, HTTPX | веб-сервер, запросы к сайту ВятГУ | BSD-3-Clause |
+| Cytoscape.js 3.35.1 | рисует граф, `static/cytoscape.js` | MIT, текст в `static/cytoscape-LICENSE.txt` |
 | Onest | шрифт интерфейса, `static/onest-*.woff2` | OFL 1.1, текст в `static/onest-LICENSE.txt` |
 | python-multipart | приём файлов | Apache-2.0 |
-| MAX Bridge | работа внутри MAX, загружается с st.max.ru | условия MAX |
+| pytest | тесты, на сервере не нужен | MIT |
 
-Внешние данные: страницы old.vyatsu.ru с расписанием, контактами и бланками.
+Внешние сервисы. Их код в проект не входит, ключи хранятся только на сервере.
+
+| Что | Зачем | Условия |
+|---|---|---|
+| MAX Bridge и API ботов MAX | работа внутри MAX, вход и ответы бота. Bridge загружается с st.max.ru | условия платформы MAX |
+| GigaChat, необязательно | вопросы по конспекту, порядок в тексте, поиск по справочнику. Включается ключом AI Studio, GigaChat API или Cloud.ru, текст уходит только с согласия студента | условия выбранного сервиса. У GigaChat API для физических лиц бесплатный режим только для личных некоммерческих целей, персональные данные других людей отправлять нельзя: [соглашение](https://developers.sber.ru/docs/ru/policies/gigachat-agreement/individuals) |
+| Moodle, необязательно | названия тем лекций через веб-службу Moodle, сами материалы курсов не копируются | Moodle распространяется по [GNU GPL 3 или новее](https://docs.moodle.org/dev/License), доступ по учётной записи вуза |
+| old.vyatsu.ru | расписание, контакты и бланки | открытые страницы ВятГУ, в справочнике есть ссылки на источник |
 
 ## Команда
 
