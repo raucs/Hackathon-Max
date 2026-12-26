@@ -3,6 +3,7 @@
 Бот ничего не присылает сам: каждое сообщение это ответ на команду, кнопку или добавление в чат. Рассылки
 и сервисные уведомления по правилам MAX (п. 1.5) требуют договора.
 
+На вопросы обычными словами отвечает по справочнику, см. answers.py.
 В общем чате бот реагирует только на команды с «/» и на своё имя и показывает лишь то, что можно видеть
 всей группе: расписание и открытые приёмы без имён студентов. Чужие сообщения не хранит.
 """
@@ -21,7 +22,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
-from . import auth, chats, config, schedule, split as labs, topics, univer
+from . import ai, answers, auth, chats, config, llm, schedule, split as labs, topics, univer
 from .db import connect
 
 log = logging.getLogger("bot")
@@ -36,7 +37,6 @@ WORDS = {"today": "сегодня расписание пары", "tomorrow": "�
 ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
-DIRECTORY = json.loads((config.ROOT / "app" / "directory.json").read_text(encoding="utf-8"))
 flood = auth.Limiter(30, 60)
 _seen: OrderedDict = OrderedDict()
 _lock = threading.Lock()
@@ -209,13 +209,14 @@ def on_message(db, m: dict) -> None:
         if calm(sender["user_id"]):
             send(to["chat_id"], *private(db, person(db, sender), text or "help"))
     elif to.get("chat_type") == "chat":
-        called = bool(config.BOT_NAME) and text.lower().startswith("@" + config.BOT_NAME.lower())
+        rest = re.sub(rf"@{re.escape(config.BOT_NAME)}(?!\w)", " ", text, flags=re.I) if config.BOT_NAME else text
+        called = rest != text  # имя бота может стоять и в конце вопроса
         if called:
-            text = text[len(config.BOT_NAME) + 1:].strip(" ,:") or "help"
+            text = " ".join(rest.split()).strip(" ,:") or "help"
         if not called and (not text.startswith("/") or split(text)[0] is None):
             return  # обычный разговор или команда другого бота
         if calm(sender["user_id"]):
-            send(to["chat_id"], *public(db, to["chat_id"], sender, text))
+            send(to["chat_id"], *public(db, to["chat_id"], sender, text, called))
 
 
 def on_button(db, c: dict, m: dict | None) -> None:
@@ -256,7 +257,7 @@ def person(db, user: dict):
 def hello(u) -> tuple[str, list]:
     text = ("Это ВятГУру, студенческий проект для ВятГУ.\n\nЯ отвечаю на кнопки и сообщения:\n"
             "• сегодня, завтра, сейчас или день недели: пары\n• приёмы: кто принимает и какая очередь\n• чат: ссылка на чат вашей группы\n"
-            "• любой вопрос: ищу в справочнике, например «справка в военкомат» или «корпус 5»\n\n"
+            "• любой вопрос: ищу в справочнике, например «как взять академ» или «где корпус 5»\n\n"
             "Сам я ничего не присылаю. Конспекты, граф и тесты в приложении.")
     if not u["grp"]:
         return text + "\n\nНапишите шифр группы, например ИВТб-1301.", menu(True)
@@ -271,7 +272,7 @@ def private(db, u, text: str) -> tuple[str, list]:
         return hello(u)
     if cmd == "find":
         query = text if text.lower().startswith("справк") and rest else rest  # «справка в военкомат» ищем целиком
-        return search(query) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
+        return ask(db, u, u["max_id"], query) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
     if cmd == "group" and not rest:
         return ask_group(u)
     if cmd == "queue" and (not rest or text.startswith("/")):
@@ -295,7 +296,10 @@ def private(db, u, text: str) -> tuple[str, list]:
         return "Какая из них?", [[cb(g, "grp:" + g)] for g in found[:8]]
     if cmd == "group":
         return "Такой группы нет в расписании. Напишите шифр, например ИВТб-1301.", menu(True)
-    return search(text)
+    what = answers.intent(text)
+    if what is not None and not u["grp"] and what not in ("help", "thanks", "app", "queue"):
+        return ask_group(u)
+    return service(db, what, u, u["grp"]) or ask(db, u, u["max_id"], text)
 
 
 def ask_group(u) -> tuple[str, list]:
@@ -342,7 +346,8 @@ def added(db, chat_id: int, user: dict) -> tuple[str, list]:
     ready = f"Этот чат привязан к группе {row['grp']}. " if row["grp"] else (
         "Чтобы я знал, чья это группа, администратор ВятГУру пишет здесь /группа ИВТб-1301 или выбирает группу в приложении. ")
     return ("Здравствуйте, я ВятГУру. " + ready + "\n\nСделайте меня администратором чата, иначе я не увижу команды. "
-            "Отвечаю только на сообщения с «/»: /сегодня, /завтра, /сейчас, /приём, /найти. Остальную переписку не храню.",
+            "Отвечаю только на сообщения с «/» и на вопросы, где есть моё имя: /сегодня, /завтра, /сейчас, /приём, /найти"
+            + (f" или «@{config.BOT_NAME} как взять академ»" if config.BOT_NAME else "") + ". Остальную переписку не храню.",
             menu(False) if row["grp"] else [])
 
 
@@ -389,7 +394,7 @@ def admin(db, user: dict) -> bool:
     return bool(row) and chats.is_admin(row)
 
 
-def public(db, chat_id: int, user: dict, text: str) -> tuple[str, list]:
+def public(db, chat_id: int, user: dict, text: str, called: bool = False) -> tuple[str, list]:
     cmd, rest = split(text)
     row = register(db, chat_id, user)
     if cmd == "group":
@@ -399,8 +404,13 @@ def public(db, chat_id: int, user: dict, text: str) -> tuple[str, list]:
             return "Отвязать чат может администратор ВятГУру.", []
         db.execute("UPDATE group_chats SET grp='' WHERE id=?", (row["id"],))
         return "Чат отвязан от группы.", []
-    if cmd == "find":
-        return search(rest, False) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
+    if cmd == "find" and (not called or not rest or text.lower().startswith(("/", "найти", "поиск"))):
+        return ask(db, None, user["user_id"], rest, chat_id) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
+    if called and not text.startswith("/") and (cmd is None or rest):  # вопрос обычными словами
+        what = answers.intent(text)
+        if what is None or what in ("thanks", "app") or row["grp"] and what not in ("help", "chat"):
+            return service(db, what, None, row["grp"], row["subgroup"]) or ask(db, None, user["user_id"], text, chat_id)
+        cmd = what
     if cmd == "chat":
         return "Ссылки на чаты я даю только в личке.", []
     if not row["grp"]:
@@ -409,7 +419,8 @@ def public(db, chat_id: int, user: dict, text: str) -> tuple[str, list]:
         return receptions(db, row["grp"], None)
     if cmd in ("today", "tomorrow", "now"):
         return lessons(db, cmd, row["grp"], None, row["subgroup"])
-    return f"Чат группы {row['grp']}. Команды: /сегодня, /завтра, /сейчас, /приём, /найти.", menu(False)
+    words = f"\n\nИли спросите словами: «@{config.BOT_NAME} как взять академ», «какие пары в пятницу», «где корпус 5»." if config.BOT_NAME else ""
+    return f"Чат группы {row['grp']}. Команды: /сегодня, /завтра, /сейчас, /приём, /найти.{words}", menu(False)
 
 
 def bind(db, row, user: dict, value: str) -> tuple[str, list]:
@@ -520,33 +531,44 @@ def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     return f"{title}\n\n" + "\n\n".join(parts), menu(u is not None, rows)
 
 
-def stems(text: str) -> list[str]:
-    words = re.findall(r"[а-яa-z0-9]+", text.lower().replace("ё", "е"))
-    return [w if w.isdigit() or len(w) < 5 else w[:max(4, len(w) - 2)] for w in words if w.isdigit() or len(w) > 2]
+def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None:
+    """Вопрос словами о том, что бот и так умеет: пары, приёмы. u=None: ответ для общего чата."""
+    private_chat = u is not None
+    if what is None:
+        return None
+    if what == "thanks":
+        return "Пожалуйста! Спрашивайте ещё.", menu(True) if private_chat else []
+    if what == "app":
+        return "Конспекты, граф тем и тесты открываются в приложении ВятГУру.", menu(private_chat) if private_chat else (
+            [[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
+    if what == "help":
+        return hello(u)
+    if what == "chat":
+        return my_chat(db, u)
+    if what == "queue":
+        return my_receptions(db, u) if private_chat else receptions(db, grp, None)
+    if what == "after":
+        what = (schedule.today().weekday() + 2) % 7
+    return lessons(db, what, grp, u, subgroup)
 
 
-def search(query: str, private_chat: bool = True) -> tuple[str, list]:
-    """Простой поиск по справочнику: сколько слов вопроса встретилось, вопрос и название весят больше описания."""
-    want, d = stems(query), DIRECTORY
-    places = {b["n"]: b["address"] for b in d["buildings"]}
-    cards = [(x["q"], f"{x['where']} {x['how']}", f"{x['q']}\n{x['where']}. {x['how']}\n{', '.join(x['phones'])}") for x in d["help"]]
-    cards += [(f"{f['name']} деканат факультет", f["institute"],
-               f"{f['name']}\nКорпус {f['building']}, {places.get(f['building'], '')}, каб. {f['room']}\n{f['phone']}\n{', '.join(f['email'])}")
-              for f in d["faculties"]]
-    cards += [(f"корпус {b['n']}", b["address"], f"Корпус {b['n']}\n{b['address']}\n{b['phone']}") for b in d["buildings"]]
-    cards += [(f"{f['name']} бланк заявление", "", f"Бланк: {f['name']}\n{f['url']}") for f in d["forms"]]
+def ask(db, u, max_id, question: str, chat_id: int | None = None) -> tuple[str, list]:
+    """Ответ по справочнику. chat_id указан, если спросили в общем чате: там меню не нужно."""
+    row = u or db.execute("SELECT * FROM users WHERE max_id=?", (str(max_id),)).fetchone()
 
-    def score(card) -> float:
-        a, b = (re.findall(r"[а-яa-z0-9]+", s.lower().replace("ё", "е")) for s in card[:2])
-        hit = lambda w, words: w in words if w.isdigit() else any(x.startswith(w) for x in words)  # noqa: E731
-        got = [1 if hit(w, a) else 0.4 if hit(w, b) else 0 for w in want]
-        return sum(got) if sum(map(bool, got)) * 2 > len(want) else 0
+    def model(q: str) -> dict | None:
+        try:
+            if chat_id is not None:
+                call("POST", f"/chats/{chat_id}/actions", json={"action": "typing_on"})
+        except ApiError:
+            pass  # «печатает…» необязательно
+        try:
+            with ai.request(db, row):
+                return llm.find(q, answers.DIRECTORY, ai.names(db, row))
+        except HTTPException:  # лимит, очередь или сбой: отвечаем обычным поиском
+            return None
 
-    ranked = sorted(((score(c), -i, c[2]) for i, c in enumerate(cards)), reverse=True)
-    best = [r for r in ranked[:3] if r[0] and r[0] >= ranked[0][0] * 0.8]
-    rows = menu(private_chat) if private_chat else []
-    if not best:
-        okr = d["okr"]
-        return ("В справочнике такого не нашёл. Попробуйте другими словами или спросите в отделе координации работы со студентами: "
-                f"{okr['phone']}, корпус {okr['building']}, {okr['room']}."), rows
-    return "\n\n".join(r[2].strip() for r in best) + "\n\nДанные с сайта ВятГУ, перед визитом позвоните.", rows
+    # вопрос уходит нейросети, только если сам спросивший разрешил это в приложении
+    allowed = row is not None and llm.enabled() and ai.consent(row) == "yes"
+    text, rows = answers.answer(question, model if allowed else None)
+    return text, rows + (menu(True) if chat_id is None else [])

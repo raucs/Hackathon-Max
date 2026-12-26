@@ -5,7 +5,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, bot, chats, config, main, schedule, topics
+from app import answers, auth, bot, chats, config, main, schedule, topics
 from app.db import connect
 from tests.test_api import account, by_max, demo, head, init_data
 
@@ -384,3 +384,66 @@ def test_bot_keeps_real_queue_first(c, max_api, experts):
     assert r["text"].index(GRP) == 0 and "ДЕМО" in r["text"]
     rows = r["attachments"][0]["payload"]["buttons"]
     assert len(rows) == 1 + len(before["attachments"][0]["payload"]["buttons"])  # меню не повторяется
+
+
+@pytest.mark.parametrize("question, part", [
+    ("как отчислиться из вятгу", "Заявление об отчислении по инициативе обучающегося"), ("меня отчислили, как восстановиться", "о восстановлении в число"),
+    ("как взять академ", "Академический отпуск"), ("нужна справка в военкомат", "1-330"), ("где общага?", "Студгородок"),
+    ("как перевестись в другой вуз", "в порядке перевода в иную"), ("забыл пароль от мудла", "auth/restore"), ("не сдал сессию что делать", "ИГППА"),
+    ("где пятый корпус", "Владимирская"), ("где аудитория 1-109", "Московская, д. 36"), ("деканат ФАВТ", "каб. 212"),
+    ("деканат юридического института", "Красноармейская"), ("где деканат", "какого факультета"),
+    ("за что могут отчислить", "не нашёл"), ("кто ректор", "не нашёл"), ("когда каникулы", "не нашёл"), ("сколько будет 2+2", "не нашёл")])
+def test_answers_from_directory(question, part):
+    assert part in answers.answer(question)[0]
+
+
+def test_every_topic_has_a_record():
+    for _, helps, forms in answers.TOPICS:
+        assert all(any(x["q"].startswith(h) for x in answers.DIRECTORY["help"]) for h in helps)
+        assert all(any(x["name"].startswith(f) for x in answers.DIRECTORY["forms"]) for f in forms)
+
+
+def test_questions_in_group_chat(c, max_api):
+    account(c, 60)
+    ask = lambda text: say(c, max_api, text, chat=CHAT)  # noqa: E731
+    r = ask("@se1_bot как отчислиться из вятгу")  # отвечает и до привязки чата к группе
+    assert "отчислении" in r["text"] and "zayavleniya_ob_otchisleniya" in str(r["attachments"])
+    assert "не привязан" in ask("@se1_bot какие пары завтра?")["text"]
+    say(c, max_api, "/группа ИВТб-1301", 60, CHAT)
+    assert "Академический отпуск" in ask("как взять академ, @SE1_bot?")["text"]
+    assert "1-330" in ask("@se1_bot справка в военкомат")["text"]
+    assert "Физика" in ask("@se1_bot какие сегодня пары?")["text"]
+    assert ask("@se1_bot какие пары завтра?")["text"].startswith(GRP + "\nЗавтра")
+    assert "приёмов" in ask("@se1_bot куда сдавать лабы")["text"]
+    assert "в личке" in ask("@se1_bot дай ссылку на чат")["text"]
+    assert "/сегодня" in ask("@se1_bot")["text"] and "/сегодня" in ask("@se1_bot что ты умеешь?")["text"]
+    assert ask("как отчислиться из вятгу") is None and ask("@se1_bot2 как отчислиться") is None  # спросили не его
+
+
+def test_model_only_with_consent_of_the_asker(c, max_api, monkeypatch):
+    asked = []
+    monkeypatch.setattr(bot.llm, "enabled", lambda: True)
+    monkeypatch.setattr(bot.llm, "find", lambda q, d, names: asked.append(q) or {"help": [13], "forms": [], "faculties": []})
+    text = "@se1_bot негде жить, куда обратиться"
+    account(c, 60)
+    assert "не нашёл" in say(c, max_api, text, chat=CHAT)["text"] and not asked
+    db = connect()
+    db.execute("UPDATE users SET ai=? WHERE max_id='60'", (bot.llm.label(),))
+    db.close()
+    r = say(c, max_api, text, 60, CHAT)["text"]
+    assert "Общежитие" in r and "нейросеть" in r and len(asked) == 1
+    say(c, max_api, "@se1_bot как взять академ", 60, CHAT)  # тему узнали сами, запрос не тратим
+    assert len(asked) == 1
+
+    def broken(*_):
+        raise bot.llm.Trouble("занята")
+    monkeypatch.setattr(bot.llm, "find", broken)
+    assert "не нашёл" in say(c, max_api, text, 60, CHAT)["text"]
+
+
+def test_questions_in_private(c, max_api):
+    assert "шифр" in say(c, max_api, "какие пары завтра")["text"]
+    say(c, max_api, "ивтб 1301")
+    assert "Физика" in say(c, max_api, "какие сегодня пары")["text"]
+    r = say(c, max_api, "как взять академ")
+    assert "Академический отпуск" in r["text"] and "Сегодня" in str(r["attachments"])
