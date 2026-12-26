@@ -305,6 +305,22 @@ def test_only_lectures():
     courses = [{"id": 1, "fullname": "Экономика организации"}, {"id": 2, "fullname": "Экономика"}, {"id": 3, "fullname": "Защита информации"}]
     assert moodle.pick_course(courses, "Экономика организаций (предприятий)")["id"] == 1
     assert moodle.pick_course(courses, "Программно-аппаратные средства защиты информации") is None
+    names = ["Криптографические методы защиты информации", "Организационное и правовое обеспечение информационной безопасности", "Основы информационной безопасности",
+             "Программно-аппаратные средства обеспечения информационной безопасности", "Комплексная защита объектов информатизации"]
+    real = [{"id": i, "fullname": n} for i, n in enumerate(names)]
+    assert moodle.pick_course(real, "Программно-аппаратные средства защиты информации")["id"] == 3
+
+
+def test_slow_moodle_gets_second_try(monkeypatch):
+    seen = []
+
+    def call(function, wait=60, **params):
+        seen.append(wait)
+        if len(seen) == 1:
+            raise moodle.MoodleError("ReadTimeout")
+        return "ok"
+    monkeypatch.setattr(moodle, "call", call)
+    assert moodle.patient("x", a=1) == "ok" and seen == [180, 180]
 
 
 def test_service_courses_and_parts():

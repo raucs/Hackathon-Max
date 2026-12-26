@@ -36,9 +36,9 @@ def enabled() -> bool:
                 and (config.MOODLE_TOKEN or (config.VYATSU_LOGIN and config.VYATSU_PASSWORD)))
 
 
-def _post(path: str, data: dict):
+def _post(path: str, data: dict, wait: int = 60):
     try:
-        r = httpx.post(config.MOODLE_URL + path, data=data, timeout=60)
+        r = httpx.post(config.MOODLE_URL + path, data=data, timeout=wait)
         r.raise_for_status()
         out = r.json()
     except (httpx.HTTPError, ValueError) as e:
@@ -65,12 +65,12 @@ def _get_token() -> None:
     _state["user"] = call("core_webservice_get_site_info")["userid"]
 
 
-def call(function: str, **params):
+def call(function: str, wait: int = 60, **params):
     if not _state["token"]:
         _login()
     try:
         return _post("/webservice/rest/server.php",
-                     {"wstoken": _state["token"], "wsfunction": function, "moodlewsrestformat": "json", **params})
+                     {"wstoken": _state["token"], "wsfunction": function, "moodlewsrestformat": "json", **params}, wait)
     except MoodleError as e:
         if str(e) == "invalidtoken":  # срок ключа вышел, в следующий раз получим новый
             _state["token"] = ""
@@ -86,7 +86,9 @@ def pick_course(courses: list[dict], subject: str) -> dict | None:
     need = set(_words(subject))
     fit = [c for c in courses if need and need <= set(_words(c["fullname"]))]
     if not fit:  # «Экономика организаций (предприятий)» в Moodle может называться «Экономика организации»
-        stem = lambda words: {w[:6] for w in words if len(w) > 2}  # noqa: E731
+        # «защита информации» и «обеспечение информационной безопасности» в названиях предметов одно и то же
+        same = {"защита": "безопа", "защиты": "безопа", "обеспе": ""}
+        stem = lambda words: {same.get(w[:6], w[:6]) for w in words if len(w) > 2} - {""}  # noqa: E731
         near = stem(need)
         share = lambda c: len(near & (own := stem(_words(course_name(c["fullname"]))))) / max(len(near | own), 1)  # noqa: E731
         fit = [c for c in courses if share(c) >= 0.6]
@@ -238,6 +240,20 @@ def history_state() -> dict:
     return {"state": _history["state"], "text": _history["text"]}
 
 
+SLOW = ("ReadTimeout", "ConnectTimeout", "ReadError", "RemoteProtocolError")
+
+
+def patient(function: str, **params):
+    """Запрос в фоне: Moodle ВятГУ иногда думает дольше минуты, поэтому ждём до трёх и повторяем один раз."""
+    try:
+        return call(function, wait=180, **params)
+    except MoodleError as e:
+        if str(e) not in SLOW:
+            raise
+        log.warning("%s: %s, пробуем ещё раз", function, e)
+        return call(function, wait=180, **params)
+
+
 def load_history() -> None:
     """Темы всех курсов учётки. Каждый курс сохраняем сразу, поэтому граф наполняется по ходу загрузки."""
     if time.time() < _history["next"]:
@@ -245,10 +261,10 @@ def load_history() -> None:
     try:
         if not _state["token"]:
             _login()
-        courses = call("core_enrol_get_users_courses", userid=_state["user"], returnusercount=0)
+        courses = patient("core_enrol_get_users_courses", userid=_state["user"], returnusercount=0)
     except (MoodleError, KeyError, TypeError) as e:
         log.warning("курсы Moodle не загрузились: %s", e)
-        _history.update(next=time.time() + 600, state="error", text=reason(e))
+        _history.update(next=time.time() + (120 if str(e) in SLOW else 600), state="error", text=reason(e))
         return
     try:
         plan = sorted({x["subject"] for x in schedule.for_group(config.MOODLE_GROUP)["lessons"]})
@@ -262,7 +278,7 @@ def load_history() -> None:
         for c in courses:
             try:
                 empty = _NO_LECTURES.search(course_name(c["fullname"]))
-                found = [] if empty else course_topics(call("core_course_get_contents", courseid=c["id"]))
+                found = [] if empty else course_topics(patient("core_course_get_contents", courseid=c["id"]))
             except (MoodleError, KeyError, TypeError) as e:  # один закрытый курс не мешает остальным
                 log.warning("курс %s не прочитан: %s", c.get("id"), e)
                 failed += 1
