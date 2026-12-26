@@ -140,7 +140,7 @@ async function show() {
   draw(run, data);
   scrollTo(0, 0);
   root.focus({ preventScroll: true });
-  if (screen.poll) timer = setTimeout(() => poll(run), 3000);
+  if (screen.poll) timer = setTimeout(() => poll(run), screen.poll);
 }
 function chrome(run) {
   const tab = run.screen.tab, nav = $('#nav'), demo = $('#demo');
@@ -170,7 +170,7 @@ async function poll(run) {
       if (e.status === 0) $('#offline').hidden = false; else return show();
     }
   }
-  timer = setTimeout(() => poll(run), 3000);
+  timer = setTimeout(() => poll(run), run.screen.poll);
 }
 const refresh = async () => { const y = scrollY; await show(); scrollTo(0, y); };
 const backBtn = (text = 'Назад') => h('button', { type: 'button', class: 'back', onclick: back }, '← ' + text);
@@ -295,7 +295,7 @@ screens.today = {
     const list = days.filter(d => d === day || (d > day && show.some(x => x.date === d))).map(d => {
       const lessons = show.filter(x => x.date === d), name = DAY[parse(d).getDay()];
       return [h('h2', { class: 'date' }, h('b', {}, d === s.today ? 'Сегодня' : d === shift(s.today, 1) ? 'Завтра' : name[0].toUpperCase() + name.slice(1)), `, ${human(d)}`),
-        lessons.length ? h('div', { class: 'lessons' }, lessons.map(x => lesson(x, d === s.today))) : h('p', {}, 'Пар нет')];
+        lessons.length ? h('div', { class: 'lessons' }, lessons.map(x => lesson(x, d === s.today, s.moodle))) : h('p', {}, 'Пар нет')];
     });
     return [
       h('header', { class: 'top' }, h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
@@ -313,25 +313,41 @@ screens.today = {
     ];
   },
 };
-function lesson(x, today) {
+function lesson(x, today, moodle) {
   const t = mskMinutes(), now = today && t >= mins(x.start) && t < mins(x.end);
-  return h('button', { type: 'button', class: 'lesson' + (now ? ' now' : ''), onclick: act(() => lessonSheet(x)) },
+  return h('button', { type: 'button', class: 'lesson' + (now ? ' now' : ''), onclick: act(() => lessonSheet(x, moodle)) },
     h('span', { class: 'time' }, h('span', {}, x.start), h('small', {}, x.end)),
-    h('span', { class: 'grow' }, h('span', {}, x.subject),
+    h('span', { class: 'grow' }, h('span', {}, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title),
       h('span', { class: 'soft small' }, [x.kind, x.sub && `подгруппа ${x.sub}`, x.teacher].filter(Boolean).join(', '))),
     h('span', { class: 'room' }, x.room));
 }
 let dir;
 const directory = async () => (dir ||= await get('/directory'));
-async function lessonSheet(x) {
+/** Преподаватель ставит тему, в начале пары она появится на графе у всей группы. */
+function topicForm(x, moodle, done) {
+  const title = h('input', { value: x.topic?.title || '', maxlength: 120, placeholder: 'Например, Предел функции' });
+  const save = at_once => act(async () => {
+    if (at_once && !title.value.trim()) { title.focus(); throw new ApiError(400, 'Впишите тему'); }
+    await post('/topics', { day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value, at_once });
+    done(); await refresh();
+    toast(!title.value.trim() ? 'Тема убрана' : at_once ? 'Тема на графе у группы' : 'Тема сохранена');
+  });
+  const open = x.topic && x.topic.start_at * 1000 <= Date.now();
+  return h('form', { class: 'stack', onsubmit: save(false) }, h('label', {}, 'Тема занятия', title),
+    h('p', { class: 'small soft' }, open ? 'Тема уже на графе у группы.' : `Появится на графе у группы ${human(x.date)} в ${x.start}.`,
+      moodle && !x.topic && x.kind.toLowerCase() === 'лекция' && ' Если оставить пустой, возьмём из Moodle.'),
+    h('div', { class: 'row wrap' }, h('button', { class: 'btn main' }, 'Сохранить'), !open && btn('Показать сейчас', save(true))));
+}
+async function lessonSheet(x, moodle) {
   const [d, g] = await Promise.all([directory(), get('/graph')]);
   const n = +x.room.split('-')[0], b = /^\d+-/.test(x.room) && d.buildings.find(v => v.n === n);
   const mine = g.nodes.filter(m => m.subject === x.subject);
   const box = sheet(x.subject,
     h('p', {}, [x.kind, `${x.start}–${x.end}`, x.teacher].filter(Boolean).join(', ')),
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
-    mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), tag(m.level)))),
-      btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
+    me.role === 'teacher' ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), x.topic.title),
+    mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
+      mine.some(m => !m.empty) && btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
       : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.'),
     btn('Добавить материал', () => { box.close(); go('add', { subject: x.subject }); }),
     btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', () => { box.close(); go('newReception', { subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub }); }, 'quiet'));
@@ -348,11 +364,17 @@ function subjectSubs(sets) {
 }
 
 // ---------- граф ----------
+const nodeTag = n => n.empty ? h('span', { class: 'tag l-none' }, 'нет конспекта') : tag(n.level);
+let picked = null, pickedFor, known = null;
 let withConcepts = store.get('concepts') === '1', onlySubject = '';
 screens.graph = {
-  tab: 'graph',
+  tab: 'graph', poll: 5000, // тема, которую поставили на паре, появляется сама
   load: () => get('/graph'),
   view(g, args) {
+    const fresh = known && g.nodes.filter(n => n.kind === 'lecture' && !known.has(n.id));
+    known = new Set(g.nodes.map(n => n.id));
+    if (fresh?.length) toast(`Новая тема: ${fresh.at(-1).title}`);
+    if (pickedFor !== args) { pickedFor = args; picked = args.id ?? null; }
     if (!g.nodes.length) return h('div', { class: 'stack' }, h('h1', {}, 'Граф'),
       h('p', {}, 'Загрузите презентации и конспекты. Приложение само свяжет близкие темы и составит по ним тест.'),
       btn('Добавить материалы', () => go('add'), 'main'));
@@ -362,7 +384,7 @@ screens.graph = {
     const shown = { nodes, links: g.links.filter(l => ids.has(l.a) && ids.has(l.b)), concepts: withConcepts ? g.concepts : [] };
     const canvas = h('canvas', { role: 'img', 'aria-label': `Граф: ${plural(nodes.length, 'материал', 'материала', 'материалов')}, ${plural(shown.links.length, 'связь', 'связи', 'связей')}. Список ниже` });
     const panel = h('div', { class: 'panel' });
-    const view = drawGraph(canvas, shown, { selected: args.id ?? null, onSelect: n => { details(n); if (n) panel.scrollIntoView({ block: 'nearest' }); } });
+    const view = drawGraph(canvas, shown, { selected: picked, onSelect: n => { picked = n?.id ?? null; details(n); if (n) panel.scrollIntoView({ block: 'nearest' }); } });
     const title = id => g.nodes.find(n => n.id === id)?.title;
     function details(n) {
       if (!n) {
@@ -374,12 +396,12 @@ screens.graph = {
           h('div', { class: 'list' }, c.materials.map(id => h('button', { type: 'button', class: 'item', onclick: () => choose(id) }, title(id)))));
       }
       const near = g.links.filter(l => l.a === n.id || l.b === n.id);
-      panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), tag(n.level)), h('p', { class: 'soft small' }, n.subject),
-        h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), btn('Тест', act(() => startQuiz({ material_id: n.id })))),
+      panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), nodeTag(n)), h('p', { class: 'soft small' }, n.subject),
+        h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), !n.empty && btn('Тест', act(() => startQuiz({ material_id: n.id })))),
         near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, title, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
     }
-    function choose(id) { view.select(id); details(nodes.find(x => x.id === id) || g.nodes.find(x => x.id === id)); }
-    details(nodes.find(n => n.id === args.id));
+    function choose(id) { picked = id; view.select(id); details(nodes.find(x => x.id === id) || g.nodes.find(x => x.id === id)); }
+    details(nodes.find(n => n.id === picked) || (withConcepts && g.concepts.some(c => 'c:' + c.name === picked) ? { id: picked, concept: true } : null));
     return [
       h('header', { class: 'top' }, h('h1', {}, 'Граф'),
         h('select', { class: 'pick', 'aria-label': 'Предмет', onchange: e => { onlySubject = e.target.value; refresh(); } },
@@ -389,12 +411,13 @@ screens.graph = {
         h('button', { type: 'button', 'aria-label': 'Крупнее', onclick: () => view.zoom(1.3) }, '+'),
         h('button', { type: 'button', 'aria-label': 'Мельче', onclick: () => view.zoom(1 / 1.3) }, '−'),
         h('button', { type: 'button', 'aria-label': 'Показать весь граф', onclick: view.reset }, '⤢'))),
-      h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].map(l => h('span', {}, h('i', { class: 'dot l-' + (l || 'none') }), LEVEL[l]))),
+      h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].map(l => h('span', {}, h('i', { class: 'dot l-' + (l || 'none') }), LEVEL[l])),
+        nodes.some(n => n.empty) && h('span', {}, h('i', { class: 'dot hollow' }), 'нет конспекта'), nodes.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
       panel,
       btn(onlySubject ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(onlySubject ? { subject: onlySubject } : {})), 'main wide'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: withConcepts, onchange: e => { withConcepts = e.target.checked; store.set('concepts', withConcepts ? '1' : '0'); refresh(); } }), 'Показать общие понятия'),
       subjects.filter(s => !onlySubject || s === onlySubject).map(s => [h('h2', {}, s),
-        h('div', { class: 'list' }, nodes.filter(n => n.subject === s).map(n => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: n.id }) }, h('span', { class: 'grow' }, n.title), tag(n.level))))]),
+        h('div', { class: 'list' }, nodes.filter(n => n.subject === s).map(n => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: n.id }) }, h('span', { class: 'grow' }, n.title), nodeTag(n))))]),
     ];
   },
 };
@@ -403,7 +426,7 @@ function linkRow(l, from, title, onOpen) {
   const mark = v => act(async () => { await post('/links', { a: l.a, b: l.b, mark: v }); toast(v > 0 ? 'Связь подтверждена' : 'Связь скрыта'); await refresh(); });
   return h('div', { class: 'item' }, h('div', { class: 'grow' },
     h('button', { type: 'button', class: 'link', onclick: () => onOpen(to) }, title(to)),
-    h('div', { class: 'soft small' }, [{ manual: 'ссылка из конспекта', confirmed: 'подтверждено вами' }[l.kind], l.why.length > 0 && `общее: ${l.why.join(', ')}`].filter(Boolean).join(', '))),
+    h('div', { class: 'soft small' }, [{ manual: 'ссылка из конспекта', confirmed: 'подтверждено вами', course: 'соседняя лекция' }[l.kind], l.why.length > 0 && `общее: ${l.why.join(', ')}`].filter(Boolean).join(', '))),
   l.kind === 'auto' && [h('button', { type: 'button', class: 'icon yes', 'aria-label': 'Связь верная', onclick: mark(1) }, 'Верно'),
     h('button', { type: 'button', class: 'icon', 'aria-label': 'Скрыть связь', onclick: mark(-1) }, 'Скрыть')]);
 }
@@ -465,15 +488,28 @@ screens.material = {
     const node = g.nodes.find(n => n.id === m.id), near = g.links.filter(l => l.a === m.id || l.b === m.id);
     const title = id => g.nodes.find(n => n.id === id)?.title;
     const wiki = name => { const n = g.nodes.find(x => x.title.toLowerCase() === name.split('/').pop().toLowerCase()); n ? go('material', { id: n.id }) : toast('Такого материала пока нет'); };
-    return [backBtn(), h('div', { class: 'row between' }, h('h1', {}, m.title), tag(node?.level || '')), h('p', { class: 'soft' }, m.subject + (m.mine ? '' : ', вам поделились')),
-      h('div', { class: 'row wrap gap' }, btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { onlySubject = ''; go('graph', { id: m.id }); }),
-        btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link)))),
+    return [backBtn(), h('div', { class: 'row between' }, h('h1', {}, m.title), node ? nodeTag(node) : null), h('p', { class: 'soft' }, m.subject + (m.mine ? '' : ', вам поделились')),
+      h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { onlySubject = ''; go('graph', { id: m.id }); }),
+        m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link)))),
       near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }))))],
-      h('h2', {}, 'Конспект'), h('article', { class: 'answer' }, render(m.body, wiki)),
-      h('div', { class: 'row wrap gap' }, m.mine && btn('Изменить', () => go('edit', { id: m.id })),
+      h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
+      h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m)],
         btn(m.mine ? 'Удалить' : 'Убрать из графа', () => ask('Удалить материал?', m.mine ? 'Он исчезнет и у тех, с кем вы поделились.' : 'У автора он останется.', 'Удалить', async () => { await api('DELETE', '/materials/' + m.id); go('graph', {}, true); }), 'quiet danger'))];
   },
 };
+/** Дописывает текст файла в конец конспекта. */
+function fileButton(m) {
+  const files = h('input', { type: 'file', multiple: true, hidden: true, accept: '.md,.txt,.pptx,.pdf,.docx', onchange: act(async () => {
+    const f = new FormData(); f.append('subject', m.subject); f.append('material_id', m.id);
+    for (const x of files.files) f.append('files', x);
+    toast('Загружаю и ищу связи');
+    const r = await api('POST', '/materials/upload', f);
+    await refresh();
+    if (r.errors.length) sheet('Не всё загрузилось', r.errors.map(e => h('p', {}, h('strong', {}, e.name), ': ' + e.error)));
+    else toast('Добавлено');
+  }) });
+  return [files, btn('Добавить файл', () => files.click())];
+}
 screens.edit = {
   load: ({ id }) => get('/materials/' + id),
   view(m) {
@@ -526,7 +562,7 @@ function quizResult() {
 
 // ---------- «Принимаю сейчас» ----------
 screens.receptions = {
-  tab: 'receptions', poll: true,
+  tab: 'receptions', poll: 3000,
   load: () => get('/receptions'),
   view(list) {
     return [h('header', { class: 'top' }, h('h1', { class: 'grow' }, 'Кто принимает')),
@@ -560,7 +596,7 @@ screens.newReception = {
   },
 };
 screens.reception = {
-  tab: 'receptions', poll: true,
+  tab: 'receptions', poll: 3000,
   load: async ({ code }) => ({ r: await get('/receptions/' + code), d: await directory() }),
   view({ r, d }) {
     const act1 = name => act(async () => { await post(`/receptions/${r.code}/${name}`); await refresh(); });

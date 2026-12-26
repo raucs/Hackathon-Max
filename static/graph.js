@@ -2,6 +2,8 @@
 const COLOR = { gap: '#C4231A', ok: '#E08A00', strong: '#1B7A43', '': '#98A1AD' };
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
+const places = new Map(); // где стояли узлы: при обновлении граф не прыгает, новая тема въезжает к соседям
+
 export function drawGraph(canvas, data, { onSelect, selected = null }) {
   const ctx = canvas.getContext('2d');
   const subjects = [...new Set(data.nodes.map(n => n.subject))];
@@ -10,6 +12,11 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
     return { ...n, r: 5, x: Math.cos(a) * 170 + Math.cos(i * 2.4) * 40, y: Math.sin(a) * 210 + Math.sin(i * 2.4) * 40, vx: 0, vy: 0 };
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
+  let known = 0;
+  for (const n of nodes) {
+    const p = places.get(n.id), near = !p && data.links.map(l => l.a === n.id ? l.b : l.b === n.id ? l.a : null).map(id => places.get(id)).find(Boolean);
+    if (p) { [n.x, n.y] = p; known++; } else if (near) { n.x = near[0] + 30; n.y = near[1] + 30; }
+  }
   const edges = data.links.map(l => ({ ...l, s: byId.get(l.a), t: byId.get(l.b), len: 135 }));
   for (const e of edges) { e.s.r = Math.min(12, e.s.r + 1); e.t.r = Math.min(12, e.t.r + 1); }
   for (const c of data.concepts || []) {
@@ -21,7 +28,7 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
     for (const m of near) edges.push({ s: n, t: m, kind: 'concept', len: 75 });
   }
 
-  let W = 0, H = 0, scale = 1, ox = 0, oy = 0, heat = 1, frame = 0, touched = false, pick = selected;
+  let W = 0, H = 0, scale = 1, ox = 0, oy = 0, heat = !known ? 1 : known === data.nodes.length ? 0.1 : 0.5, frame = 0, touched = false, pick = selected;
   function tick() {
     for (let i = 0; i < nodes.length; i++) {
       const a = nodes[i];
@@ -48,6 +55,7 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
       n.vx *= 0.6; n.vy *= 0.6;
     }
     heat *= 0.985;
+    for (const n of nodes) if (!n.concept) places.set(n.id, [n.x, n.y]);
   }
   function fit() {
     if (!nodes.length || !W) return;
@@ -100,8 +108,12 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
     for (const n of nodes) {
       const x = n.x * scale + ox, y = n.y * scale + oy, r = n.r * Math.max(scale, 0.7);
       ctx.globalAlpha = dimmed(n) ? 0.25 : 1;
+      if (n.live) { // лекция идёт сейчас
+        ctx.beginPath(); ctx.arc(x, y, r + 7, 0, 7); ctx.fillStyle = '#FFED00'; ctx.fill();
+      }
       ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
-      ctx.fillStyle = n.concept ? '#98A1AD' : COLOR[n.level]; ctx.fill();
+      ctx.fillStyle = n.empty ? '#fff' : n.concept ? '#98A1AD' : COLOR[n.level]; ctx.fill();
+      if (n.empty) { ctx.lineWidth = 1.5; ctx.strokeStyle = '#5D6673'; ctx.stroke(); }
       if (n.id === pick) { ctx.lineWidth = 2; ctx.strokeStyle = '#0050B2'; ctx.stroke(); }
       if (n.level === 'gap') { // пробел виден и без цвета
         ctx.beginPath(); ctx.arc(x, y, r + 3, 0, 7); ctx.lineWidth = 1.5; ctx.strokeStyle = COLOR.gap; ctx.stroke();
@@ -178,7 +190,7 @@ export function drawGraph(canvas, data, { onSelect, selected = null }) {
     ask();
   }).observe(canvas);
   // при большом графе или отключённой анимации раскладываем сразу
-  if (calm.matches || nodes.length > 120) while (heat > 0.02) tick(); else for (let i = 0; i < 60; i++) tick();
+  if (calm.matches || nodes.length > 120) while (heat > 0.02) tick(); else if (!known) for (let i = 0; i < 60; i++) tick();
   return {
     select(id) { pick = id; ask(); },
     reset() { touched = false; fit(); ask(); },

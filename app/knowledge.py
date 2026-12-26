@@ -106,7 +106,14 @@ def wiki_links(text: str) -> set[str]:
 
 
 def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[list[dict], list[dict]]:
-    """items: id, title, body. marks: решения студента, 1 связь подтверждена, -1 скрыта."""
+    """items: id, title, body, у тем лекций ещё start_at. marks: решения студента, 1 связь подтверждена, -1 скрыта."""
+    # тема, которую только что поставили, состоит из одного названия: ей хватает одного общего понятия
+    bare = {m["id"] for m in items if not m["body"]}
+    course: dict[str, list] = {}
+    for m in items:
+        if m.get("start_at"):
+            course.setdefault(m["subject"], []).append((m["start_at"], m["id"]))
+    chain = {tuple(sorted((x[1], y[1]))) for row in course.values() for x, y in zip(sorted(row), sorted(row)[1:])}
     bags = {m["id"]: terms(m["title"], m["body"]) for m in items}
     df = Counter(t for bag in bags.values() for t in bag)
     n = len(items)
@@ -130,8 +137,10 @@ def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[l
             why = _top(parts)
             if key in manual or marks.get(key) == 1:
                 kind = "manual" if key in manual else "confirmed"
-            elif score >= LINK_MIN and len(why) > 1:
+            elif score >= LINK_MIN and (len(why) > 1 or why and {a, b} & bare):
                 kind = "auto"
+            elif key in chain:
+                kind, why = "course", []
             else:
                 continue
             if marks.get(key) != -1:

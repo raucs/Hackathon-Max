@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -10,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, config, demo, extract, knowledge, llm, queue, schedule
+from . import auth, config, demo, extract, knowledge, llm, moodle, queue, schedule, topics
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -23,7 +25,19 @@ CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init()
+    job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
     yield
+    if job:
+        job.cancel()
+
+
+async def watch_moodle():
+    while True:
+        try:
+            await asyncio.to_thread(moodle.sync)
+        except Exception:  # одна неудача не должна остановить проверку до перезапуска
+            logging.getLogger("moodle").exception("проход не удался")
+        await asyncio.sleep(60)
 
 
 app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -146,6 +160,7 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
     demo_logins.add(client_ip(request))
     with tx(db):
         db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
+        db.execute("DELETE FROM topics WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
         space = x.room if x.room.startswith("demo_") else ""
         if not space or not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
             space = "demo_" + secrets.token_urlsafe(9)  # всегда 12 знаков, на это опирается разбор ссылки
@@ -271,7 +286,7 @@ def groups(q: str = Query("", max_length=40)):
 
 
 @app.get("/api/schedule")
-def get_schedule(day: date | None = None, u=Depends(auth.current_user)):
+def get_schedule(day: date | None = None, u=Depends(auth.current_user), db=Depends(get_db)):
     if not u["grp"]:
         raise HTTPException(409, "Сначала выберите группу")
     try:
@@ -281,10 +296,46 @@ def get_schedule(day: date | None = None, u=Depends(auth.current_user)):
     except LookupError as e:
         raise HTTPException(503, str(e)) from e
     subs = json.loads(u["subs"])
-    s["lessons"] = [{**x, "mine": schedule.is_mine(x, u["subgroup"], subs)} for x in s["lessons"]]
+    set_topics = topics.titles(db, u["space"], u["grp"])
+    s["lessons"] = [{**x, "mine": schedule.is_mine(x, u["subgroup"], subs),
+                     "topic": set_topics.get((x["date"], x["start"], x["subject"], x["sub"]))} for x in s["lessons"]]
+    s["moodle"] = moodle.enabled() and u["space"] == "real" and u["grp"] == config.MOODLE_GROUP
     s["subgroups"] = schedule.subgroup_sets(s["lessons"])
     s["today"] = schedule.today().isoformat()
     return s
+
+
+class Topic(BaseModel):
+    day: date
+    start: str = Field(pattern=r"^\d\d:\d\d$")
+    subject: str = Field(max_length=200)
+    sub: int = Field(0, ge=0, le=9)
+    title: str = Field("", max_length=120)
+    at_once: bool = False
+
+
+@app.post("/api/topics")
+def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
+    """Тема пары. Пустое название убирает тему."""
+    if u["role"] != "teacher":
+        raise HTTPException(403, "Тему занятия ставит преподаватель")
+    if not u["grp"]:
+        raise HTTPException(409, "Сначала выберите группу")
+    try:
+        lessons = schedule.for_group(u["grp"], x.day)["lessons"]
+    except LookupError as e:
+        raise HTTPException(503, "Расписание сейчас недоступно, попробуйте позже") from e
+    lesson = next((v for v in lessons if (v["date"], v["start"], v["subject"], v["sub"])
+                   == (x.day.isoformat(), x.start, x.subject, x.sub)), None)
+    if not lesson:
+        raise HTTPException(404, "Такой пары нет в расписании")
+    title = " ".join(x.title.split())
+    with tx(db):
+        if title:
+            topics.put(db, u["space"], u["grp"], lesson, title, "teacher", x.at_once)
+        else:
+            topics.remove(db, u["space"], u["grp"], lesson)
+    return {}
 
 
 # ---------- материалы и граф ----------
@@ -308,7 +359,9 @@ def add_material(db, uid: int, subject: str, title: str, kind: str, body: str) -
 
 
 def shelf(db, uid: int) -> list[dict]:
-    rows = db.execute("SELECT m.* FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? ORDER BY m.id", (uid,))
+    rows = db.execute("SELECT m.*, t.start_at, t.end_at FROM shelf s JOIN materials m ON m.id=s.material_id"
+                      " LEFT JOIN topic_copies c ON c.material_id=m.id AND c.user_id=s.user_id"
+                      " LEFT JOIN topics t ON t.id=c.topic_id WHERE s.user_id=? ORDER BY m.id", (uid,))
     return [{**dict(r), "ai_questions": json.loads(r["ai_questions"])} for r in rows]
 
 
@@ -346,11 +399,15 @@ def ai_job(ids: list[int]) -> None:
 
 @app.get("/api/graph")
 def graph(u=Depends(auth.current_user), db=Depends(get_db)):
+    if topics.waiting(db, u):
+        with tx(db):
+            topics.deliver(db, u, MAX_MATERIALS)
     items, lv = shelf(db, u["id"]), levels(db, u["id"])
     marks = {(r["a"], r["b"]): r["mark"] for r in db.execute("SELECT * FROM link_marks WHERE user_id=?", (u["id"],))}
     links, concepts = knowledge.build_links(items, marks)
     return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
-                       "level": lv.get(m["id"], "")} for m in items],
+                       "level": lv.get(m["id"], ""), "empty": not m["body"],
+                       "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
             "links": links, "concepts": concepts}
 
 
@@ -366,10 +423,13 @@ def create_material(x: NewMaterial, jobs: BackgroundTasks, u=Depends(auth.curren
 
 @app.post("/api/materials/upload")
 def upload(files: list[UploadFile], jobs: BackgroundTasks, subject: str = Form(min_length=1, max_length=120),
-           u=Depends(auth.current_user), db=Depends(get_db)):
+           material_id: int | None = Form(None), u=Depends(auth.current_user), db=Depends(get_db)):
     if len(files) > 50:
         raise HTTPException(400, "За один раз можно загрузить до 50 файлов")
-    room_for(db, u["id"], len(files))
+    if material_id is None:
+        room_for(db, u["id"], len(files))
+    elif one_material(db, u["id"], material_id)["owner_id"] != u["id"]:
+        raise HTTPException(403, "Дополнять материал может только автор")
     added, errors = [], []
     for f in files:
         try:
@@ -378,7 +438,16 @@ def upload(files: list[UploadFile], jobs: BackgroundTasks, subject: str = Form(m
             errors.append({"name": f.filename, "error": str(e)})
             continue
         with tx(db):
-            added.append(add_material(db, u["id"], subject, title, kind, body))
+            if material_id is None:
+                added.append(add_material(db, u["id"], subject, title, kind, body))
+                continue
+            have = one_material(db, u["id"], material_id)["body"]
+            if len(have) + len(body) + 2 > extract.MAX_TEXT:
+                errors.append({"name": f.filename, "error": "Вместе с уже записанным получается слишком длинный текст"})
+                continue
+            db.execute("UPDATE materials SET body=?, ai_questions='[]' WHERE id=?",
+                       (f"{have}\n\n{body}".strip(), material_id))
+            added = [material_id]
     if added and llm.enabled():
         jobs.add_task(ai_job, added)
     return {"added": added, "errors": errors}
@@ -458,7 +527,7 @@ class Answer(BaseModel):
 @app.post("/api/quiz")
 def new_quiz(x: NewQuiz, u=Depends(auth.current_user), db=Depends(get_db)):
     items, lv = shelf(db, u["id"]), levels(db, u["id"])
-    targets = [m for m in items if (x.material_id is None or m["id"] == x.material_id)
+    targets = [m for m in items if m["body"] and (x.material_id is None or m["id"] == x.material_id)
                and (x.subject is None or m["subject"] == x.subject)]
     order = {"gap": 0, "": 1, "ok": 2, "strong": 3}  # сначала пробелы, потом непроверенное
     targets.sort(key=lambda m: order[lv.get(m["id"], "")])

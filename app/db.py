@@ -53,6 +53,17 @@ CREATE TABLE IF NOT EXISTS entries(
   ticket TEXT NOT NULL, prio INTEGER NOT NULL DEFAULT 0, late INTEGER NOT NULL DEFAULT 0, pos INTEGER,
   drawn_pos INTEGER, state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','now','done')),
   done_at INTEGER, UNIQUE(reception_id, user_id));
+-- Темы пар. Копия темы у каждого своя, строка в topic_copies остаётся и после удаления копии
+CREATE TABLE IF NOT EXISTS topics(
+  id INTEGER PRIMARY KEY, space TEXT NOT NULL, grp TEXT NOT NULL, day TEXT NOT NULL, start TEXT NOT NULL,
+  subject TEXT NOT NULL, sub INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('teacher','moodle')), start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
+  UNIQUE(space, grp, day, start, subject, sub));
+CREATE TABLE IF NOT EXISTS topic_copies(
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  topic_id INTEGER NOT NULL REFERENCES topics ON DELETE CASCADE,
+  material_id INTEGER REFERENCES materials ON DELETE SET NULL, PRIMARY KEY(user_id, topic_id));
+CREATE INDEX IF NOT EXISTS topic_copies_material ON topic_copies(material_id);
 CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
 """
 
