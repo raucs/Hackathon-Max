@@ -330,3 +330,27 @@ dialog h2{margin:0;font-size:1.375rem}
 /* деление на подгруппы */
 .load{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px}
 .load b{display:block;font-size:2rem;font-weight:700;line-height:1.1}
+
+/* граф лучами */
+.web,.web .stage{position:absolute;inset:0;touch-action:none}
+.web .mini{position:absolute;right:12px;bottom:var(--under,190px);width:84px;height:62px;background:#fffffff2;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.web .mini.quiet{visibility:hidden}
+.webtools{position:absolute;inset:62px 0 auto;padding:0 12px;display:grid;gap:8px;justify-items:start;pointer-events:none}
+.webtools>*{pointer-events:auto}
+.webtools .groups{display:flex;gap:6px}
+.webtools .groups>div{display:flex;background:#fff;border:1px solid var(--line);border-radius:10px}
+.webtools .groups button{width:min(35px,(100vw - 42px)/10);height:42px;padding:0;display:grid;place-items:center;border-radius:10px;color:var(--soft)}
+.webtools .groups .ic{width:20px;height:20px}
+.webtools .groups [aria-pressed=true]{color:var(--blue);background:var(--fill)}
+.webtools .groups button:disabled{opacity:.35}
+.webtools .seek{display:flex;align-items:center;gap:10px;width:min(320px,100%)}
+.webtools .seek input{background:#fff;min-height:44px}
+.webtools .seek span{flex:none;background:#fff}
+.webtools [hidden]{display:none}
+.webtools .link{background:#fff;padding:4px 8px;border-radius:8px}
+.dot.l-dark{color:#565C66}
+@media(max-width:999px){.map.lines .panel{max-height:40%;gap:9px}}
+.lines .dot.l-ok{background:currentColor;border-radius:3px}
+.dot.pale{background:#A3A9B3}
+@media(min-width:1000px){.webtools{inset:72px 380px auto 0;padding:0 28px}.webtools .groups button{width:42px}.web .mini{right:396px;bottom:16px;width:150px;height:104px}}
+@media(max-width:350px){.maptop select{max-width:31vw}.maptop{gap:6px}}

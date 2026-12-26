@@ -1,5 +1,6 @@
 import * as max from './max.js';
 import { drawGraph } from './graph.js';
+import { drawWeb } from './web.js';
 import { chatsUi } from './chats.js';
 import { splitUi } from './split.js';
 import { aiUi } from './ai.js';
@@ -25,6 +26,9 @@ const PATH = {
   receptions: 'M12 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM3 20c0-4 2.500-6 6-6s6 2 6 6M15.500 5.200a3 3 0 0 1 0 5.600M17.500 14.300c2.300.7 3.500 2.700 3.500 5.700', directory: 'M5 5.500A1.500 1.500 0 0 1 6.500 4H19v16H6.500A1.500 1.500 0 0 1 5 18.500zM5 17.500h14M9 8h6M9 11.500h4',
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21c.6-4.200 3.600-6 8-6s7.400 1.800 8 6', share: 'M12 15V4M8 7.500L12 3.500l4 4M6 11H5v9h14v-9h-1', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
   fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01', words: 'M4 7h10M4 12h16M4 17h7', repeat: 'M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.300L4 15M4 20v-5h5', bell: 'M6 10a6 6 0 0 1 12 0c0 5 2 6.500 2 6.500H4S6 15 6 10zM10 20h4',
+  rays: 'M12 12L5 5M12 12l7-6M12 12l7 7M12 12l-7 5M12 12V3.500M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z', tree: 'M5 12h5M10 5v14M10 5h5M10 12h5M10 19h5M17 5h2M17 12h2M17 19h2', grid: 'M6 6h.01M12 6h.01M18 6h.01M6 12h.01M12 12h.01M18 12h.01M6 18h.01M12 18h.01M18 18h.01',
+  center: 'M12 3v5M12 16v5M3 12h5M16 12h5M13.500 12a1.500 1.500 0 1 1-3 0 1.500 1.500 0 0 1 3 0z', expand: 'M14 10l6-6M15 4h5v5M10 14l-6 6M9 20H4v-5', collapse: 'M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5', hide: 'M4 4l16 16M9.500 5.500A10 10 0 0 1 12 5c5 0 8 4 9.500 7a15 15 0 0 1-3 4M6.500 7.500A14 14 0 0 0 2.500 12c1.500 3 4.500 7 9.500 7a9 9 0 0 0 4-1',
+  pin: 'M7 11V8a5 5 0 0 1 10 0v3M5.500 11h13v9h-13z', find: 'M16 10.500a5.500 5.500 0 1 1-11 0 5.500 5.500 0 0 1 11 0zM15 15l5 5',
   close: 'M6 6l12 12M18 6L6 18', check: 'M5 12.500l4.500 4.500L19 7.500', file: 'M7 3h7l5 5v13H7zM14 3v5h5', write: 'M4 20l1-4L16.500 4.500l3 3L8 19zM14 7l3 3',
 };
 const icon = name => {
@@ -560,7 +564,7 @@ screens.notices = {
 // ---------- граф ----------
 const nodeTag = n => n.empty ? h('span', { class: 'tag l-none' }, 'нет конспекта') : tag(n.level);
 let picked = null, pickedFor, known = null, asList = false, scope = '', findTopic = '';
-let withConcepts = store.get('concepts') === '1';
+let withConcepts = store.get('concepts') === '1', webDown = false, seeking = false;
 screens.graph = {
   tab: 'graph', poll: 5000, // тема, которую поставили на паре, появляется сама
   load: () => get('/graph'),
@@ -591,12 +595,35 @@ screens.graph = {
     const nodes = g.nodes.filter(n => !kind || (kind === 's' ? n.subject : n.term) === value), ids = new Set(nodes.map(n => n.id));
     const mode = kind === 's' ? (nodes.length > 6 ? 'course' : 'free') : nodes.length <= 70 && !(kind && many) ? 'free' : kind && subjects.filter(s => nodes.some(n => n.subject === s)).length <= 16 ? 'bubbles' : 'rows';
     const shown = { nodes, links: g.links.filter(l => ids.has(l.a) && ids.has(l.b)), concepts: withConcepts ? g.concepts : [], bridges: g.bridges };
-    const canvas = h('canvas', { role: 'img', 'aria-label': `Граф: ${plural(nodes.length, 'материал', 'материала', 'материалов')}, ${plural(shown.links.length, 'связь', 'связи', 'связей')}. Список открывается кнопкой вверху` });
+    const web = cfg.graph !== 'map' && !webDown; // вид выбирает GRAPH_VIEW на сервере
+    const canvas = web ? h('div', { class: 'web', role: 'img', 'aria-label': 'Граф: предметы и лекции лучами от центра. Список открывается кнопкой вверху' }) : h('canvas', { role: 'img', 'aria-label': `Граф: ${plural(nodes.length, 'материал', 'материала', 'материалов')}, ${plural(shown.links.length, 'связь', 'связи', 'связей')}. Список открывается кнопкой вверху` });
     const panel = h('div', { class: 'sheet panel' });
-    const view = drawGraph(canvas, shown, { selected: picked, hue,
+    const tools = web && webTools();
+    const view = web ? drawWeb(canvas, shown, { key: me.person + at + nodes.length, subject: onlySubject, selected: picked, filter: findTopic, layout: 'rays',
+      terms: at === 'all' && many && terms.length ? [...terms.map(t => [t, cap(t)]), ...(rest ? [['', 'Остальные предметы']] : [])] : [],
+      inset: () => wide.matches ? { top: 176, bottom: 20, right: 380 } : { top: seeking ? 172 : 118, bottom: panel.offsetHeight || 150, right: 0 },
+      onSelect: n => { picked = n?.id ?? null; details(n); if (n && !n.folder) view.select(n.id); }, onState: s => tools.show(s), onError: () => { webDown = true; toast('Новый вид графа не загрузился, показываем прежний'); refresh(); } }) : drawGraph(canvas, shown, { selected: picked, hue,
       inset: () => wide.matches ? { top: 70, bottom: 20, right: 380 } : { top: 60, bottom: panel.offsetHeight || 150, right: 50 },
       mode, onSubject: s => { scope = 's:' + s; picked = null; refresh(); },
       onSelect: n => { picked = n?.id ?? null; details(n); if (n) view.select(n.id); } });
+    /** Панель над графом: раскладки, вид, действия с выбранным узлом, фильтр. */
+    function webTools() {
+      const tool = (name, label, onclick, props = {}) => h('button', { type: 'button', 'aria-label': label, title: label, onclick, ...props }, icon(name));
+      const kinds = [['rays', 'Лучами от центра'], ['tree', 'Деревом'], ['grid', 'Сеткой']].map(([name, label]) => [name, tool(name, label, () => view.layout(name))]);
+      const act1 = { expand: tool('expand', 'Развернуть соседей', () => view.expand()), collapse: tool('collapse', 'Свернуть соседей', () => view.collapse()), hide: tool('hide', 'Скрыть узел', () => view.hide()), pin: tool('pin', 'Закрепить на месте', () => view.pin()) };
+      const again = h('button', { type: 'button', class: 'link', hidden: true, onclick: () => view.unhide() });
+      const none = h('span', { class: 'soft small', role: 'status' });
+      const find = h('input', { type: 'search', placeholder: 'Фильтр по лекциям', 'aria-label': 'Фильтр по лекциям', value: findTopic, oninput: e => { findTopic = e.target.value; const n = view.filter(findTopic); none.textContent = findTopic.trim() && !n ? 'Ничего не нашлось' : ''; } });
+      const line = h('div', { class: 'seek', hidden: !seeking && !wide.matches }, find, none);
+      const seek = tool('find', 'Фильтр', () => { seeking = !seeking; line.hidden = !seeking; seek.setAttribute('aria-pressed', String(seeking)); if (seeking) find.focus(); else if (findTopic) { findTopic = find.value = none.textContent = ''; view.filter(''); } }, { 'aria-pressed': String(seeking) });
+      const el = h('div', { class: 'webtools' }, h('div', { class: 'groups' }, h('div', {}, kinds.map(k => k[1])), h('div', {}, tool('fit', 'Вписать в экран', () => view.reset()), tool('center', 'В центр', () => view.center()), !wide.matches && seek), h('div', {}, Object.values(act1))), line, again);
+      return { el, show(s) {
+        for (const [name, b] of kinds) b.setAttribute('aria-pressed', String(name === s.layout));
+        act1.expand.disabled = !s.can || s.opened; act1.collapse.disabled = !s.can || (s.folder && !s.opened); act1.hide.disabled = act1.pin.disabled = !s.picked;
+        act1.pin.setAttribute('aria-pressed', String(s.pinned));
+        again.hidden = !s.hidden; again.textContent = `Вернуть скрытое, ${s.hidden}`;
+      } };
+    }
     const row = (n, open) => h('button', { type: 'button', class: 'item', onclick: () => open(n.id) }, h('span', { class: 'grow' }, n.title), nodeTag(n));
     const fold = (s, own, open) => h('details', { class: 'fold', css: tint(s) }, h('summary', {}, h('i', { class: 'swatch' }), h('span', { class: 'grow' }, s), h('span', { class: 'soft' }, String(own.length))), h('div', { class: 'list' }, own.map(n => row(n, open))));
     const bySubject = (list, view) => [...new Set(list.map(n => n.subject))].map(s => view(s, list.filter(n => n.subject === s)));
@@ -616,15 +643,18 @@ screens.graph = {
     const title = id => g.nodes.find(n => n.id === id)?.title;
     function details(n) {
       const close = round('close', 'Снять выделение', () => { picked = null; view.select(null); details(null); });
-      if (!n) {
-        const gaps = nodes.filter(x => x.level === 'gap'), near = onlySubject ? g.bridges.filter(b => b.a === onlySubject || b.b === onlySubject).slice(0, 3) : [];
-        return panel.replaceChildren(h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => nodes.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || 'none') }), LEVEL[l])),
-          nodes.some(n => n.empty) && h('span', {}, h('i', { class: 'dot hollow' }), 'нет конспекта'), nodes.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
+      if (!n || n.folder) {
+        const about = n?.subject || onlySubject, brief = n?.folder && !wide.matches, // на телефоне граф важнее подробностей
+           own = n?.folder && n.folder !== 'root' ? n.own : nodes;
+        const gaps = own.filter(x => x.level === 'gap'), near = about && !(brief && n.folder === 'group') ? g.bridges.filter(b => b.a === about || b.b === about).slice(0, brief ? 2 : 3) : [];
+        return panel.replaceChildren(...(n?.folder && n.folder !== 'root' ? [h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'soft small' }, n.folder === 'group' ? `${n.subject}, ` : '', plural(own.length, 'тема', 'темы', 'тем'))] : []),
+          h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => own.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || (web ? 'dark' : 'none')) }), LEVEL[l])),
+          own.some(n => n.empty) && h('span', {}, h('i', { class: web ? 'dot pale' : 'dot hollow' }), 'нет конспекта'), own.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
         fromMoodle ? h('p', { class: 'small' }, fromMoodle) : '',
         gaps.length ? h('p', {}, h('b', {}, 'Повторить: '), gaps.map(x => x.title).join(', ')) : '',
-        near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === onlySubject ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
-        nodes.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add'), 'wide')
-          : btn(onlySubject ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(onlySubject ? { subject: onlySubject } : {})), 'main wide'),
+        near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === about ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), !brief && b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
+        own.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add', about ? { subject: about } : {}), 'wide')
+          : btn(about ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(about ? { subject: about } : {})), 'main wide'),
         ...(wide.matches ? catalog(choose) : []).filter(Boolean)); // на широком экране список тем виден рядом с картой
       }
       if (n.concept) {
@@ -650,6 +680,7 @@ screens.graph = {
       h('span', { class: 'grow' }), !wide.matches && round(asList ? 'graph' : 'list', asList ? 'Показать картой' : 'Показать списком', () => { asList = !asList; refresh(); }), round('plus', 'Добавить', () => go('add'), 'main'));
     if (kind === 's' && many) bar.firstChild.replaceWith(h('button', { type: 'button', class: 'round', 'aria-label': 'К предметам семестра', onclick: () => { scope = 't:' + nodes.at(-1).term; picked = null; refresh(); } }, icon('back')));
     if (asList && !wide.matches) return h('div', { class: 'map' }, h('div', { class: 'catalog' }, catalog(id => go('material', { id }))), bar);
+    if (web) return h('div', { class: 'map lines' }, canvas, bar, tools.el, panel);
     return h('div', { class: 'map' }, canvas, bar, h('div', { class: 'tools' },
       h('button', { type: 'button', class: 'pc', 'aria-label': 'Крупнее', onclick: () => view.zoom(1.3) }, icon('plus')),
       h('button', { type: 'button', class: 'pc', 'aria-label': 'Мельче', onclick: () => view.zoom(1 / 1.3) }, icon('minus')),

@@ -123,7 +123,7 @@ class DemoLogin(BaseModel):
 def get_config():
     return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN),
             "bot": config.BOT_NAME, "account": bool(auth.accounts()), "test": bool(auth.test_accounts()),
-            "llm": llm.label() if llm.enabled() else "", "teacher": bool(config.TEACHER_CODE)}
+            "llm": llm.label() if llm.enabled() else "", "teacher": bool(config.TEACHER_CODE), "graph": config.GRAPH_VIEW}
 
 
 def max_user(init_data: str) -> dict:
@@ -693,6 +693,7 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
     links, concepts, bridges = _links[u["id"]][1]
     return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
                        "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
+                       "day": time.strftime("%Y-%m-%d", time.gmtime(m["start_at"] + 3 * 3600)) if m["start_at"] else "",  # дата пары по Москве
                        "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
             "links": links, "concepts": concepts, "bridges": bridges, "moodle": moodle_state(u)}
 

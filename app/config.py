@@ -26,6 +26,8 @@ DEMO_CODE = os.getenv("DEMO_CODE", "")
 TEACHER_CODE = os.getenv("TEACHER_CODE", "")
 ACCOUNTS_CSV = ROOT / (os.getenv("ACCOUNTS_CSV") or "accounts.csv")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()
+# juggl: лучи от центра с раскрытием веток; map: прежняя карта с кругами предметов
+GRAPH_VIEW = os.getenv("GRAPH_VIEW", "").strip().lower() or "juggl"
 LLM_URL = os.getenv("LLM_URL", "").rstrip("/")
 LLM_KEY = os.getenv("LLM_KEY", "").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
