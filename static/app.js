@@ -694,7 +694,7 @@ screens.graph = {
       const near = g.links.filter(l => l.a === n.id || l.b === n.id);
       panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'row small' }, h('span', { class: 'soft' }, n.subject), nodeTag(n)),
         h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), !n.empty && btn('Тест', act(() => startQuiz({ material_id: n.id })))),
-        n.level === 'gap' && askTeacher(n.subject, n.title),
+        n.level === 'gap' ? askTeacher(n.subject, n.title) : '', // replaceChildren напечатал бы false
         near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, id => { const x = g.nodes.find(x => x.id === id); return x.subject === n.subject ? x.title : `${x.title} (${x.subject})`; }, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
     }
     function choose(id) {
