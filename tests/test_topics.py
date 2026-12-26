@@ -79,6 +79,24 @@ def test_copy_belongs_to_student(c, plan):
     assert "Ряды" not in nodes(c, student)
 
 
+def test_topic_meets_own_note(c, plan):
+    """Тема, по которой у студента уже есть конспект, не заводит вторую пустую точку."""
+    student, teacher = pair(c)
+    x = lesson()
+    plan(x)
+    own = nodes(c, student)["Производная функции"]["id"]
+    put(c, teacher, x, "Производная функции")
+    same = [n for n in c.get("/api/graph", headers=student).json()["nodes"] if n["title"] == "Производная функции"]
+    assert [(n["id"], n["live"], n["empty"]) for n in same] == [(own, True, False)]
+    # преподаватель исправил тему: конспект остаётся под своим именем, новая тема приходит отдельно
+    put(c, teacher, x, "Предел последовательности")
+    g = nodes(c, student)
+    assert g["Производная функции"]["id"] == own and not g["Производная функции"]["live"]
+    assert g["Предел последовательности"]["live"] and g["Предел последовательности"]["empty"]
+    put(c, teacher, x, "")
+    assert "Производная функции" in nodes(c, student) and "Предел последовательности" not in nodes(c, student)
+
+
 def test_topic_only_for_its_subgroup(c, plan):
     student, teacher = pair(c)  # демо-студент в первой подгруппе
     x = lesson(sub=2)

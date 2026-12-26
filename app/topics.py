@@ -35,6 +35,8 @@ def put(db, space: str, grp: str, lesson: dict, title: str, source: str, at_once
         return
     db.execute("UPDATE topics SET title=?, source=?, start_at=?, end_at=? WHERE id=?",
                (title, source, start_at, end_at, old["id"]))
+    if title != old["title"]:  # собственный конспект студента не переименовываем: отвязываем, новая тема придёт отдельно
+        db.execute("DELETE FROM topic_copies WHERE topic_id=? AND material_id IN (SELECT id FROM materials WHERE kind<>'lecture')", (old["id"],))
     # название, которое студент поменял сам, не трогаем
     db.execute("UPDATE materials SET title=? WHERE title=? AND id IN (SELECT material_id FROM topic_copies WHERE topic_id=?)",
                (title, old["title"], old["id"]))
@@ -61,9 +63,9 @@ def waiting(db, u) -> list:
 
 
 def _copy(db, u, subject: str, title: str, at: int) -> int:
-    """Пустая заготовка темы на графе. Если такая тема у студента уже есть, берём её, а не заводим вторую."""
-    old = db.execute("SELECT m.id FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? AND m.kind='lecture'"
-                     " AND m.subject=? AND m.title=?", (u["id"], subject, title)).fetchone()
+    """Пустая заготовка темы на графе. Если у студента уже есть такая тема или свой конспект по ней, берём их, а не заводим вторую."""
+    old = db.execute("SELECT m.id FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? AND (m.kind='lecture' OR m.owner_id=s.user_id)"
+                     " AND m.subject=? AND m.title=? ORDER BY m.body='', m.id", (u["id"], subject, title)).fetchone()
     if old:
         return old["id"]
     mid = db.execute("INSERT INTO materials(owner_id,code,subject,title,kind,body,created_at) VALUES(?,?,?,?,?,?,?)",

@@ -832,9 +832,9 @@ def new_quiz(x: NewQuiz, u=Depends(auth.current_user), db=Depends(get_db)):
                (u["id"], now() - 86400))
     qid = db.execute("INSERT INTO quizzes(user_id,items,created_at) VALUES(?,?,?)",
                      (u["id"], json.dumps(quiz, ensure_ascii=False), now())).lastrowid
-    titles = {m["id"]: m["title"] for m in items}
+    named = {m["id"]: m for m in items}
     return {"id": qid, "items": [{"q": q["q"], "options": q["options"], "material_id": q["material_id"],
-                                  "title": titles[q["material_id"]]} for q in quiz]}
+                                  "title": named[q["material_id"]]["title"], "subject": named[q["material_id"]]["subject"]} for q in quiz]}
 
 
 @app.post("/api/quiz/{qid}/answer")
