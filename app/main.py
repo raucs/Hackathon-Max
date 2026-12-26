@@ -18,6 +18,8 @@ from . import auth, bot, chats, config, demo, extract, files, knowledge, llm, mo
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
+# пароли демо публичные, поэтому место, которое оно займёт, ограничено
+MAX_ROOMS, DEMO_MATERIALS, DEMO_TEXT = 1000, 40, 200_000_000
 MAX_BODY = 64 * 1024 * 1024
 CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' data: blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'self'; "
@@ -227,6 +229,8 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
 
 def drop_old_rooms(db) -> None:
     db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
+    db.execute("DELETE FROM users WHERE space IN (SELECT space FROM users WHERE space<>'real' GROUP BY space"
+               " ORDER BY MAX(id) DESC LIMIT -1 OFFSET ?)", (MAX_ROOMS,))  # самые давние освобождают место новым
     for table in ("topics", "group_chats"):
         db.execute(f"DELETE FROM {table} WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
 
@@ -579,7 +583,9 @@ def add_notice(text: str = Form(min_length=3, max_length=500), subgroup: int = F
     used = db.execute("SELECT COALESCE(SUM(size),0) s FROM notice_files f JOIN notices n ON n.id=f.notice_id WHERE "
                       + ("space<>'real'" if is_demo else "author_id=?"), () if is_demo else (u["id"],)).fetchone()["s"]
     try:
-        ready = files.read(attached, is_demo, used)
+        in_room = db.execute("SELECT COALESCE(SUM(size),0) s FROM notice_files f JOIN notices n ON n.id=f.notice_id WHERE space=?",
+                             (u["space"],)).fetchone()["s"] if is_demo else 0
+        ready = files.read(attached, is_demo, used, in_room)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     saved = [(files.save(data), name, len(data)) for name, data in ready]
@@ -656,6 +662,11 @@ def one_material(db, uid: int, mid: int) -> dict:
 
 
 def room_for(db, uid: int, more: int = 1) -> None:
+    if db.execute("SELECT space<>'real' d FROM users WHERE id=?", (uid,)).fetchone()["d"]:
+        if topics.own_count(db, uid) + more > DEMO_MATERIALS:
+            raise HTTPException(409, f"В демо может быть до {DEMO_MATERIALS} материалов")
+        if db.execute("SELECT SUM(LENGTH(body)) s FROM materials m JOIN users u ON u.id=m.owner_id WHERE space<>'real'").fetchone()["s"] > DEMO_TEXT:
+            raise HTTPException(409, "В демо закончилось место для материалов")
     if topics.own_count(db, uid) + more > MAX_MATERIALS:
         raise HTTPException(409, f"В графе может быть до {MAX_MATERIALS} материалов")
 

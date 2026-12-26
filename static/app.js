@@ -351,6 +351,7 @@ screens.profile = {
       u.grp && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
       u.admin && btn('Чаты групп', () => go('chats')),
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
+      !u.demo && max.inMax && testBtn(),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),

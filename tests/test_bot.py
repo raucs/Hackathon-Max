@@ -249,3 +249,37 @@ def test_subscribe(max_api, monkeypatch):
     bot.subscribe(True)
     assert [(m, p) for m, p, _ in max_api.sent] == [("GET", "/subscriptions"), ("POST", "/subscriptions"), ("PATCH", "/me/commands")]
     assert max_api.sent[1][2]["json"]["url"] == "https://example.ru/api/bot/webhook"
+
+
+def test_script_keeps_given_passwords(monkeypatch):
+    from scripts import test_accounts as script
+    try:
+        first = script.update()
+        real = script.univer.students
+        monkeypatch.setattr(script.univer, "students", lambda g: [{**s, "elder": s["id"] == "s102"} for s in real(g)])
+        more = script.update()
+        assert "starosta" in more and {k: more[k] for k in first} == first
+        assert auth.check_test("starosta", more["starosta"]) == (True, "s102")
+        assert script.update() == more and script.update(new=True) != more
+    finally:
+        auth.TEST_CSV.unlink(missing_ok=True)
+
+
+def test_public_passwords_have_limits(c, experts, monkeypatch):
+    from scripts import test_accounts as script
+    monkeypatch.setattr(main, "MAX_ROOMS", 2)
+    enter = lambda n, login="student": head(c.post("/api/login/account", json={"login": login, "password": experts[login], "device": n * 32}).json()["token"])  # noqa: E731
+    first = enter("1")
+    owner = head(account(c, 60).json()["token"])
+    enter("2"), enter("3"), enter("4")
+    assert c.get("/api/me", headers=first).status_code == 401  # самая давняя комната уступила место
+    assert c.get("/api/me", headers=owner).status_code == 200
+    t = enter("4", "teacher")
+    big = lambda: c.post("/api/notices", data={"text": "Файлы"}, files=[("attached", (f"{i}.zip", b"x" * 1_900_000)) for i in range(5)], headers=t).status_code  # noqa: E731
+    assert [big(), big()] == [200, 400]
+    monkeypatch.setattr(main, "DEMO_MATERIALS", 1)
+    assert c.post("/api/materials", json={"subject": "А", "title": "Б", "body": "в" * 50}, headers=enter("4")).status_code == 409
+    script.switch_off()
+    assert c.get("/api/me", headers=t).status_code == 401 and c.get("/api/me", headers=owner).status_code == 200
+    assert not c.get("/api/config").json()["test"]
+    auth.TEST_CSV.touch()
