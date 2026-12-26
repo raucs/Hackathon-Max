@@ -359,3 +359,6 @@ html,body{overscroll-behavior-y:none}
 main[data-screen=graph]{overscroll-behavior:none}
 .web,.web *{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .item.row{gap:12px;min-height:50px}.item.row:disabled{opacity:.4}
+
+/* рейтинг: своя строка выделена, чтобы не искать себя в списке */
+.item.mine{background:var(--fill);margin-inline:calc(var(--gut)*-1);padding-inline:var(--gut);width:auto;border:0;font-weight:650}

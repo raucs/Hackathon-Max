@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, split, topics, univer
+from . import ai, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -33,6 +33,7 @@ async def lifespan(_: FastAPI):
     files.init()
     chats.init()
     split.init()
+    rating.init()
     db = connect()
     files.sweep(db)
     db.close()
@@ -57,6 +58,7 @@ async def watch_moodle():
 app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(chats.router)
 app.include_router(split.router)
+app.include_router(rating.router)
 app.include_router(bot.router)
 app.include_router(ai.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
@@ -858,8 +860,10 @@ def answer(qid: int, x: Answer, u=Depends(auth.current_user), db=Depends(get_db)
     one_material(db, u["id"], q["material_id"])
     ok = x.choice == q["right"]
     # засчитывается только первый ответ
-    db.execute("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?,?)", (qid, x.n, u["id"], q["material_id"], int(ok), now()))
-    return {"ok": ok, "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
+    with tx(db):
+        new = db.execute("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?,?)", (qid, x.n, u["id"], q["material_id"], int(ok), now())).rowcount
+        points = rating.record(db, u["id"], q, ok, now()) if new and u["role"] == "student" else 0
+    return {"ok": ok, "points": points, "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
 
 
 # ---------- «Принимаю сейчас» ----------

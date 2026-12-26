@@ -3,6 +3,7 @@ import { drawGraph } from './graph.js';
 import { drawWeb } from './web.js';
 import { chatsUi } from './chats.js';
 import { splitUi } from './split.js';
+import { ratingUi } from './rating.js';
 import { aiUi } from './ai.js';
 
 // ---------- основа ----------
@@ -359,6 +360,7 @@ screens.profile = {
       }),
       !u.demo && u.office && btn('Я ещё и студент, выбрать группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); })); }),
       u.grp && !u.office && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
+      u.grp && !u.office && u.role === 'student' && btn('Рейтинг по тестам', () => go('rating')),
       u.admin && !u.office && btn('Чаты групп', () => go('chats')),
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
       !u.demo && max.inMax && testBtn(),
@@ -379,6 +381,9 @@ const chat = chatsUi({ h, btn, ext, act, get, post, api, go, sheet, ask, toast, 
 screens.chats = chat.screen;
 const split = splitUi({ h, btn, act, get, post, sheet, ask, toast, refresh, backBtn, tint, human, week: d => WEEK[parse(d).getDay()], when: ts => when(ts) });
 screens.split = split.screen;
+const rating = ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, tabs, plural });
+rating.onQuiz(() => startQuiz({}));
+screens.rating = rating.screen;
 const ai = aiUi({ h, btn, act, get, post, sheet, toast, refresh, render: (...a) => render(...a), startQuiz: x => startQuiz(x), cfg: () => cfg, me: () => me });
 
 // ---------- расписание ----------
@@ -690,6 +695,7 @@ screens.graph = {
         near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === about ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), !brief && b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
         own.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add', about ? { subject: about } : {}), 'wide')
           : btn(about ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(about ? { subject: about } : {})), 'main wide'),
+        ...(me.role === 'student' && me.grp && !about ? [btn('Рейтинг по тестам', () => go('rating'), 'quiet')] : []),
         ...(wide.matches ? catalog(choose) : []).filter(Boolean)); // на широком экране список тем виден рядом с картой
       }
       if (n.concept) {
@@ -849,7 +855,7 @@ screens.quiz = {
       const r = await post(`/quiz/${quiz.id}/answer`, { n: quiz.n, choice: i });
       options.forEach((o, k) => { o.setAttribute('aria-disabled', 'true'); if (k === r.right) o.classList.add('right'); else if (k === i) o.classList.add('wrong'); });
       max.buzz(r.ok ? 'success' : 'error');
-      quiz.results[quiz.n] = { ok: r.ok, id: q.material_id, title: q.title, subject: q.subject, level: r.level };
+      quiz.results[quiz.n] = { ok: r.ok, id: q.material_id, title: q.title, subject: q.subject, level: r.level, points: r.points };
       after.append(h('strong', {}, r.ok ? 'Верно' : 'Неверно'), h('p', {}, r.quote),
         btn(quiz.n + 1 < quiz.items.length ? 'Дальше' : 'Итог', () => { quiz.n++; show(); }, 'main'));
       after.scrollIntoView({ block: 'nearest' });
@@ -861,8 +867,10 @@ screens.quiz = {
 };
 function quizResult() {
   const good = quiz.results.filter(r => r.ok).length;
+  const earned = quiz.results.reduce((n, r) => n + (r.points || 0), 0);
   const topics = [...new Map(quiz.results.map(r => [r.id, r])).values()], gaps = topics.filter(t => t.level === 'gap');
   return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : 'Пробелов не нашлось.'),
+    me.role === 'student' && me.grp && h('div', { class: 'row between wrap' }, h('span', { class: 'lab' }, earned ? `В рейтинг: +${rating.points(earned)}` : 'Новых баллов нет: вопросы уже были, ответы неверные или набран предел'), btn('Рейтинг', () => go('rating'))),
     h('div', { class: 'list' }, topics.map(t => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: t.id }) }, h('span', { class: 'grow' }, t.title), tag(t.level)))),
     btn('Показать на графе', () => { scope = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), gaps.length > 0 && askTeacher(gaps[0].subject), btn('Ещё раз', act(() => startQuiz(quiz.what))));
 }
