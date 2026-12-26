@@ -1,0 +1,92 @@
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, space TEXT NOT NULL DEFAULT 'real', max_id TEXT UNIQUE, account TEXT UNIQUE,
+  name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','teacher')),
+  grp TEXT NOT NULL DEFAULT '', subgroup INTEGER NOT NULL DEFAULT 0,
+  subs TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS users_space ON users(space);
+CREATE TABLE IF NOT EXISTS sessions(
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS materials(
+  id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  code TEXT NOT NULL UNIQUE, subject TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
+  body TEXT NOT NULL, ai_questions TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);
+-- Кому материал открыт. Владелец тоже здесь, поэтому граф собирается одним запросом.
+CREATE TABLE IF NOT EXISTS shelf(
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  material_id INTEGER NOT NULL REFERENCES materials ON DELETE CASCADE,
+  added_at INTEGER NOT NULL, PRIMARY KEY(user_id, material_id));
+CREATE INDEX IF NOT EXISTS shelf_material ON shelf(material_id);
+CREATE TABLE IF NOT EXISTS link_marks(
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  a INTEGER NOT NULL REFERENCES materials ON DELETE CASCADE,
+  b INTEGER NOT NULL REFERENCES materials ON DELETE CASCADE,
+  mark INTEGER NOT NULL, PRIMARY KEY(user_id, a, b));
+CREATE TABLE IF NOT EXISTS quizzes(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  items TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS answers(
+  quiz_id INTEGER NOT NULL REFERENCES quizzes ON DELETE CASCADE, n INTEGER NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  material_id INTEGER NOT NULL REFERENCES materials ON DELETE CASCADE,
+  ok INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(quiz_id, n));
+CREATE INDEX IF NOT EXISTS answers_user ON answers(user_id, material_id);
+CREATE TABLE IF NOT EXISTS receptions(
+  id INTEGER PRIMARY KEY, space TEXT NOT NULL, code TEXT NOT NULL UNIQUE,
+  host_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, by_teacher INTEGER NOT NULL,
+  grp TEXT NOT NULL, subgroup INTEGER NOT NULL DEFAULT 0, teacher TEXT NOT NULL, subject TEXT NOT NULL,
+  room TEXT NOT NULL, until_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'signup'
+    CHECK(state IN ('signup','closed','live','done')),
+  secret TEXT NOT NULL, commitment TEXT NOT NULL, number TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS receptions_grp ON receptions(space, grp);
+-- pos: место в очереди, ticket: неизменный номер записи, по нему пересчитывают жребий
+CREATE TABLE IF NOT EXISTS entries(
+  id INTEGER PRIMARY KEY, reception_id INTEGER NOT NULL REFERENCES receptions ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, name TEXT NOT NULL, work TEXT NOT NULL DEFAULT '',
+  ticket TEXT NOT NULL, prio INTEGER NOT NULL DEFAULT 0, late INTEGER NOT NULL DEFAULT 0, pos INTEGER,
+  drawn_pos INTEGER, state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','now','done')),
+  done_at INTEGER, UNIQUE(reception_id, user_id));
+CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
+"""
+
+
+def connect() -> sqlite3.Connection:
+    db = sqlite3.connect(config.DB_PATH, isolation_level=None, check_same_thread=False, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def init() -> None:
+    Path(config.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    db = connect()
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript(SCHEMA)
+    db.close()
+
+
+def get_db():
+    db = connect()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@contextmanager
+def tx(db: sqlite3.Connection):
+    """Пишущая транзакция. IMMEDIATE сразу берёт блокировку, поэтому проверка и запись неделимы."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    db.execute("COMMIT")

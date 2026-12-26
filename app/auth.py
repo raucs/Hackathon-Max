@@ -1,0 +1,108 @@
+"""Вход: подпись MAX, цифровой аккаунт ВятГУ, демо-комната.
+
+Цифровой аккаунт пока сверяется с .env или accounts.csv на нашем сервере. Чтобы подключить настоящую
+проверку ВятГУ, достаточно заменить функцию check_account.
+"""
+import csv
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from collections import defaultdict, deque
+from urllib.parse import unquote
+
+from fastapi import Depends, Header, HTTPException
+
+from . import config
+from .db import get_db
+
+SESSION_TTL = 7 * 24 * 3600
+INIT_DATA_TTL = 3600
+
+
+def check_init_data(raw: str, bot_token: str, now: float | None = None) -> dict:
+    """Алгоритм: https://dev.max.ru/docs/webapps/validation. Возвращает поле user."""
+    now = now or time.time()
+    pairs = [p.partition("=") for p in raw.split("&") if p]
+    data = {k: unquote(v) for k, _, v in pairs}
+    if len(data) != len(pairs):
+        raise ValueError("повтор параметра")
+    got = data.pop("hash", "")
+    message = "\n".join(f"{k}={data[k]}" for k in sorted(data))
+    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    want = hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(want.encode(), got.encode()):
+        raise ValueError("подпись не совпала")
+    if not -60 <= now - int(data.get("auth_date", 0)) <= INIT_DATA_TTL:
+        raise ValueError("данные входа устарели")
+    user = json.loads(data["user"])
+    if not user.get("id"):
+        raise ValueError("нет id")
+    return user
+
+
+def accounts() -> list[dict]:
+    """Читаем при каждом входе: после правки файла перезапуск не нужен."""
+    env = {k: os.getenv(f"VYATSU_{k.upper()}", "") for k in ("login", "password", "name", "group", "subgroup")}
+    rows = [env]
+    if config.ACCOUNTS_CSV.is_file():
+        with open(config.ACCOUNTS_CSV, encoding="utf-8-sig", newline="") as f:
+            rows += [{k: (v or "").strip() for k, v in row.items() if k} for row in csv.DictReader(f)]
+    return [r for r in rows if r.get("login") and r.get("password")]
+
+
+def check_account(login: str, password: str) -> dict | None:
+    """Сравниваем все аккаунты за одинаковое время, чтобы по задержке нельзя было угадать логин."""
+    login = login.strip().lower().removeprefix("vyatsu/").removesuffix("@vyatsu.ru")
+    found = None
+    for a in accounts():
+        same_login = hmac.compare_digest(a["login"].lower().encode(), login.encode())
+        same_password = hmac.compare_digest(a["password"].encode(), password.encode())
+        if same_login and same_password:
+            found = a
+    return found
+
+
+class Limiter:
+    """Не больше limit событий за window секунд с одного ключа. Живёт в памяти процесса."""
+
+    def __init__(self, limit: int, window: int):
+        self.limit, self.window, self.hits = limit, window, defaultdict(deque)
+
+    def check(self, key: str) -> None:
+        q, now = self.hits[key], time.time()
+        while q and now - q[0] > self.window:
+            q.popleft()
+        if len(q) >= self.limit:
+            raise HTTPException(429, "Слишком много попыток, подождите несколько минут")
+
+    def add(self, key: str) -> None:
+        if len(self.hits) > 10_000:
+            self.hits.clear()
+        self.hits[key].append(time.time())
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def new_session(db, user_id: int) -> str:
+    token, now = secrets.token_urlsafe(32), int(time.time())
+    db.execute("DELETE FROM sessions WHERE expires_at<?", (now,))
+    db.execute("INSERT INTO sessions VALUES(?,?,?)", (_hash(token), user_id, now + SESSION_TTL))
+    return token
+
+
+def end_session(db, authorization: str) -> None:
+    db.execute("DELETE FROM sessions WHERE token_hash=?", (_hash(authorization.removeprefix("Bearer ")),))
+
+
+def current_user(authorization: str = Header(""), db=Depends(get_db)):
+    row = db.execute(
+        "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
+        (_hash(authorization.removeprefix("Bearer ")), int(time.time()))).fetchone()
+    if not row:
+        raise HTTPException(401, "Войдите заново")
+    return row

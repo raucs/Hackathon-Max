@@ -1,0 +1,57 @@
+// Обёртка над MAX Bridge (https://dev.max.ru/docs/webapps/bridge). В обычном браузере работают замены.
+const launch = new URLSearchParams(location.hash.slice(1));
+export const inMax = launch.has('WebAppData');
+
+export async function boot() {
+  if (!inMax) return; // в браузере чужой скрипт не ждём: демо не должно зависеть от сети MAX
+  await new Promise(done => {
+    const s = document.createElement('script');
+    s.src = 'https://st.max.ru/js/max-web-app.js';
+    s.onload = s.onerror = done;
+    setTimeout(done, 4000);
+    document.head.append(s);
+  });
+}
+
+const app = () => (inMax && window.WebApp) || null;
+export const initData = () => app()?.initData || launch.get('WebAppData') || '';
+export const startParam = () =>
+  app()?.initDataUnsafe?.start_param || new URLSearchParams(initData()).get('start_param') ||
+  new URLSearchParams(location.search).get('startapp') || '';
+
+export function buzz(type) {
+  try { app()?.HapticFeedback?.notificationOccurred(type)?.catch?.(() => {}); } catch { /* в вебе не поддерживается */ }
+}
+
+export function backButton(visible, onBack) {
+  const b = app()?.BackButton;
+  if (!b) return;
+  try {
+    if (!backButton.bound) { b.onClick(onBack); backButton.bound = true; }
+    visible ? b.show() : b.hide();
+  } catch { /* кнопка «Назад» есть и на экране */ }
+}
+
+/** Возвращает 'shared', 'copied', 'cancelled' или 'failed'. */
+export async function share(text, link) {
+  const w = app();
+  try {
+    if (w?.shareMaxContent) return (await w.shareMaxContent({ text, link })).status;
+    if (navigator.share) { await navigator.share({ text, url: link }); return 'shared'; }
+  } catch (e) {
+    if (e?.name === 'AbortError') return 'cancelled';
+  }
+  return await copy(`${text}\n${link}`) ? 'copied' : 'failed';
+}
+
+export async function copy(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* по http буфер закрыт */ }
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.style.cssText = 'position:fixed;opacity:0';
+  (document.querySelector('dialog[open]') || document.body).append(t);
+  t.select();
+  const ok = document.execCommand('copy');
+  t.remove();
+  return ok;
+}

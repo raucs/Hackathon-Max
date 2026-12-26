@@ -1,0 +1,722 @@
+{
+ "checked": "2026-12-26",
+ "help": [
+  {
+   "q": "Справка, что я учусь в ВятГУ",
+   "where": "Личный кабинет, раздел «Документы»",
+   "how": "Подайте заявление на справку. Там же написано, когда и где её забрать. Справки оформляет отдел координации работы со студентами (ОКР).",
+   "form": "справки по месту требования",
+   "phones": [
+    "(8332) 74-25-91",
+    "(8332) 74-26-59"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/nashi-novosti/ya-student.html"
+  },
+  {
+   "q": "Справка об оценках и пройденных предметах",
+   "where": "Личный кабинет, раздел «Документы»",
+   "how": "Нужна справка о периоде обучения, она выдаётся по заявлению.",
+   "form": "справки о периоде обучения",
+   "phones": [
+    "(8332) 74-26-57"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/nashi-novosti/ya-student.html"
+  },
+  {
+   "q": "Справка для военкомата, отсрочка",
+   "where": "Мобилизационный отдел, Московская, 36, каб. 1-330",
+   "how": "По вопросам воинского учёта и отсрочки обращаются сюда, а не в деканат.",
+   "form": "",
+   "phones": [
+    "(8332) 742-891"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/vnimanie-vazhnaya-uchebnaya-informatsiya-dlya-stud.html"
+  },
+  {
+   "q": "Академический отпуск",
+   "where": "Деканат или дирекция",
+   "how": "Отпуск дают по медицинским показаниям, семейным и иным обстоятельствам. Решает комиссия, поэтому сначала уточните в деканате, какие документы приложить.",
+   "form": "академического отпуска",
+   "phones": [
+    "(8332) 74-26-57"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/nashi-novosti/ya-student.html"
+  },
+  {
+   "q": "Потерял студенческий или зачётку",
+   "where": "Деканат",
+   "how": "Обратитесь в деканат и напишите заявление на дубликат.",
+   "form": "дубликата студенческого",
+   "phones": [],
+   "source": "https://old.vyatsu.ru/studentu-1/pervokursniku/faq-dlya-pervokursnikov.html"
+  },
+  {
+   "q": "Социальная стипендия",
+   "where": "Деканат",
+   "how": "Принесите в деканат справку из органа соцзащиты о назначенной государственной социальной помощи. Стипендию назначают с даты регистрации справки.",
+   "form": "",
+   "phones": [
+    "(8332) 64-19-62",
+    "(8332) 742-808"
+   ],
+   "source": "https://old.vyatsu.ru/studentu-1/stipendial-noe-obespechenie-i-material-naya-podder.html"
+  },
+  {
+   "q": "Повышенная академическая стипендия",
+   "where": "Деканат",
+   "how": "Условия описаны в Положении о стипендиальном обеспечении на странице источника.",
+   "form": "повышенной государственной академической",
+   "phones": [
+    "(8332) 742-808"
+   ],
+   "source": "https://old.vyatsu.ru/studentu-1/stipendial-noe-obespechenie-i-material-naya-podder.html"
+  },
+  {
+   "q": "Материальная помощь",
+   "where": "Деканат",
+   "how": "Возьмите бланк и уточните в деканате, какие документы подтвердят основание.",
+   "form": "материальной помощи",
+   "phones": [
+    "(8332) 742-808"
+   ],
+   "source": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/blanki-dokumentov-2.html"
+  },
+  {
+   "q": "Перевод на бюджет",
+   "where": "Своя кафедра и деканат",
+   "how": "Нужны вакантное бюджетное место, отсутствие долгов и вовремя оплаченное обучение.",
+   "form": "вакантное бюджетное",
+   "phones": [
+    "(8332) 74-26-57"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/nashi-novosti/ya-student.html"
+  },
+  {
+   "q": "Перевод в другую группу или на другую программу",
+   "where": "Деканат",
+   "how": "Есть отдельные бланки: в другую группу и на иную форму или программу обучения.",
+   "form": "переводе",
+   "phones": [
+    "(8332) 74-26-57"
+   ],
+   "source": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/blanki-dokumentov-2.html"
+  },
+  {
+   "q": "Не могу сдать сессию вовремя",
+   "where": "Деканат",
+   "how": "При уважительной причине просят индивидуальный срок промежуточной аттестации. Если долг уже есть, факультет составляет индивидуальный график (ИГППА) и присылает его на почту.",
+   "form": "переносе сроков сесс",
+   "phones": [],
+   "source": "https://old.vyatsu.ru/internet-gazeta/nashi-novosti/ya-student.html"
+  },
+  {
+   "q": "Вопрос по расписанию занятий или сессии",
+   "where": "Отдел организации учебного процесса, Московская, 36, каб. 307",
+   "how": "Сюда же обращаются с вопросами об экзаменах в расписании.",
+   "form": "",
+   "phones": [
+    "(8332) 742-850",
+    "(8332) 742-849"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/vnimanie-vazhnaya-uchebnaya-informatsiya-dlya-stud.html"
+  },
+  {
+   "q": "Забыл логин или пароль от кабинета и Moodle",
+   "where": "new.vyatsu.ru/auth/restore",
+   "how": "Восстановите учётную запись на сайте. Нужны данные документа и почта, указанная при поступлении.",
+   "form": "",
+   "phones": [],
+   "url": "https://new.vyatsu.ru/auth/restore",
+   "source": "https://old.vyatsu.ru/uploads/file/1909/instrukciya_po_polucheniyu_ili_vosstanovleniyu_uchetnoy_zapisi_dlya_dostupa_v_eios.pdf"
+  },
+  {
+   "q": "Общежитие",
+   "where": "Студгородок, Ломоносова, 16а, корп. 1",
+   "how": "Вопросы по поселению и проживанию.",
+   "form": "",
+   "phones": [
+    "(8332) 53-09-46"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/vnimanie-vazhnaya-uchebnaya-informatsiya-dlya-stud.html"
+  },
+  {
+   "q": "Профком студентов",
+   "where": "Московская, 36, каб. 403",
+   "how": "Поддержка и защита прав студентов.",
+   "form": "",
+   "phones": [
+    "(8332) 64-02-86"
+   ],
+   "source": "https://old.vyatsu.ru/internet-gazeta/vnimanie-vazhnaya-uchebnaya-informatsiya-dlya-stud.html"
+  }
+ ],
+ "faculties": [
+  {
+   "name": "Институт биологии и биотехнологии",
+   "institute": "",
+   "building": 1,
+   "room": "500, 416а",
+   "phone": "8 (8332) 32-16-49",
+   "email": [
+    "martinson@vyatsu.ru",
+    "inst_bbt@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Институт экономики и менеджмента",
+   "institute": "",
+   "building": 14,
+   "room": "312",
+   "phone": "8 (8332) 742-605, 742-650",
+   "email": [
+    "fem_dekan@vyatsu.ru",
+    "nk_savelyeva@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет менеджмента и сервиса",
+   "institute": "Институт экономики и менеджмента",
+   "building": 14,
+   "room": "103",
+   "phone": "8 (8332) 742-613, 208-917",
+   "email": [
+    "fem_dekan@vyatsu.ru",
+    "soboleva@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет экономики и финансов",
+   "institute": "Институт экономики и менеджмента",
+   "building": 16,
+   "room": "301",
+   "phone": "8 (8332) 742-652",
+   "email": [
+    "usr08814@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Институт гуманитарных и социальных наук",
+   "institute": "",
+   "building": 14,
+   "room": "229",
+   "phone": "8 (8332) 742-704",
+   "email": [
+    "aa_kostin@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет истории, политических наук и культурологии",
+   "institute": "Институт гуманитарных и социальных наук",
+   "building": 14,
+   "room": "207",
+   "phone": "8 (8332) 742-943, 208-926, 208-936",
+   "email": [
+    "usr11465@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет филологии и медиакоммуникаций",
+   "institute": "Институт гуманитарных и социальных наук",
+   "building": 14,
+   "room": "326",
+   "phone": "8 (8332) 742-582",
+   "email": [
+    "yuv_igoshina@vyatsu.ru",
+    "ffm@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет лингвистики",
+   "institute": "Институт гуманитарных и социальных наук",
+   "building": 15,
+   "room": "234",
+   "phone": "8 (8332) 742-447",
+   "email": [
+    "usr11658@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет международного образования",
+   "institute": "Институт гуманитарных и социальных наук",
+   "building": 13,
+   "room": "201",
+   "phone": "8 (8332) 742-859",
+   "email": [
+    "ia_merkulova@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Институт математики и информационных систем",
+   "institute": "",
+   "building": 2,
+   "room": "204",
+   "phone": "8 (8332) 742-410",
+   "email": [
+    "tchistyakov@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет автоматики и вычислительной техники",
+   "institute": "Институт математики и информационных систем",
+   "building": 3,
+   "room": "212",
+   "phone": "8 (8332) 742-510, 357-039 (деканат)",
+   "email": [
+    "repkin@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет компьютерных и физико-математических наук",
+   "institute": "Институт математики и информационных систем",
+   "building": 14,
+   "room": "236",
+   "phone": "8 (8332) 742-412, 208-961 (деканат)",
+   "email": [
+    "na_bushmeleva@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Политехнический институт",
+   "institute": "",
+   "building": 8,
+   "room": "208",
+   "phone": "8 (8332) 742-495",
+   "email": [
+    "rubleva@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет технологий, инжиниринга и дизайна",
+   "institute": "Политехнический институт",
+   "building": 10,
+   "room": "202а",
+   "phone": "8 (8332) 742-480",
+   "email": [
+    "lisovskiy@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет строительства и архитектуры",
+   "institute": "Политехнический институт",
+   "building": 6,
+   "room": "209",
+   "phone": "8 (8332) 742-530, 532-538",
+   "email": [
+    "fsa_dekanat@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Электротехнический факультет",
+   "institute": "Политехнический институт",
+   "building": 8,
+   "room": "407",
+   "phone": "8 (8332) 742-720, 530-481",
+   "email": [
+    "etf_dekanat@vyatsu.ru",
+    "aa_fominyh@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Институт химии и экологии",
+   "institute": "",
+   "building": 1,
+   "room": "532",
+   "phone": "8 (8332) 742-680",
+   "email": [
+    "kozulin@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Педагогический институт",
+   "institute": "",
+   "building": 15,
+   "room": "423А",
+   "phone": "8 (8332) 742-585",
+   "email": [
+    "gi_simonova@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет педагогики и психологии",
+   "institute": "Педагогический институт",
+   "building": 15,
+   "room": "438",
+   "phone": "8 (8332) 742-579, 742-584 (деканат)",
+   "email": [
+    "vv_utemov@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Факультет физической культуры и спорта",
+   "institute": "Педагогический институт",
+   "building": 19,
+   "room": "102",
+   "phone": "8 (8332) 742-581",
+   "email": [
+    "usr11664@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Юридический институт",
+   "institute": "",
+   "building": 13,
+   "room": "305",
+   "phone": "8 (8332) 742-760, 742-787",
+   "email": [
+    "uf_dekan@vyatsu.ru",
+    "yur_inst@vyatsu.ru"
+   ]
+  },
+  {
+   "name": "Колледж",
+   "institute": "",
+   "building": 5,
+   "room": "",
+   "phone": "8 (8332) 74-26-75",
+   "email": [
+    "lv_vahrusheva@vyatsu.ru",
+    "SPO_vyatsu@vyatsu.ru"
+   ]
+  }
+ ],
+ "buildings": [
+  {
+   "n": 1,
+   "address": "ул. Московская, д. 36",
+   "phone": "(8332) 70-82-67"
+  },
+  {
+   "n": 2,
+   "address": "ул. Московская, д. 39",
+   "phone": "(8332) 70-82-27"
+  },
+  {
+   "n": 3,
+   "address": "ул. Московская, д. 29",
+   "phone": "(8332) 64-56-27"
+  },
+  {
+   "n": 4,
+   "address": "ул. Защитников Отечества, 76",
+   "phone": "(8332) 64-55-29"
+  },
+  {
+   "n": 5,
+   "address": "ул. Владимирская, д. 77",
+   "phone": "(8332) 64-26-24"
+  },
+  {
+   "n": 6,
+   "address": "Студенческий проезд, д. 9",
+   "phone": "(8332) 53-17-50"
+  },
+  {
+   "n": 7,
+   "address": "ул. Преображенская, д. 32",
+   "phone": "(8332) 64-25-25"
+  },
+  {
+   "n": 8,
+   "address": "Студенческий проезд, д. 11",
+   "phone": "(8332) 53-04-45"
+  },
+  {
+   "n": 9,
+   "address": "Студенческий проезд, д.11а",
+   "phone": "(8332) 53-00-33"
+  },
+  {
+   "n": 10,
+   "address": "ул. Ломоносова, д. 18-а",
+   "phone": "(8332) 53-04-75"
+  },
+  {
+   "n": 11,
+   "address": "ул. Преображенская, 41",
+   "phone": "(8332) 32-04-65"
+  },
+  {
+   "n": 12,
+   "address": "ул. Ленина, д.127",
+   "phone": "(8332) 37-01-82"
+  },
+  {
+   "n": 13,
+   "address": "ул. Красноармейская, д.26",
+   "phone": "(8332) 37-27-48"
+  },
+  {
+   "n": 14,
+   "address": "ул. Ленина, д.111",
+   "phone": "(8332) 67-86-20"
+  },
+  {
+   "n": 15,
+   "address": "ул. Ленина, д.198",
+   "phone": "(8332) 35-62-68"
+  },
+  {
+   "n": 16,
+   "address": "ул. Свободы, д.122",
+   "phone": "(8332) 67-34-72"
+  },
+  {
+   "n": 17,
+   "address": "ул. Ленина, д.111а",
+   "phone": "(8332) 67-87-51"
+  },
+  {
+   "n": 18,
+   "address": "ул. Молодой Гвардии, д.13",
+   "phone": "(8332) 64-75-19"
+  },
+  {
+   "n": 19,
+   "address": "ул. Орловская, д.12",
+   "phone": "(8332) 70-81-18"
+  },
+  {
+   "n": 20,
+   "address": "ул. Ленина, д.113",
+   "phone": "(8332) 67-36-53"
+  },
+  {
+   "n": 21,
+   "address": "ул. Ленина, д.111а",
+   "phone": "(8332) 20-89-71"
+  },
+  {
+   "n": 22,
+   "address": "ул. Ленина, д.111а",
+   "phone": "(8332) 20-89-71"
+  },
+  {
+   "n": 23,
+   "address": "ул. Никитская, д. 2",
+   "phone": "(8332) 32-01-64"
+  }
+ ],
+ "forms": [
+  {
+   "name": "Согласие на обработку персональных данных",
+   "url": "https://old.vyatsu.ru/uploads/file/2509/soglasie_na_opd.doc"
+  },
+  {
+   "name": "Согласие на использование простой электронной подписи",
+   "url": "https://old.vyatsu.ru/uploads/file/2609/soglasie_na_ispolzovanie_pep.docx"
+  },
+  {
+   "name": "Заявление о предоставлении справки по месту требования или в Пенсионный фонд",
+   "url": "https://old.vyatsu.ru/uploads/file/2101/zayavlenie_na_predostavlenie_spravki_po_mestu_trebovaniya_ili_v_pensionnyy_fond.doc"
+  },
+  {
+   "name": "Заявление о предоставлении справки о доходах",
+   "url": "https://old.vyatsu.ru/uploads/file/2101/zayavlenie_na_predostavlenie_spravki_o_dohodah.doc"
+  },
+  {
+   "name": "Заявление на выдачу справки, подтверждающей оплату по договору об образовании",
+   "url": "https://old.vyatsu.ru/uploads/file/2501/zayavlenie_na_vydachu_spravki_ob_oplate_s_2024_goda_2.doc"
+  },
+  {
+   "name": "Заявление о предоставлении справки об обучении (из архива для лиц, отчисленных из ВятГУ)",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/zayavlenie_na_vydachu_spravki_ob_obuchenii_1.doc"
+  },
+  {
+   "name": "Заявление о предоставлении справки о периоде обучения (с информацией о пройденных дисциплинах и оценках) - для действующих студентов",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/blank_zayavleniya_na_predostavlenie_spravki_o_periode_obucheniya._1.doc"
+  },
+  {
+   "name": "Заявление об отправке почтой России документа об образовании, на основании которого обучающийся поступал в ВятГУ",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/zayavlenie_na_otpravku_pochtoy_dokumentov_ob_obrazovanii_nahodyaschihsya_v_arhive_okr.doc"
+  },
+  {
+   "name": "Заявление о выдаче из личного дела документа об образовании, на основании которого обучающийся поступал в ВятГУ",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/forma_zayavleniya_o_vydachi_iz_lichnogo_dokumenta_ob_obrazovanii.doc"
+  },
+  {
+   "name": "Заявление об отправке документа о высшем/ среднем профессиональном образовании, полученного в ВятГУ, почтой России",
+   "url": "https://old.vyatsu.ru/uploads/file/2003/zayavlenie_na_otpravku_diplomov_po_pochte_rossii.doc"
+  },
+  {
+   "name": "Доверенность на получение документов об образовании",
+   "url": "https://old.vyatsu.ru/uploads/file/1809/doverennost_na_poluchenie_dokumentov_ob_obrazovanii.doc"
+  },
+  {
+   "name": "Заявление о выдаче дубликата студенческого билета, зачетной книжки",
+   "url": "https://old.vyatsu.ru/uploads/file/2010/zayavlenie_na_vydachu_dublikatov.doc"
+  },
+  {
+   "name": "Заявление о выдаче дубликата документа об образовании и (или) квалификации и приложения к нему",
+   "url": "https://old.vyatsu.ru/uploads/file/2210/zayavlenie_na_vydachu_dublikata_diploma_prilozheniya_2.doc"
+  },
+  {
+   "name": "Заявление о предоставлении академического отпуска",
+   "url": "https://old.vyatsu.ru/uploads/file/2602/zayavlenie_na_predostavlenie_akademicheskogo_otpuska._novoe_1.doc"
+  },
+  {
+   "name": "Заявление о предоставлении отпуска по беременности и родам",
+   "url": "https://old.vyatsu.ru/uploads/file/1907/zayavlenie_na_predostavlenie_obuchayuschimsya_otpuska_po_beremennosti_i_rodam.doc"
+  },
+  {
+   "name": "Заявление о предоставлении отпуска по беременности и родам с назначением пособия",
+   "url": "https://old.vyatsu.ru/uploads/file/1907/zayavlenie_na_predostavlenie_obuchayuschimsya_otpuska_po_beremennosti_i_rodam_s_naznacheniem_i_vyplatoy_v_ustanovlennom_razmere_posobiya.doc"
+  },
+  {
+   "name": "Заявление о предоставлении отпуска по уходу за ребенком",
+   "url": "https://old.vyatsu.ru/uploads/file/1907/zayavlenie_na_predostavlenie_obuchayuschimsya_otpuska_po_uhodu_za_rebenkom.doc"
+  },
+  {
+   "name": "Заявление о предоставлении отпуска по уходу за ребенком с правом продолжения обучения",
+   "url": "https://old.vyatsu.ru/uploads/file/1907/zayavlenie_na_predostavlenie_obuchayuschimsya_otpuska_po_uhodu_za_rebenkom_s_pravom_prodolzheniya_obucheniya.doc"
+  },
+  {
+   "name": "Заявление о допуске к обучению в связи с окончанием периода времени, на который был предоставлен отпуск",
+   "url": "https://old.vyatsu.ru/uploads/file/2012/forma_zayavleniya_na_dopusk_k_obucheniyu_v_svyazi_s_okonchaniem_perioda_vremeni_na_kotoryy_byl_predostavlen_otpusk_1_1.doc"
+  },
+  {
+   "name": "Заявление о допуске к обучению в связи с досрочным окончанием периода времени, на который был предоставлен отпуск",
+   "url": "https://old.vyatsu.ru/uploads/file/1907/zayavlenie_na_dopusk_k_obucheniyu_v_svyazi_s_dosrochnym_okonchaniem_perioda_vremeni_na_kotoryy_byl_predostavlen_akademicheskiy_otpusk.doc"
+  },
+  {
+   "name": "Заявление о переносе сроков сессии, установленных графиком учебного процесса, и установлении индивидуального срока окончания промежуточной аттестации",
+   "url": "https://old.vyatsu.ru/uploads/file/2001/forma_zayavleniya_o_perenose_srokov_sessii_ustanovlennyh_grafikom_uchebnogo_processa_i_ustanovleniya_individualnogo_sroka_okonchaniya_promezhutochnoy_attestacii_(1).doc"
+  },
+  {
+   "name": "Заявление об установлении индивидуальных сроков прохождения промежуточной аттестации",
+   "url": "https://old.vyatsu.ru/uploads/file/1905/zayavlenie_ob_ustanovlenii_individualnyh_srokov_prohozhdeniya_promezhutochnoy_attestacii_(1).doc"
+  },
+  {
+   "name": "Заявление об установлении индивидуальных сроков прохождения промежуточной аттестации с переносом практик (для студентов направления подготовки \"Педагогическое образование\")",
+   "url": "https://old.vyatsu.ru/uploads/file/1905/zayavlenie_ob_ustanovlenii_individualnyh_srokov_prohozhdeniya_promezhutochnoy_attestacii_s_perenosom_praktik_dlya_pedobrazovaniya_(1).doc"
+  },
+  {
+   "name": "Заявление о продлении ИГППА по уважительной причине",
+   "url": "https://old.vyatsu.ru/uploads/file/2110/p.p.3.14_forma_zayavleniya_ob_ustanovlenii_individualnyh_srokov_prohozhdeniya_pa.doc"
+  },
+  {
+   "name": "Заявление о переносе сроков прохождения государственной итоговой аттестации",
+   "url": "https://old.vyatsu.ru/uploads/file/1711/forma_zayavleniya_o_perenose_srokov_prohozhdeniya_gosudarstvennoy_itogovoy_attestacii.doc"
+  },
+  {
+   "name": "Заявление о предоставлении каникул после прохождения государственной итоговой аттестации",
+   "url": "https://old.vyatsu.ru/uploads/file/1907/zayavlenie_o_predostavlenii_kanikul.doc"
+  },
+  {
+   "name": "Заявление о переводе на иную форму обучения, на иную образовательную программу",
+   "url": "https://old.vyatsu.ru/uploads/file/1812/zayavlenie_na_perevod.doc"
+  },
+  {
+   "name": "Заявление о переводе в группу с применением дистанционных образовательных технологий",
+   "url": "https://old.vyatsu.ru/uploads/file/1812/perevod_na_do.doc"
+  },
+  {
+   "name": "Заявление о переводе в другую группу",
+   "url": "https://old.vyatsu.ru/uploads/file/1812/zayavlenie_o_perevode_v_dr._gruppu.doc"
+  },
+  {
+   "name": "Заявление о переводе на вакантное бюджетное место",
+   "url": "https://old.vyatsu.ru/uploads/file/2501/zayavlenie_o_perehode_na_vakantnoe_byudzhetnoe_mesto.doc"
+  },
+  {
+   "name": "Заявление о переводе на ускоренное обучение по индивидуальному учебному плану",
+   "url": "https://old.vyatsu.ru/uploads/file/2009/zayavlenie_o_perevode_na_uskorennoe_obucheniya_po_individualnomu_uchebnomu_planu_(1).doc"
+  },
+  {
+   "name": "Заявление об изменении фамилии, имени, отчества в учетных документах",
+   "url": "https://old.vyatsu.ru/uploads/file/1711/forma_zayavleniya_ob_izmenenii_familii_imeni_otchestva_v_uchetnyh_dokumentah.doc"
+  },
+  {
+   "name": "Заявление об отчислении по инициативе обучающегося",
+   "url": "https://old.vyatsu.ru/uploads/file/1904/forma_zayavleniya_ob_otchisleniya_iz_fgbou_vo_vyatgu_po_sobstvennomu_zhelaniyu_1.doc"
+  },
+  {
+   "name": "Заявление об отчислении по инициативе родителей (законных представителей) несовершеннолетнего обучающегося",
+   "url": "https://old.vyatsu.ru/uploads/file/1711/forma_zayavleniya_ob_otchisleniya_iz_fgbou_vo_vyatgu_po_iniciative_roditeley_zakonnyh_predstaviteley_nesovershennoletnego_obuchayusche.doc"
+  },
+  {
+   "name": "Заявление об отчислении из ФГБОУ ВО «ВятГУ» в порядке перевода в иную образовательную организацию",
+   "url": "https://old.vyatsu.ru/uploads/file/1711/forma_zayavleniya_ob_otchisleniya_iz_fgbou_vo_vyatgu_v_poryadke_perevoda_v_inuyu_obrazovatelnuyu_organizaciyu.doc"
+  },
+  {
+   "name": "Заявление о восстановлении в число обучающихся ФГБОУ ВО \"Вятский государственный университет\"",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/zayavlenie_o_vosstanovlenii_vyatskiy_gosudarstvennyy_universitet.doc"
+  },
+  {
+   "name": "Заявление о восстановлении в число обучающихся ФГБОУ ВО \"Вятский государственный университет\" для повторного прохождения ГИА",
+   "url": "https://old.vyatsu.ru/uploads/file/2309/povtornoe_vosstanovlenie_na_gia.doc"
+  },
+  {
+   "name": "Заявление о зачислении в порядке перевода в ФГБОУ ВО \"Вятский государственный университет\" из иной образовательной организации",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/zayavlenie_o_zachislenii_v_poryadke_perevoda_iz_inoy_obrazovatelnoy_organizacii_1.doc"
+  },
+  {
+   "name": "Заявление о зачислении в ФГБОУ ВО \"Вятский государственный университет\" в число экстернов",
+   "url": "https://old.vyatsu.ru/uploads/file/2306/forma_zayavleniya_o_zachislenii_v_chislo_eksternov.doc"
+  },
+  {
+   "name": "Заявление о выдаче карты ВТБ и Сбер для обучающихся на бюджетной основе",
+   "url": "https://old.vyatsu.ru/uploads/file/2608/zayavlenie_o_vydacha_karty_vtb_i_sber_dlya_obuchayuschihsya_na_byudzhetnoy_osnove_s..docx"
+  },
+  {
+   "name": "Заявление о выдаче карты ВТБ и Сбер для обучающихся платно",
+   "url": "https://old.vyatsu.ru/uploads/file/2608/zayavlenie_o_vydacha_karty_vtb_i_sber_dlya_obuchayuschihsya_platno_2.docx"
+  },
+  {
+   "name": "Заявление об обучении по адаптированной образовательной программе",
+   "url": "https://old.vyatsu.ru/uploads/file/2608/zayavlenie_ob_obuchenii_po_adaptirovannoy_obrazovatelnoy_programme_2.docx"
+  },
+  {
+   "name": "Заявление об изменении персональных данных",
+   "url": "https://old.vyatsu.ru/uploads/file/2408/smena_pd_variant_2..docx"
+  },
+  {
+   "name": "Заявление об оказании материальной помощи",
+   "url": "https://old.vyatsu.ru/uploads/file/2012/zayavlenie_na_okazanie_materialnoy_pomoschi.doc"
+  },
+  {
+   "name": "Заявление о назначении повышенной государственной академической стипендии",
+   "url": "https://old.vyatsu.ru/uploads/file/2004/zayavlenie_na_naznachenie_povyshennoy_gosudarstvennoy_akademicheskoy_stipendii.doc"
+  },
+  {
+   "name": "Заявление об оплате обучения за счет средств материнского капитала",
+   "url": "https://old.vyatsu.ru/uploads/file/2003/zayavlenie_na_oplatu_obucheniya_za_schet_sredst_materinskogo_kapila.doc"
+  },
+  {
+   "name": "Заявление о смене заказчика в договоре об образовании",
+   "url": "https://old.vyatsu.ru/uploads/file/2003/zayavlenie_na_smenu_zakazchika_v_dogovore_ob_obrazovanii.doc"
+  },
+  {
+   "name": "Заявление о возврате денежных средств",
+   "url": "https://old.vyatsu.ru/uploads/file/2204/zayavlenie_na_vozvrat_denezhnyh_sredstv.doc"
+  },
+  {
+   "name": "Заявление о повторном прохождении промежуточной аттестации с целью повышения положительной оценки для получения диплома с отличием",
+   "url": "https://old.vyatsu.ru/uploads/file/1806/zayavlenie_na_poluchenie_razresheniya_na_povtornuyu_promezhutochnuyu_attestaciyu_s_celyu_povysheniya_poozhitelnoy_ocenki_dlya_polucheniya_diploma_s_otlichiem.doc"
+  },
+  {
+   "name": "Заявление о выборе дисциплин",
+   "url": "https://old.vyatsu.ru/uploads/file/2012/zayavlenie_na_vybor_disciplin_(2).doc"
+  },
+  {
+   "name": "Заявление о распределении на профили",
+   "url": "https://old.vyatsu.ru/uploads/file/2203/zayavlenie_o_raspredelenii_na_profili_2.doc"
+  },
+  {
+   "name": "Заявление о перезачете результатов промежуточной аттестации по учебным дисциплинам (модулям), изученным ранее в иной образовательной организации",
+   "url": "https://old.vyatsu.ru/uploads/file/1711/forma_zayavleniya_o_perezachete_rezultatov_promezhutochnoy_attestacii_po_uchebnym_disciplinam_modulyam_izuchennym_ranee_v_inoy_obrazov.doc"
+  }
+ ],
+ "cabinet": "https://new.vyatsu.ru/account/doc_creator/templates/",
+ "sources": {
+  "contacts": "https://old.vyatsu.ru/studentu-1/pervokursniku/adresa-i-telefonyi-uchebnyih-korpusov-fakul-tetov.html",
+  "forms": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/blanki-dokumentov-2.html",
+  "okr": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/kontaktyi-i-grafik-rabotyi-vzf.html"
+ },
+ "okr": {
+  "name": "Отдел координации работы со студентами (ОКР)",
+  "room": "каб. 5-108",
+  "building": 5,
+  "phone": "(8332) 74-26-57",
+  "email": "okr@vyatsu.ru"
+ }
+}

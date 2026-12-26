@@ -1,0 +1,299 @@
+"""Граф знаний и тест без нейросети.
+
+Связи. Из каждого материала берём понятия: существительные и пары «прилагательное + существительное»
+в начальной форме. Вес понятия тем больше, чем чаще оно в материале и чем реже в остальных (TF-IDF).
+Близость двух материалов считается косинусом, а общие понятия показываются как объяснение связи.
+
+Вопросы. Определения («X — это Y», «Y называется X») превращаются в вопросы с вариантами,
+остальные предложения с важными понятиями становятся вопросами с пропуском.
+"""
+import hashlib
+import math
+import random
+import re
+from collections import Counter
+from functools import lru_cache
+
+import pymorphy3
+
+_morph = pymorphy3.MorphAnalyzer()
+_WORD = re.compile(r"[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*|[A-Za-z][A-Za-z+#]*")
+_WIKI = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
+# Слова, которые есть в любом конспекте и ничего не говорят о теме
+STOP = set("""пример случай вид тип часть раз число значение вопрос ответ тема лекция конспект слайд страница рисунок
+таблица глава раздел пункт способ метод подход образ основа помощь результат работа задача решение свойство понятие
+определение название обозначение условие правило смысл роль цель место время год день человек студент преподаватель
+автор книга курс предмет занятие материал слово буква знак форма формула величина количество множество группа ряд
+порядок отношение соответствие качество сторона конец начало момент том который каждый данный другой такой весь
+различный общий основной новый большой малый первый второй третий следующий последний должный возможный нужный
+простой сложный важный также область объект элемент действие процесс состояние точка единица шаг ход этап
+рис табл см др пр the and for with from this that are""".split())
+_FIXED = {"данные": "данные", "данных": "данные", "данным": "данные", "данными": "данные"}
+
+LINK_MIN = 0.07
+LINKS_PER_NODE = 5
+
+
+@lru_cache(maxsize=60_000)
+def _tag(word: str) -> tuple[str, str]:
+    low = word.lower()
+    if low in _FIXED:
+        return "N", _FIXED[low]
+    if re.match(r"[a-z]", low):
+        return ("N", low) if len(low) > 1 else ("", low)
+    p = _morph.parse(low)[0]
+    pos = p.tag.POS
+    if pos == "NOUN" and not {"Name", "Surn", "Patr"} & set(p.tag.grammemes) and len(p.normal_form) > 2:
+        return "N", p.normal_form
+    if pos == "ADJF":
+        return "A", p.normal_form
+    if pos == "PRTF":  # начальная форма причастия у словаря глагол: «вложенный» → «вложить»
+        form = p.inflect({"sing", "masc", "nomn"})
+        return "A", form.word if form else p.normal_form
+    return "", p.normal_form
+
+
+@lru_cache(maxsize=20_000)
+def _genitive(word: str) -> bool:
+    p = _morph.parse(word.lower())[0]
+    return p.tag.POS == "NOUN" and p.tag.case == "gent"
+
+
+@lru_cache(maxsize=20_000)
+def _phrase(adj: str, noun: str) -> str:
+    """Согласует прилагательное с существительным: «линейный» + «функция» даёт «линейная функция»."""
+    n = next((x for x in _morph.parse(noun) if x.tag.POS == "NOUN" and x.normal_form == noun), None)
+    a = next((x for x in _morph.parse(adj) if x.tag.POS in ("ADJF", "PRTF")), None)
+    if n and a:
+        want = {"plur"} if n.tag.number == "plur" else {"sing", n.tag.gender or "masc"}
+        form = a.inflect(want | {"nomn"})
+        if form:
+            return f"{form.word} {noun}"
+    return f"{adj} {noun}"
+
+
+def clean(text: str) -> str:
+    """Убирает разметку, оставляя предложения."""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = _WIKI.sub(lambda m: m[2] or m[1], text)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"[*_`]{1,3}(?=\S)|(?<=\S)[*_`]{1,3}", "", text)
+    return re.sub(r"^\s*(?:[-*+>•]|\d+[.)])\s+", "", text, flags=re.M)
+
+
+@lru_cache(maxsize=500)
+def terms(title: str, text: str) -> dict[str, float]:
+    """Понятия материала и сколько раз встретились. Слова из названия весят больше."""
+    out: Counter = Counter()
+    for source, weight in ((title, 3), (clean(text), 1)):
+        for line in re.split(r"[\n.,;:!?()«»\"—–]+", source):
+            prev = ("", "")
+            for w in _WORD.findall(line):
+                pos, lemma = _tag(w)
+                if pos == "N" and lemma not in STOP:
+                    out[lemma] += weight
+                    if prev[0] == "A" and prev[1] not in STOP:
+                        out[_phrase(prev[1], lemma)] += weight * 1.5
+                    elif prev[0] == "N" and _genitive(w):  # «система счисления», «стек вызовов»
+                        out[f"{prev[1]} {w.lower()}"] += weight * 1.5
+                prev = (pos, lemma)
+    return dict(out)
+
+
+def wiki_links(text: str) -> set[str]:
+    return {m[1].strip().split("/")[-1].lower() for m in _WIKI.finditer(text)}
+
+
+def build_links(items: list[dict], marks: dict[tuple[int, int], int]) -> tuple[list[dict], list[dict]]:
+    """items: id, title, body. marks: решения студента, 1 связь подтверждена, -1 скрыта."""
+    bags = {m["id"]: terms(m["title"], m["body"]) for m in items}
+    df = Counter(t for bag in bags.values() for t in bag)
+    n = len(items)
+    vec: dict[int, dict[str, float]] = {}
+    for i, bag in bags.items():
+        v = {t: (1 + math.log(c)) * math.log(1 + n / df[t]) for t, c in bag.items() if df[t] > 1}
+        norm = math.sqrt(sum(((1 + math.log(c)) * math.log(1 + n / df[t])) ** 2 for t, c in bag.items())) or 1
+        vec[i] = {t: x / norm for t, x in v.items()}
+    by_title = {m["title"].strip().lower(): m["id"] for m in items}
+    manual = {tuple(sorted((m["id"], by_title[t]))) for m in items for t in wiki_links(m["body"])
+              if t in by_title and by_title[t] != m["id"]}
+
+    found = []
+    ids = [m["id"] for m in items]
+    for x, a in enumerate(ids):
+        for b in ids[x + 1:]:
+            key = (min(a, b), max(a, b))
+            small, large = sorted((vec[a], vec[b]), key=len)
+            parts = {t: v * large[t] for t, v in small.items() if t in large}
+            score = sum(parts.values())
+            why = _top(parts)
+            if key in manual or marks.get(key) == 1:
+                kind = "manual" if key in manual else "confirmed"
+            elif score >= LINK_MIN and len(why) > 1:
+                kind = "auto"
+            else:
+                continue
+            if marks.get(key) != -1:
+                found.append({"a": key[0], "b": key[1], "kind": kind, "score": round(score, 3), "why": why})
+    # у каждого материала оставляем самые сильные найденные связи, иначе граф превращается в клубок
+    keep, used = [], Counter()
+    for e in sorted(found, key=lambda e: (e["kind"] == "auto", -e["score"])):
+        if e["kind"] != "auto" or min(used[e["a"]], used[e["b"]]) < LINKS_PER_NODE:
+            keep.append(e)
+            used[e["a"]] += 1
+            used[e["b"]] += 1
+    return keep, _concepts(bags, vec, df, n)
+
+
+def _top(parts: dict[str, float], limit: int = 5) -> list[str]:
+    out: list[str] = []
+    seen: list[set[str]] = []
+    for t in sorted(parts, key=lambda t: (-parts[t] * (1.3 if " " in t else 1), t)):
+        lemmas = {_tag(w)[1] for w in t.split()}
+        if not any(lemmas <= s or s <= lemmas for s in seen):  # «счисление» рядом с «система счисления» лишнее
+            out.append(t)
+            seen.append(lemmas)
+        if len(out) == limit:
+            break
+    return out
+
+
+def _concepts(bags, vec, df, n) -> list[dict]:
+    """Понятия, которые соединяют несколько материалов, но не все сразу."""
+    weight = {t: sum(v.get(t, 0) for v in vec.values()) for t, c in df.items() if 2 <= c <= max(3, n * 0.6)}
+    names = _top(weight, max(6, min(24, n)))
+    return [{"name": t, "materials": [i for i, bag in bags.items() if t in bag]} for t in names]
+
+
+# ---------- вопросы ----------
+_SENT = re.compile(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z«\"])|\n+")
+_DEF = re.compile(r"^(?P<term>[А-ЯЁA-Z][^—–.:!?]{1,58}?)\s+[—–-]\s+(?:это\s+)?(?P<text>.{20,240}?)[.;]?$")
+_CALLED = re.compile(r"^(?P<text>[А-ЯЁ].{15,200}?)\s+назыв(?:ается|аются|ают)\s+(?P<term>[^,.;:]{3,50})[.;]?$")
+
+
+def sentences(text: str) -> list[str]:
+    out = []
+    for line in clean(text).split("\n"):
+        if line.lstrip().startswith("#"):
+            continue
+        out += [" ".join(s.split()) for s in _SENT.split(line)]
+    return [s for s in out if 25 <= len(s) <= 300]
+
+
+@lru_cache(maxsize=500)
+def definitions(text: str) -> tuple[tuple[str, str, str], ...]:
+    out, seen = [], set()
+    for s in sentences(text):
+        m = _DEF.match(s) or _CALLED.match(s)
+        if not m:
+            continue
+        term, body = m["term"].strip(" «»\""), m["text"].strip()
+        words = _WORD.findall(term)
+        if not 1 <= len(words) <= 5 or not any(_tag(w)[0] == "N" for w in words) or term.lower() in seen:
+            continue
+        if term.split()[0].lower() in ("если", "это", "при", "для", "так", "то", "он", "она", "они", "пример"):
+            continue
+        seen.add(term.lower())
+        out.append((term[0].upper() + term[1:], body[0].upper() + body[1:].rstrip(".;"), s))
+    return tuple(out)
+
+
+def _key(*parts: str) -> str:
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
+
+
+def questions(material: dict, others: list[dict], rng: random.Random) -> list[dict]:
+    """Вопросы по одному материалу. Неверные варианты берутся из него и из соседних."""
+    own = definitions(material["body"])
+    pool = [d for m in others for d in definitions(m["body"])]
+    out = []
+    for term, body, quote in own:
+        wrong = _pick([d for d in own if d[0] != term], pool, term, rng)
+        if len(wrong) < 3:
+            continue
+        if rng.random() < 0.5:
+            q, right, bad = f"Что такое «{term}»?", body, [w[1] for w in wrong]
+        else:
+            q, right, bad = f"О чём речь: «{body}»?", term, [w[0] for w in wrong]
+        out.append(_question(material, q, right, bad, quote, rng))
+    out += _cloze(material, others, {q["quote"] for q in out}, rng)
+    return out
+
+
+def _pick(own: list, pool: list, term: str, rng: random.Random) -> list:
+    pool = [d for d in pool if d[0].lower() != term.lower()]
+    rng.shuffle(own)
+    rng.shuffle(pool)
+    out, names = [], {term.lower()}
+    for d in own + pool:
+        if d[0].lower() not in names:
+            names.add(d[0].lower())
+            out.append(d)
+        if len(out) == 3:
+            break
+    return out
+
+
+def _cloze(material: dict, others: list[dict], used: set[str], rng: random.Random) -> list[dict]:
+    bag = terms(material["title"], material["body"])
+    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if " " not in t][:14]
+    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if " " not in t and t not in bag]
+    out, taken = [], set()
+    for s in sentences(material["body"]):
+        if s in used or len(s) > 220 or len(s) < 45:
+            continue
+        hits = [(w, _tag(w)[1]) for w in _WORD.findall(s) if _tag(w)[0] == "N"]
+        word, lemma = next(((w, l) for w, l in hits if l in key and l not in taken), ("", ""))
+        inside = {l for _, l in hits}
+        wrong = [t for t in key if t != lemma and t not in inside]
+        rng.shuffle(wrong)
+        extra = sorted(set(spare) - inside - {lemma})
+        rng.shuffle(extra)
+        wrong = (wrong + extra)[:3]
+        if not word or len(wrong) < 3:
+            continue
+        taken.add(lemma)
+        blank = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "_____", s)
+        out.append(_question(material, f"Какое слово пропущено (дано в начальной форме)? {blank}", lemma, wrong, s, rng))
+    return out
+
+
+def _question(material, text, right, wrong, quote, rng) -> dict:
+    options = [right, *wrong]
+    rng.shuffle(options)
+    return {"material_id": material["id"], "key": _key(str(material["id"]), text), "q": text,
+            "options": options, "right": options.index(right), "quote": quote}
+
+
+def make_quiz(targets: list[dict], everything: list[dict], size: int = 6, seed: int | None = None) -> list[dict]:
+    """По очереди берёт вопросы из каждого материала. targets стоят в порядке важности."""
+    rng = random.Random(seed)
+    piles = []
+    for m in targets:
+        same = [x for x in everything if x["id"] != m["id"] and x["subject"] == m["subject"]]
+        rest = [x for x in everything if x["id"] != m["id"] and x["subject"] != m["subject"]]
+        pile = questions(m, same + rest, rng)
+        defs = [q for q in pile if not q["q"].startswith("Какое слово")]
+        cloze = [q for q in pile if q["q"].startswith("Какое слово")]
+        rng.shuffle(defs)
+        rng.shuffle(cloze)
+        for q in m.get("ai_questions", []):
+            defs.insert(0, _question(m, q["q"], q["right"], list(q["wrong"]), q["quote"], rng))
+        piles.append(defs + cloze)
+    out = []
+    while len(out) < size and any(piles):
+        for pile in piles:
+            if pile and len(out) < size:
+                out.append(pile.pop(0))
+    return out
+
+
+def level(results: list[int]) -> str:
+    """Оценка темы по последним ответам, свежие важнее. Пустая строка: ещё не проверяли."""
+    if not results:
+        return ""
+    last = results[-8:]
+    weights = [0.75 ** (len(last) - 1 - i) for i in range(len(last))]
+    share = sum(w * r for w, r in zip(weights, last)) / sum(weights)
+    return "gap" if share < 0.6 else "ok" if share < 0.85 or len(last) < 3 else "strong"

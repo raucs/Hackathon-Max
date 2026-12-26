@@ -1,0 +1,689 @@
+import json
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import date
+from typing import Literal
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import auth, config, demo, extract, knowledge, llm, queue, schedule
+from .db import connect, get_db, init, tx
+
+MAX_MATERIALS = 300
+MAX_BODY = 64 * 1024 * 1024
+CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' data: blob:; "
+       "object-src 'none'; base-uri 'none'; form-action 'self'; "
+       "frame-ancestors 'self' https://max.ru https://*.max.ru")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init()
+    yield
+
+
+app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
+account_fails = auth.Limiter(10, 600)
+demo_logins = auth.Limiter(300, 3600)
+DIRECTORY = json.loads((config.ROOT / "app" / "directory.json").read_text(encoding="utf-8"))
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    length = request.headers.get("content-length", "")
+    if request.method in ("POST", "PATCH") and (not length.isdigit() or int(length) > MAX_BODY):
+        return JSONResponse({"detail": "Слишком большой запрос"}, 413)
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    # фронтенд без сборки: пусть браузер каждый раз сверяет версию, а не показывает старую
+    response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api") else "no-cache"
+    return response
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def client_ip(request: Request) -> str:
+    """За прокси настоящий адрес стоит последним: его дописал наш Caddy, а не посетитель."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    return forwarded or (request.client.host if request.client else "")
+
+
+def link(param: str, space: str = "real") -> str:
+    """Ссылка на экран. В демо впереди стоит код комнаты, чтобы гость попал в неё же."""
+    if space != "real":
+        param = space + param
+    if config.BOT_NAME and config.BOT_TOKEN:
+        return f"https://max.ru/{config.BOT_NAME}?startapp={param}"
+    return f"{config.PUBLIC_URL}/?startapp={param}"
+
+
+# ---------- вход ----------
+class InitData(BaseModel):
+    init_data: str = Field(max_length=8000)
+
+
+class Account(BaseModel):
+    login: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+    init_data: str = Field("", max_length=8000)
+
+
+class DemoLogin(BaseModel):
+    room: str = Field("", max_length=40, pattern=r"^[A-Za-z0-9_-]*$")
+    role: Literal["student", "teacher"] = "student"
+
+
+@app.get("/api/config")
+def get_config():
+    return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN), "account": bool(auth.accounts()),
+            "llm": llm.enabled(), "teacher": bool(config.TEACHER_CODE)}
+
+
+def max_user(init_data: str) -> dict:
+    if not config.BOT_TOKEN:
+        raise HTTPException(503, "Вход через MAX ещё не настроен: на сервере нет токена бота")
+    try:
+        return auth.check_init_data(init_data, config.BOT_TOKEN)
+    except (ValueError, KeyError, TypeError) as e:
+        raise HTTPException(401, "MAX не подтвердил вход. Закройте мини-приложение и откройте снова") from e
+
+
+@app.post("/api/login/max")
+def login_max(x: InitData, db=Depends(get_db)):
+    u = max_user(x.init_data)
+    name = " ".join(filter(None, (u.get("first_name"), u.get("last_name"))))[:80] or "Студент"
+    db.execute("INSERT INTO users(max_id,name,created_at) VALUES(?,?,?) ON CONFLICT(max_id) DO NOTHING",
+               (str(u["id"]), name, now()))
+    uid = db.execute("SELECT id FROM users WHERE max_id=?", (str(u["id"]),)).fetchone()["id"]
+    return {"token": auth.new_session(db, uid)}
+
+
+@app.post("/api/login/account")
+def login_account(x: Account, request: Request, db=Depends(get_db)):
+    if not auth.accounts():
+        raise HTTPException(503, "Вход по цифровому аккаунту ещё не настроен на сервере")
+    ip, who = client_ip(request), "acc:" + x.login.strip().lower()[:100]
+    login_fails.check(ip)
+    account_fails.check(who)
+    found = auth.check_account(x.login, x.password)
+    if not found:
+        login_fails.add(ip)
+        account_fails.add(who)
+        raise HTTPException(401, "Логин или пароль не подошли")
+    key = found["login"].lower()
+    max_id = str(max_user(x.init_data)["id"]) if x.init_data and config.BOT_TOKEN else None
+    with tx(db):
+        row = db.execute("SELECT id FROM users WHERE account=?", (key,)).fetchone()
+        if not row:
+            sub = str(found.get("subgroup") or "0")
+            role = "teacher" if found.get("role") == "teacher" else "student"
+            uid = db.execute(
+                "INSERT INTO users(account,name,role,grp,subgroup,created_at) VALUES(?,?,?,?,?,?)",
+                (key, found.get("name") or "Студент", role, found.get("group") or "",
+                 int(sub) if sub.isdigit() else 0, now())).lastrowid
+        else:
+            uid = row["id"]
+        if max_id:  # в следующий раз MAX откроет сразу этот аккаунт
+            db.execute("UPDATE users SET max_id=NULL WHERE max_id=? AND id<>?", (max_id, uid))
+            db.execute("UPDATE users SET max_id=? WHERE id=?", (max_id, uid))
+    return {"token": auth.new_session(db, uid)}
+
+
+@app.post("/api/login/demo")
+def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
+    if not config.DEMO_MODE:
+        raise HTTPException(403, "Демо-режим выключен")
+    demo_logins.check(client_ip(request))
+    demo_logins.add(client_ip(request))
+    with tx(db):
+        db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
+        space = x.room if x.room.startswith("demo_") else ""
+        if not space or not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
+            space = "demo_" + secrets.token_urlsafe(9)  # всегда 12 знаков, на это опирается разбор ссылки
+            seed_demo(db, space)
+        if x.role == "teacher":
+            uid = db.execute("SELECT id FROM users WHERE space=? AND role='teacher'", (space,)).fetchone()["id"]
+        else:
+            n = db.execute("SELECT COUNT(*) c FROM users WHERE space=?", (space,)).fetchone()["c"]
+            if n > 60:
+                raise HTTPException(409, "В этой демо-комнате уже много людей, откройте новую")
+            uid = add_user(db, space, "Студент Демо" if n == len(demo.PEOPLE) + 1 else f"Гость {n - len(demo.PEOPLE)}", 1)
+            seed_notes(db, uid)
+    return {"token": auth.new_session(db, uid)}
+
+
+def add_user(db, space, name, subgroup=0, role="student") -> int:
+    return db.execute("INSERT INTO users(space,name,role,grp,subgroup,created_at) VALUES(?,?,?,?,?,?)",
+                      (space, name, role, demo.GROUP, subgroup, now())).lastrowid
+
+
+def seed_demo(db, space: str) -> None:
+    teacher = add_user(db, space, demo.TEACHER, role="teacher")
+    people = [add_user(db, space, name, i % 2 + 1) for i, name in enumerate(demo.PEOPLE)]
+    subject, room = "Программирование", "1-109"
+    old = add_reception(db, space, teacher, True, demo.GROUP, 0, demo.TEACHER, subject, room, now() - 86400)
+    db.execute("UPDATE receptions SET state='done' WHERE id=?", (old,))
+    for uid in people[:2]:  # Аню приняли, Бориса не успели: сегодня он пойдёт первым
+        db.execute("INSERT INTO entries(reception_id,user_id,name,ticket,state) SELECT ?,id,name,?,? FROM users WHERE id=?",
+                   (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
+    fresh = add_reception(db, space, teacher, True, demo.GROUP, 0, demo.TEACHER, subject, room, now() + 3 * 3600)
+    for uid, work in zip(people[1:], ("Лабораторная 3", "Лабораторная 4", "Лабораторная 3")):
+        db.execute("INSERT INTO entries(reception_id,user_id,name,work,ticket) SELECT ?,id,name,?,? FROM users WHERE id=?",
+                   (fresh, work, secrets.token_hex(4), uid))
+
+
+def seed_notes(db, uid: int) -> None:
+    for subject, title, body in demo.NOTES:
+        mid = add_material(db, uid, subject, title, "note", body)
+        results = demo.RESULTS.get(title)
+        if results:
+            quiz = db.execute("INSERT INTO quizzes(user_id,items,created_at) VALUES(?,'[]',?)", (uid, now())).lastrowid
+            db.executemany("INSERT INTO answers VALUES(?,?,?,?,?,?)",
+                           [(quiz, n, uid, mid, ok, now()) for n, ok in enumerate(results)])
+
+
+@app.post("/api/logout")
+def logout(authorization: str = Header(""), db=Depends(get_db)):
+    auth.end_session(db, authorization)
+    return {}
+
+
+# ---------- профиль ----------
+class Profile(BaseModel):
+    name: str | None = Field(None, min_length=2, max_length=80)
+    grp: str | None = Field(None, max_length=40)
+    subgroup: int | None = Field(None, ge=0, le=9)
+    subs: dict[str, int] | None = None
+
+
+@app.get("/api/me")
+def get_me(u=Depends(auth.current_user)):
+    return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
+            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "account": bool(u["account"]),
+            "room": u["space"] if u["space"] != "real" else None,
+            "room_link": link("", u["space"]) if u["space"] != "real" else None,
+            "group_link": link(f"g_{group_code(u['grp'])}_{u['subgroup']}", u["space"]) if u["grp"] else None}
+
+
+def group_code(grp: str) -> str:
+    """Русские буквы в startapp нельзя, поэтому шифр передаём в шестнадцатеричном виде."""
+    return grp.encode().hex()
+
+
+@app.patch("/api/me")
+def patch_me(x: Profile, u=Depends(auth.current_user), db=Depends(get_db)):
+    if x.grp:
+        try:
+            if x.grp not in schedule.index():
+                raise HTTPException(400, "Такой группы нет в расписании ВятГУ")
+        except LookupError as e:
+            raise HTTPException(503, str(e)) from e
+    if x.subs is not None and (len(x.subs) > 60 or any(len(k) > 200 or not 0 <= v <= 9 for k, v in x.subs.items())):
+        raise HTTPException(400, "Неверные подгруппы")
+    data = x.model_dump(exclude_none=True)
+    if "subs" in data:
+        data["subs"] = json.dumps(data["subs"], ensure_ascii=False)
+    elif "grp" in data and data["grp"] != u["grp"]:
+        data["subs"] = "{}"  # у другой группы другие предметы
+    for k, v in data.items():  # имена полей приходят только из модели Profile
+        db.execute(f"UPDATE users SET {k}=? WHERE id=?", (v, u["id"]))
+    return {}
+
+
+class Code(BaseModel):
+    code: str = Field(max_length=100)
+
+
+@app.post("/api/me/teacher")
+def become_teacher(x: Code, request: Request, u=Depends(auth.current_user), db=Depends(get_db)):
+    login_fails.check(client_ip(request))
+    if not config.TEACHER_CODE or not secrets.compare_digest(x.code.encode(), config.TEACHER_CODE.encode()):
+        login_fails.add(client_ip(request))
+        raise HTTPException(403, "Код не подошёл")
+    db.execute("UPDATE users SET role='teacher' WHERE id=?", (u["id"],))
+    return {}
+
+
+@app.delete("/api/me")
+def delete_me(u=Depends(auth.current_user), db=Depends(get_db)):
+    db.execute("DELETE FROM users WHERE id=?", (u["id"],))
+    return {}
+
+
+# ---------- расписание ----------
+@app.get("/api/groups")
+def groups(q: str = Query("", max_length=40)):
+    try:
+        names = sorted(schedule.index())
+    except LookupError as e:
+        raise HTTPException(503, str(e)) from e
+    key = "".join(ch for ch in q.lower() if ch.isalnum())
+    return [n for n in names if key in "".join(ch for ch in n.lower() if ch.isalnum())][:30]
+
+
+@app.get("/api/schedule")
+def get_schedule(day: date | None = None, u=Depends(auth.current_user)):
+    if not u["grp"]:
+        raise HTTPException(409, "Сначала выберите группу")
+    try:
+        s = schedule.for_group(u["grp"], day)
+    except KeyError as e:
+        raise HTTPException(404, e.args[0]) from e
+    except LookupError as e:
+        raise HTTPException(503, str(e)) from e
+    subs = json.loads(u["subs"])
+    s["lessons"] = [{**x, "mine": schedule.is_mine(x, u["subgroup"], subs)} for x in s["lessons"]]
+    s["subgroups"] = schedule.subgroup_sets(s["lessons"])
+    s["today"] = schedule.today().isoformat()
+    return s
+
+
+# ---------- материалы и граф ----------
+class NewMaterial(BaseModel):
+    subject: str = Field(min_length=1, max_length=120)
+    title: str = Field(min_length=1, max_length=120)
+    body: str = Field(min_length=40, max_length=extract.MAX_TEXT)
+
+
+class Mark(BaseModel):
+    a: int
+    b: int
+    mark: Literal[-1, 0, 1]
+
+
+def add_material(db, uid: int, subject: str, title: str, kind: str, body: str) -> int:
+    mid = db.execute("INSERT INTO materials(owner_id,code,subject,title,kind,body,created_at) VALUES(?,?,?,?,?,?,?)",
+                     (uid, secrets.token_urlsafe(12), subject.strip(), title.strip(), kind, body, now())).lastrowid
+    db.execute("INSERT INTO shelf VALUES(?,?,?)", (uid, mid, now()))
+    return mid
+
+
+def shelf(db, uid: int) -> list[dict]:
+    rows = db.execute("SELECT m.* FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? ORDER BY m.id", (uid,))
+    return [{**dict(r), "ai_questions": json.loads(r["ai_questions"])} for r in rows]
+
+
+def levels(db, uid: int) -> dict[int, str]:
+    results: dict[int, list[int]] = {}
+    for r in db.execute("SELECT material_id, ok FROM answers WHERE user_id=? ORDER BY at, quiz_id, n", (uid,)):
+        results.setdefault(r["material_id"], []).append(r["ok"])
+    return {k: knowledge.level(v) for k, v in results.items()}
+
+
+def one_material(db, uid: int, mid: int) -> dict:
+    r = db.execute("SELECT m.* FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? AND m.id=?",
+                   (uid, mid)).fetchone()
+    if not r:
+        raise HTTPException(404, "Материал не найден")
+    return dict(r)
+
+
+def room_for(db, uid: int, more: int = 1) -> None:
+    if db.execute("SELECT COUNT(*) c FROM shelf WHERE user_id=?", (uid,)).fetchone()["c"] + more > MAX_MATERIALS:
+        raise HTTPException(409, f"В графе может быть до {MAX_MATERIALS} материалов")
+
+
+def ai_job(ids: list[int]) -> None:
+    db = connect()
+    try:
+        for mid in ids:
+            m = db.execute("SELECT title, body FROM materials WHERE id=?", (mid,)).fetchone()
+            found = llm.questions(m["title"], m["body"]) if m else []
+            if found:
+                db.execute("UPDATE materials SET ai_questions=? WHERE id=?", (json.dumps(found, ensure_ascii=False), mid))
+    finally:
+        db.close()
+
+
+@app.get("/api/graph")
+def graph(u=Depends(auth.current_user), db=Depends(get_db)):
+    items, lv = shelf(db, u["id"]), levels(db, u["id"])
+    marks = {(r["a"], r["b"]): r["mark"] for r in db.execute("SELECT * FROM link_marks WHERE user_id=?", (u["id"],))}
+    links, concepts = knowledge.build_links(items, marks)
+    return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
+                       "level": lv.get(m["id"], "")} for m in items],
+            "links": links, "concepts": concepts}
+
+
+@app.post("/api/materials")
+def create_material(x: NewMaterial, jobs: BackgroundTasks, u=Depends(auth.current_user), db=Depends(get_db)):
+    room_for(db, u["id"])
+    with tx(db):
+        mid = add_material(db, u["id"], x.subject, x.title, "note", x.body)
+    if llm.enabled():
+        jobs.add_task(ai_job, [mid])
+    return {"id": mid}
+
+
+@app.post("/api/materials/upload")
+def upload(files: list[UploadFile], jobs: BackgroundTasks, subject: str = Form(min_length=1, max_length=120),
+           u=Depends(auth.current_user), db=Depends(get_db)):
+    if len(files) > 50:
+        raise HTTPException(400, "За один раз можно загрузить до 50 файлов")
+    room_for(db, u["id"], len(files))
+    added, errors = [], []
+    for f in files:
+        try:
+            title, kind, body = extract.from_file(f.filename or "", f.file.read(extract.MAX_FILE + 1))
+        except ValueError as e:
+            errors.append({"name": f.filename, "error": str(e)})
+            continue
+        with tx(db):
+            added.append(add_material(db, u["id"], subject, title, kind, body))
+    if added and llm.enabled():
+        jobs.add_task(ai_job, added)
+    return {"added": added, "errors": errors}
+
+
+@app.get("/api/materials/{mid}")
+def get_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
+    m = one_material(db, u["id"], mid)
+    return {"id": mid, "title": m["title"], "subject": m["subject"], "kind": m["kind"], "body": m["body"],
+            "mine": m["owner_id"] == u["id"], "link": link("m_" + m["code"], u["space"])}
+
+
+@app.patch("/api/materials/{mid}")
+def edit_material(mid: int, x: NewMaterial, u=Depends(auth.current_user), db=Depends(get_db)):
+    if one_material(db, u["id"], mid)["owner_id"] != u["id"]:
+        raise HTTPException(403, "Менять материал может только автор")
+    db.execute("UPDATE materials SET subject=?, title=?, body=?, ai_questions='[]' WHERE id=?",
+               (x.subject, x.title, x.body, mid))
+    return {}
+
+
+@app.delete("/api/materials/{mid}")
+def delete_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
+    if one_material(db, u["id"], mid)["owner_id"] == u["id"]:
+        db.execute("DELETE FROM materials WHERE id=?", (mid,))
+    else:
+        db.execute("DELETE FROM shelf WHERE user_id=? AND material_id=?", (u["id"], mid))
+    return {}
+
+
+def shared(db, code: str, space: str):
+    m = db.execute("SELECT m.*, u.name owner FROM materials m JOIN users u ON u.id=m.owner_id WHERE m.code=? AND u.space=?",
+                   (code, space)).fetchone()
+    if not m:
+        raise HTTPException(404, "Материал удалён или ссылка неверная")
+    return m
+
+
+@app.get("/api/shared/{code}")
+def see_shared(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
+    m = shared(db, code, u["space"])
+    return {"title": m["title"], "subject": m["subject"], "owner": m["owner"], "body": m["body"][:600]}
+
+
+@app.post("/api/shared/{code}")
+def take_shared(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
+    m = shared(db, code, u["space"])
+    room_for(db, u["id"])
+    db.execute("INSERT OR IGNORE INTO shelf VALUES(?,?,?)", (u["id"], m["id"], now()))
+    return {"id": m["id"]}
+
+
+@app.post("/api/links")
+def mark_link(x: Mark, u=Depends(auth.current_user), db=Depends(get_db)):
+    one_material(db, u["id"], x.a), one_material(db, u["id"], x.b)
+    if x.a == x.b:
+        raise HTTPException(400, "Нужны два разных материала")
+    a, b = sorted((x.a, x.b))
+    if x.mark:
+        db.execute("INSERT OR REPLACE INTO link_marks VALUES(?,?,?,?)", (u["id"], a, b, x.mark))
+    else:
+        db.execute("DELETE FROM link_marks WHERE user_id=? AND a=? AND b=?", (u["id"], a, b))
+    return {}
+
+
+# ---------- тест ----------
+class NewQuiz(BaseModel):
+    material_id: int | None = None
+    subject: str | None = Field(None, max_length=120)
+
+
+class Answer(BaseModel):
+    n: int = Field(ge=0, le=50)
+    choice: int = Field(ge=0, le=3)
+
+
+@app.post("/api/quiz")
+def new_quiz(x: NewQuiz, u=Depends(auth.current_user), db=Depends(get_db)):
+    items, lv = shelf(db, u["id"]), levels(db, u["id"])
+    targets = [m for m in items if (x.material_id is None or m["id"] == x.material_id)
+               and (x.subject is None or m["subject"] == x.subject)]
+    order = {"gap": 0, "": 1, "ok": 2, "strong": 3}  # сначала пробелы, потом непроверенное
+    targets.sort(key=lambda m: order[lv.get(m["id"], "")])
+    quiz = knowledge.make_quiz(targets[:6], items)
+    if not quiz:
+        raise HTTPException(422, "Не хватает определений для теста. Помогают фразы вида «Матрица — это таблица чисел»")
+    db.execute("DELETE FROM quizzes WHERE user_id=? AND created_at<? AND id NOT IN (SELECT quiz_id FROM answers)",
+               (u["id"], now() - 86400))
+    qid = db.execute("INSERT INTO quizzes(user_id,items,created_at) VALUES(?,?,?)",
+                     (u["id"], json.dumps(quiz, ensure_ascii=False), now())).lastrowid
+    titles = {m["id"]: m["title"] for m in items}
+    return {"id": qid, "items": [{"q": q["q"], "options": q["options"], "material_id": q["material_id"],
+                                  "title": titles[q["material_id"]]} for q in quiz]}
+
+
+@app.post("/api/quiz/{qid}/answer")
+def answer(qid: int, x: Answer, u=Depends(auth.current_user), db=Depends(get_db)):
+    quiz = db.execute("SELECT items FROM quizzes WHERE id=? AND user_id=?", (qid, u["id"])).fetchone()
+    items = json.loads(quiz["items"]) if quiz else []
+    if x.n >= len(items):
+        raise HTTPException(404, "Вопрос не найден")
+    q = items[x.n]
+    one_material(db, u["id"], q["material_id"])
+    ok = x.choice == q["right"]
+    # засчитывается только первый ответ
+    db.execute("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?,?)", (qid, x.n, u["id"], q["material_id"], int(ok), now()))
+    return {"ok": ok, "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
+
+
+# ---------- «Принимаю сейчас» ----------
+class NewReception(BaseModel):
+    teacher: str = Field(min_length=2, max_length=80)
+    subject: str = Field(min_length=1, max_length=120)
+    room: str = Field(min_length=1, max_length=60)
+    minutes: int = Field(ge=10, le=600)
+    subgroup: int = Field(0, ge=0, le=9)
+    grp: str = Field("", max_length=40)
+
+
+class Join(BaseModel):
+    work: str = Field("", max_length=80)
+
+
+class Number(BaseModel):
+    number: str = Field(pattern=r"^\d{1,18}$")
+
+
+def add_reception(db, space, host, by_teacher, grp, subgroup, teacher, subject, room, until) -> int:
+    secret, commit = queue.new_secret()
+    return db.execute(
+        "INSERT INTO receptions(space,code,host_id,by_teacher,grp,subgroup,teacher,subject,room,until_at,secret,commitment,created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (space, secrets.token_urlsafe(9), host, int(by_teacher), grp, subgroup, teacher, subject, room, until,
+         secret, commit, now())).lastrowid
+
+
+def reception(db, code: str, u) -> dict:
+    r = db.execute("SELECT * FROM receptions WHERE code=? AND space=?", (code, u["space"])).fetchone()
+    if not r:
+        raise HTTPException(404, "Приём не найден")
+    return dict(r)
+
+
+def line(db, rid: int) -> list[dict]:
+    return [dict(e) for e in db.execute(
+        "SELECT * FROM entries WHERE reception_id=? ORDER BY state='done' DESC, done_at, state='now' DESC, pos, id", (rid,))]
+
+
+def public(db, r: dict, u) -> dict:
+    entries = line(db, r["id"])
+    out = {k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "grp", "subgroup",
+                             "commitment", "number")}
+    # до жребия порядок записи не показываем как очередь: сортируем по имени
+    if r["state"] in ("signup", "closed"):
+        entries.sort(key=lambda e: e["name"])
+    out |= {"by_teacher": bool(r["by_teacher"]), "host": r["host_id"] == u["id"], "link": link("q_" + r["code"], u["space"]),
+            "secret": r["secret"] if r["number"] else None,
+            "entries": [{"id": e["id"], "name": e["name"], "work": e["work"], "ticket": e["ticket"], "prio": e["prio"],
+                         "late": e["late"], "state": e["state"], "drawn_pos": e["drawn_pos"],
+                         "me": e["user_id"] == u["id"]} for e in entries]}
+    return out
+
+
+def advance(db, rid: int) -> None:
+    """Если никто не отвечает, вызывает следующего."""
+    if not db.execute("SELECT 1 FROM entries WHERE reception_id=? AND state='now'", (rid,)).fetchone():
+        db.execute("UPDATE entries SET state='now' WHERE id=(SELECT id FROM entries WHERE reception_id=? AND "
+                   "state='waiting' ORDER BY pos LIMIT 1)", (rid,))
+
+
+def to_end(db, rid: int, entry_id: int, why: int) -> None:
+    db.execute("UPDATE entries SET state='waiting', late=?, pos=(SELECT MAX(pos)+1 FROM entries WHERE reception_id=?) "
+               "WHERE id=?", (why, rid, entry_id))
+
+
+@app.get("/api/receptions")
+def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
+    rows = db.execute(
+        "SELECT r.*, (SELECT COUNT(*) FROM entries e WHERE e.reception_id=r.id AND e.state<>'done') waiting,"
+        " EXISTS(SELECT 1 FROM entries e WHERE e.reception_id=r.id AND e.user_id=?) joined"
+        " FROM receptions r WHERE space=? AND (grp=? OR host_id=?) AND state<>'done' AND until_at>? ORDER BY until_at",
+        (u["id"], u["space"], u["grp"], u["id"], now() - 3 * 3600))
+    return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "until_at", "state", "subgroup", "waiting")},
+             "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
+
+
+@app.post("/api/receptions")
+def create_reception(x: NewReception, u=Depends(auth.current_user), db=Depends(get_db)):
+    grp = x.grp or u["grp"]
+    if not grp:
+        raise HTTPException(409, "Сначала выберите группу")
+    if u["role"] != "teacher" and grp != u["grp"]:
+        raise HTTPException(403, "Студент открывает приём только для своей группы")
+    with tx(db):
+        active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
+                            (u["id"], now())).fetchone()["c"]
+        if active >= 5:
+            raise HTTPException(409, "У вас уже пять открытых приёмов, завершите лишние")
+        rid = add_reception(db, u["space"], u["id"], u["role"] == "teacher", grp, x.subgroup, x.teacher.strip(),
+                            x.subject.strip(), x.room.strip(), now() + x.minutes * 60)
+    return {"code": db.execute("SELECT code FROM receptions WHERE id=?", (rid,)).fetchone()["code"]}
+
+
+@app.get("/api/receptions/{code}")
+def get_reception(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
+    return public(db, reception(db, code, u), u)
+
+
+@app.post("/api/receptions/{code}/join")
+def join(code: str, x: Join, u=Depends(auth.current_user), db=Depends(get_db)):
+    with tx(db):
+        r = reception(db, code, u)
+        if r["state"] == "done":
+            raise HTTPException(409, "Приём уже закончился")
+        if r["host_id"] == u["id"] and u["role"] == "teacher":
+            raise HTTPException(409, "Это ваш приём")
+        mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
+        if r["subgroup"] and mine != r["subgroup"]:
+            raise HTTPException(403, f"Этот приём для подгруппы {r['subgroup']}. Свою подгруппу можно сменить в расписании")
+        late = int(r["state"] in ("closed", "live"))
+        pos = None
+        if r["state"] == "live":
+            pos = db.execute("SELECT COALESCE(MAX(pos),0)+1 p FROM entries WHERE reception_id=?", (r["id"],)).fetchone()["p"]
+        elif r["state"] == "closed":
+            raise HTTPException(409, "Список закрыт, сейчас будет жребий. Записаться можно сразу после него")
+        db.execute("INSERT OR IGNORE INTO entries(reception_id,user_id,name,work,ticket,late,pos) VALUES(?,?,?,?,?,?,?)",
+                   (r["id"], u["id"], u["name"], x.work.strip(), secrets.token_hex(4), late, pos))
+        if late:
+            advance(db, r["id"])
+        return public(db, r, u)
+
+
+@app.post("/api/receptions/{code}/{action}")
+def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip", "end"],
+        u=Depends(auth.current_user), db=Depends(get_db)):
+    with tx(db):
+        r = reception(db, code, u)
+        mine = db.execute("SELECT * FROM entries WHERE reception_id=? AND user_id=?", (r["id"], u["id"])).fetchone()
+        current = db.execute("SELECT * FROM entries WHERE reception_id=? AND state='now'", (r["id"],)).fetchone()
+        host = r["host_id"] == u["id"]
+        if action in ("close", "skip", "end") and not host:
+            raise HTTPException(403, "Это может только тот, кто открыл приём")
+        if action in ("leave", "yield") and not mine:
+            raise HTTPException(409, "Вас нет в этой очереди")
+        if action == "close":
+            if r["state"] != "signup":
+                raise HTTPException(409, "Запись уже закрыта")
+            if not db.execute("SELECT 1 FROM entries WHERE reception_id=?", (r["id"],)).fetchone():
+                raise HTTPException(409, "Ещё никто не записался")
+            db.execute("UPDATE receptions SET state='closed' WHERE id=?", (r["id"],))
+            # кого в прошлый раз не успели принять не по их вине, идут первыми
+            db.execute("""UPDATE entries SET prio=1 WHERE reception_id=? AND user_id IN (
+                SELECT e.user_id FROM entries e WHERE e.state<>'done' AND e.late=0 AND e.reception_id=(
+                  SELECT id FROM receptions WHERE space=? AND grp=? AND subject=? AND teacher=? AND state='done' AND id<?
+                  ORDER BY id DESC LIMIT 1))""", (r["id"], r["space"], r["grp"], r["subject"], r["teacher"], r["id"]))
+        elif action == "leave":
+            if r["state"] == "closed":
+                raise HTTPException(409, "Список закрыт. Выйти можно после жребия")
+            if mine["state"] != "done":
+                db.execute("DELETE FROM entries WHERE id=?", (mine["id"],))
+        elif action == "yield":
+            if r["state"] != "live" or mine["state"] == "done":
+                raise HTTPException(409, "Сейчас уступать нечего")
+            to_end(db, r["id"], mine["id"], 2)
+        elif action == "skip":
+            if not current:
+                raise HTTPException(409, "Сейчас никто не отвечает")
+            to_end(db, r["id"], current["id"], 3)
+        elif action == "finished":
+            if not current or not (host or current["user_id"] == u["id"]):
+                raise HTTPException(409, "Сейчас отвечает другой человек")
+            db.execute("UPDATE entries SET state='done', done_at=? WHERE id=?", (time.time_ns() // 1000, current["id"]))
+        elif action == "end":
+            db.execute("UPDATE receptions SET state='done' WHERE id=?", (r["id"],))
+            db.execute("UPDATE entries SET state='waiting' WHERE reception_id=? AND state='now'", (r["id"],))
+        r = reception(db, code, u)
+        if r["state"] == "live":
+            advance(db, r["id"])
+        return public(db, r, u)
+
+
+@app.post("/api/receptions/{code}/draw/number")
+def draw(code: str, x: Number, u=Depends(auth.current_user), db=Depends(get_db)):
+    with tx(db):
+        r = reception(db, code, u)
+        if r["host_id"] != u["id"]:
+            raise HTTPException(403, "Это может только тот, кто открыл приём")
+        if r["state"] != "closed":
+            raise HTTPException(409, "Жребий бывает один раз, после закрытия записи")
+        for i, e in enumerate(queue.draw(line(db, r["id"]), r["secret"], x.number), 1):
+            db.execute("UPDATE entries SET pos=?, drawn_pos=? WHERE id=?", (i, i, e["id"]))
+        db.execute("UPDATE receptions SET state='live', number=? WHERE id=?", (x.number, r["id"]))
+        advance(db, r["id"])
+        return public(db, reception(db, code, u), u)
+
+
+# ---------- справочник и страница ----------
+@app.get("/api/directory")
+def directory():
+    return DIRECTORY
+
+
+@app.get("/")
+def page():
+    return FileResponse(config.ROOT / "static" / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=config.ROOT / "static"), name="static")

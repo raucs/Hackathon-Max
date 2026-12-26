@@ -1,0 +1,30 @@
+"""Настройки из окружения и файла .env."""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+_env = ROOT / ".env"
+if _env.exists():
+    for _line in _env.read_text(encoding="utf-8").splitlines():
+        if "=" in _line and not _line.lstrip().startswith("#"):
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip("\"'"))
+
+
+def _flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    return default if not raw else raw in ("1", "true", "yes", "on")
+
+
+PORT = int(os.getenv("PORT") or 8000)
+PUBLIC_URL = os.getenv("PUBLIC_URL", "").rstrip("/")
+DB_PATH = os.getenv("DB_PATH") or str(ROOT / "data" / "vyatguru.db")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+BOT_NAME = os.getenv("BOT_NAME", "").lstrip("@")
+DEMO_MODE = _flag("DEMO_MODE", True)
+TEACHER_CODE = os.getenv("TEACHER_CODE", "")
+ACCOUNTS_CSV = ROOT / (os.getenv("ACCOUNTS_CSV") or "accounts.csv")
+LLM_URL = os.getenv("LLM_URL", "").rstrip("/")
+LLM_KEY = os.getenv("LLM_KEY", "")
+LLM_MODEL = os.getenv("LLM_MODEL", "")
+SCHEDULE_HOST = "https://old.vyatsu.ru"
