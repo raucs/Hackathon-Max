@@ -340,9 +340,10 @@ def test_history(c, plan, monkeypatch):
     moodle.load_history()
     g = c.get("/api/graph", headers=head(me)).json()
     assert g["moodle"]["state"] == "ok"
+    now = moodle.term(int(time.time()))  # семестр ставим только предметам из расписания
     assert {(n["subject"], n["title"], n["term"]) for n in g["nodes"] if n["subject"] in ("Математика", "Философия")} == {
-        ("Математика", "Ряды", "осень 2023"), ("Математика", "Пределы и ряды", "осень 2023"),
-        ("Философия", "Стоики", "осень 2023"), ("Философия", "Пределы и ряды", "осень 2023")}
+        ("Математика", "Ряды", now), ("Математика", "Пределы и ряды", now),
+        ("Философия", "Стоики", ""), ("Философия", "Пределы и ряды", "")}
     # второй проход и второй запрос ничего не удваивают, удалённая тема не возвращается
     gone = next(n["id"] for n in g["nodes"] if n["title"] == "Стоики")
     c.delete(f"/api/materials/{gone}", headers=head(me))

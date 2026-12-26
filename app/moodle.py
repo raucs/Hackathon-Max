@@ -210,7 +210,14 @@ def term(start: int) -> str:
     if not start:
         return ""
     d = datetime.fromtimestamp(start, topics.MSK)
+    if d.month == 1:  # январская сессия относится к осеннему семестру
+        return f"осень {d.year - 1}"
     return f"{'осень' if d.month >= 8 else 'весна'} {d.year}"
+
+
+def course_term(course: dict, current: bool) -> str:
+    """Семестр предмета. Надёжно известен только текущий, по расписанию: дате начала в Moodle ВятГУ верить нельзя."""
+    return term(int(time.time())) if current else ""
 
 
 def reason(e: Exception) -> str:
@@ -266,7 +273,7 @@ def load_history() -> None:
                 topics.forget_history(db, config.MOODLE_GROUP, c["id"], [item for item, _ in found])
                 for i, (item, title) in enumerate(found):
                     topics.put_history(db, config.MOODLE_GROUP, c["id"], item, current.get(c["id"]) or course_name(c["fullname"]),
-                                       title, term(begin), begin + i, c["id"] in current)
+                                       title, course_term(c, c["id"] in current), max(begin, 1) + i, c["id"] in current)
     finally:
         db.close()
     log.warning("из Moodle: курсов %d, тем %d, не прочитано %d", len(courses), count, failed)
