@@ -10,10 +10,10 @@ from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, places, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
@@ -753,6 +753,11 @@ def add_notice(text: str = Form(min_length=3, max_length=500), subgroup: int = F
         raise HTTPException(400, str(e)) from e
     saved = [(files.save(data), name, len(data)) for name, data in ready]
     with tx(db):
+        for old in db.execute("SELECT id FROM notices WHERE author_id=? AND grp=? AND subgroup=? AND to_person=? AND text=? AND created_at>?",
+                              (u["id"], u["grp"], 0 if person else subgroup, to, text.strip(), now() - 60)).fetchall():
+            had = db.execute("SELECT name, size FROM notice_files WHERE notice_id=? ORDER BY id", (old["id"],)).fetchall()
+            if [tuple(f) for f in had] == [(name, size) for _, name, size in saved]:
+                raise HTTPException(409, "Это объявление только что отправлено, второй раз не нужно")
         nid = db.execute("INSERT INTO notices(space,author_id,author,grp,subgroup,to_person,to_name,text,created_at)"
                          " VALUES(?,?,?,?,?,?,?,?,?)",
                          (u["space"], u["id"], u["name"], u["grp"], 0 if person else subgroup, to,
@@ -781,9 +786,12 @@ def delete_notice(nid: int, u=Depends(auth.current_user), db=Depends(get_db)):
 
 
 # ---------- материалы и граф ----------
+Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]  # из одних пробелов название не бывает
+
+
 class NewMaterial(BaseModel):
-    subject: str = Field(min_length=1, max_length=120)
-    title: str = Field(min_length=1, max_length=120)
+    subject: Line
+    title: Line
     body: str = Field(min_length=40, max_length=extract.MAX_TEXT)
 
 
@@ -798,6 +806,13 @@ def add_material(db, uid: int, subject: str, title: str, kind: str, body: str) -
                      (uid, secrets.token_urlsafe(12), subject.strip(), title.strip(), kind, body, now())).lastrowid
     db.execute("INSERT INTO shelf VALUES(?,?,?)", (uid, mid, now()))
     return mid
+
+
+def same_material(db, uid: int, subject: str, title: str, body: str) -> int | None:
+    """Такой же материал уже есть: ответ потерялся по дороге и человек нажал ещё раз или выбрал тот же файл."""
+    row = db.execute("SELECT m.id FROM materials m JOIN shelf s ON s.material_id=m.id AND s.user_id=m.owner_id"
+                     " WHERE m.owner_id=? AND m.subject=? AND m.title=? AND m.body=?", (uid, subject.strip(), title.strip(), body)).fetchone()
+    return row["id"] if row else None
 
 
 def shelf(db, uid: int) -> list[dict]:
@@ -873,13 +888,16 @@ def moodle_state(u) -> dict | None:
 def create_material(x: NewMaterial, jobs: BackgroundTasks, u=Depends(auth.current_user), db=Depends(get_db)):
     room_for(db, u["id"])
     with tx(db):
-        mid = add_material(db, u["id"], x.subject, x.title, "note", x.body)
+        same = same_material(db, u["id"], x.subject, x.title, x.body)
+        mid = same or add_material(db, u["id"], x.subject, x.title, "note", x.body)
+    if same:
+        return {"id": mid}
     ai.later(jobs, u, [mid])
     return {"id": mid}
 
 
 @app.post("/api/materials/upload")
-def upload(files: list[UploadFile], subject: str = Form(min_length=1, max_length=120),
+def upload(files: list[UploadFile], subject: Annotated[Line, Form()],
            material_id: int | None = Form(None), u=Depends(auth.current_user), db=Depends(get_db)):
     if len(files) > 50:
         raise HTTPException(400, "За один раз можно загрузить до 50 файлов")
@@ -896,7 +914,7 @@ def upload(files: list[UploadFile], subject: str = Form(min_length=1, max_length
             continue
         with tx(db):
             if material_id is None:
-                added.append(add_material(db, u["id"], subject, title, kind, body))
+                added.append(same_material(db, u["id"], subject, title, body) or add_material(db, u["id"], subject, title, kind, body))
                 continue
             m = one_material(db, u["id"], material_id)
             have = m["body"]
@@ -1040,8 +1058,8 @@ def answer(qid: int, x: Answer, u=Depends(auth.current_user), db=Depends(get_db)
 # ---------- «Принимаю сейчас» ----------
 class NewReception(BaseModel):
     teacher: str = Field(min_length=2, max_length=80)
-    subject: str = Field(min_length=1, max_length=120)
-    room: str = Field(min_length=1, max_length=60)
+    subject: Line
+    room: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
     minutes: int = Field(ge=10, le=600)
     subgroup: int = Field(0, ge=0, le=9)
     grp: str = Field("", max_length=40)
@@ -1101,6 +1119,8 @@ def refusal(r: dict, u) -> tuple[int, str] | None:
         return 409, "Это ваш приём"
     if u["role"] != "student" or chats.only_admin(u):
         return 403, "На защиту записываются только студенты"
+    if not u["grp"]:
+        return 403, "Чтобы записаться, выберите свою группу"
     if u["grp"] not in groups_in(r):
         return 403, f"Этот приём для групп{'ы' if len(groups_in(r)) == 1 else ''} {short(groups_in(r))}"
     mine = json.loads(u["subs"]).get(r["subject"], u["subgroup"])
@@ -1296,7 +1316,8 @@ def join(code: str, x: Join, u=Depends(auth.current_user), db=Depends(get_db)):
 
 @app.post("/api/receptions/{code}/{action}")
 def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip", "end"],
-        u=Depends(auth.current_user), db=Depends(get_db)):
+        entry: Annotated[int | None, Body(embed=True)] = None, u=Depends(auth.current_user), db=Depends(get_db)):
+    """entry: кого человек видел отвечающим, когда нажал «Принято» или «Не подошёл»."""
     with tx(db):
         r = reception(db, code, u)
         mine = db.execute("SELECT * FROM entries WHERE reception_id=? AND user_id=?", (r["id"], u["id"])).fetchone()
@@ -1306,6 +1327,9 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
             raise HTTPException(403, "Это может только тот, кто открыл приём")
         if action in ("leave", "yield") and not mine:
             raise HTTPException(409, "Вас нет в этой очереди")
+        if action in ("finished", "skip") and entry and (not current or current["id"] != entry):
+            # студент и преподаватель нажали одновременно: второе нажатие не должно задеть следующего
+            raise HTTPException(409, "Очередь уже сдвинулась, посмотрите, кто отвечает сейчас")
         if action == "close":
             if r["state"] != "signup":
                 raise HTTPException(409, "Запись уже закрыта")

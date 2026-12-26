@@ -455,17 +455,21 @@ def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
     """what: today, tomorrow, now или номер дня недели. u=None: ответ для общего чата."""
     today, rows = schedule.today(), menu(u is not None)
     day = today + timedelta(days=1 if what == "tomorrow" else 0 if isinstance(what, str) else (what - today.weekday()) % 7)
-    try:
-        s = schedule.for_group(grp, day)
-    except LookupError as e:
-        return str(e.args[0] if e.args else "Расписание сейчас недоступно"), rows
     subs = json.loads(u["subs"]) if u else {}
     teacher = u is not None and u["role"] == "teacher"
+
+    def period(d: date) -> tuple[dict, list[dict]]:
+        s = schedule.for_group(grp, d)
+        try:
+            s["lessons"] = labs.apply(db, "real", grp, s["lessons"])
+        except LookupError:  # деление требует расписания за семестр, без него показываем как у вуза
+            pass
+        return s, [x for x in s["lessons"] if (univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"] if u else subgroup, subs))]
+
     try:
-        s["lessons"] = labs.apply(db, "real", grp, s["lessons"])
-    except LookupError:  # деление требует расписания за семестр, без него показываем как у вуза
-        pass
-    mine = [x for x in s["lessons"] if (univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"] if u else subgroup, subs))]
+        s, mine = period(day)
+    except LookupError as e:
+        return str(e.args[0] if e.args else "Расписание сейчас недоступно"), rows
     now, known = int(time.time()), topics.titles(db, "real", grp)
 
     def show(x: dict) -> str:
@@ -477,6 +481,11 @@ def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
     if what == "now":
         live = [x for x in mine if topics.moment(x["date"], x["start"]) <= now < topics.moment(x["date"], x["end"])]
         later = [x for x in mine if topics.moment(x["date"], x["start"]) > now]
+        if not later and s.get("next"):  # двухнедельный файл кончился, а следующая пара уже в новом
+            try:
+                later = [x for x in period(date.fromisoformat(s["next"]))[1] if topics.moment(x["date"], x["start"]) > now]
+            except LookupError:
+                pass
         nearest = [x for x in later if (x["date"], x["start"]) == (later[0]["date"], later[0]["start"])]
         text = "Сейчас идёт:\n\n" + "\n\n".join(map(show, live)) if live else "Сейчас пар нет."
         if nearest:

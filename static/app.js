@@ -60,7 +60,7 @@ const store = {
   set: (k, v) => { try { v == null ? localStorage.removeItem('vyatguru.' + k) : localStorage.setItem('vyatguru.' + k, v); } catch { /* приватный режим */ } },
 };
 let token = store.get('token');
-let cfg = {}, me = null, start = '';
+let cfg = {}, me = null, start = '', ready = false;
 
 class ApiError extends Error { constructor(status, text) { super(text); this.status = status; } }
 async function api(method, path, body) {
@@ -68,7 +68,8 @@ async function api(method, path, body) {
   let r;
   try {
     r = await fetch('/api' + path, {
-      method, body: form ? body : method === 'GET' ? undefined : JSON.stringify(body || {}),
+      method, signal: method === 'GET' ? AbortSignal.timeout?.(45000) : undefined, // зависший запрос не должен останавливать экран навсегда
+      body: form ? body : method === 'GET' ? undefined : JSON.stringify(body || {}),
       headers: { ...(!form && method !== 'GET' && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
     });
   } catch { throw new ApiError(0, 'Нет связи с сервером. Проверьте интернет и повторите'); }
@@ -76,12 +77,27 @@ async function api(method, path, body) {
   if (r.status === 401 && token && !path.startsWith('/login')) {
     signOut();
     go('welcome', {}, true);
+    if (ready || !max.inMax) toast('Вход закончился, войдите ещё раз', true); // при запуске внутри MAX вход повторится сам
   }
+  if (r.status >= 500 && typeof data.detail !== 'string') throw new ApiError(r.status, 'Сервер сейчас не отвечает. Подождите минуту и повторите');
   if (!r.ok) throw new ApiError(r.status, typeof data.detail === 'string' ? data.detail : 'Проверьте, что поля заполнены верно');
   return data;
 }
 const get = path => api('GET', path), post = (path, body) => api('POST', path, body);
 
+/** Незаконченный текст: MAX легко закрыть случайно, а конспект на телефоне пишут долго. base: с какого текста начали правку. */
+function draft(name, inputs, base = '') {
+  const key = `draft.${me.id}.${name}`, first = inputs.map(i => i.value);
+  const clear = () => store.set(key, null);
+  let old;
+  try { old = JSON.parse(store.get(key)); } catch { /* испорченный черновик не нужен */ }
+  const found = old?.base === base && old.values.some((v, i) => v !== first[i]);
+  if (found) inputs.forEach((x, i) => { x.value = old.values[i]; }); else if (old) clear();
+  for (const x of inputs) x.addEventListener('input', () => store.set(key, JSON.stringify({ base, values: inputs.map(i => i.value) })));
+  const note = found && h('div', { class: 'row between wrap' }, h('span', { class: 'soft small' }, 'Вернули текст, который вы не сохранили.'),
+    btn('Убрать его', () => { inputs.forEach((x, i) => { x.value = first[i]; }); clear(); note.remove(); }, 'quiet'));
+  return { clear, note };
+}
 function signOut() { token = null; me = null; store.set('token', null); }
 async function signIn(path, body) {
   const r = await post('/login/' + path, body);
@@ -151,7 +167,11 @@ function go(name, args = {}, replace = false) {
   history[replace ? 'replaceState' : 'pushState']({ name, args, depth }, '');
   return show();
 }
-const back = () => history.state?.depth ? history.back() : go('today', {}, true);
+const back = () => { // открытое окно закрываем первым, а экран под ним остаётся
+  const top = [...document.querySelectorAll('dialog[open]')].at(-1);
+  return top ? top.close() : leave();
+};
+const leave = () => history.state?.depth ? history.back() : go('today', {}, true);
 window.addEventListener('popstate', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); show(); });
 
 const OFFICE = ['chats', 'broadcast', 'directory', 'places', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
@@ -178,6 +198,7 @@ async function show() {
     shownScreen = ''; root.dataset.screen = 'error';
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message),
       btn('Повторить', show, 'main'), !me?.office && btn('Выбрать группу', () => go('profile')), btn('На главную', () => go('today', {}, true), 'quiet')));
+    if (!e.status || e.status >= 500) timer = setTimeout(() => { if (run === current) show(); }, 10000); // связь вернётся, экран откроется сам
     return;
   }
   clearTimeout(bones);
@@ -210,6 +231,15 @@ function draw(run, data) {
   root.replaceChildren(...[run.screen.view(data, run.args)].flat(9).filter(Boolean));
   chrome(run);
 }
+/** Обновление само по себе не должно стирать начатый ввод и закрывать раскрытое. */
+function redraw(run, data) {
+  const name = x => x.getAttribute('aria-label') || x.placeholder, fields = () => [...root.querySelectorAll('input:not([type=checkbox],[type=file]),textarea')];
+  const typed = new Map(fields().filter(x => x.value).map(x => [name(x), x.value]));
+  const open = new Set([...root.querySelectorAll('details[open]>summary')].map(x => x.textContent));
+  draw(run, data);
+  for (const x of fields()) if (typed.has(name(x))) x.value = typed.get(name(x));
+  for (const x of root.querySelectorAll('details>summary')) if (open.has(x.textContent)) x.parentElement.open = true;
+}
 async function poll(run) {
   if (run !== current) return;
   const typing = root.contains(document.activeElement) && document.activeElement.matches('input,textarea,select');
@@ -219,10 +249,10 @@ async function poll(run) {
       if (run !== current) return;
       $('#offline').hidden = true;
       const s = JSON.stringify(data);
-      if (s !== last) { last = s; const y = scrollY; draw(run, data); scrollTo(0, y); }
+      if (s !== last) { last = s; const y = scrollY; redraw(run, data); scrollTo(0, y); }
     } catch (e) {
       if (run !== current) return;
-      if (e.status === 0) $('#offline').hidden = false; else return show();
+      if (!e.status || e.status >= 500) $('#offline').hidden = false; else return show();
     }
   }
   timer = setTimeout(() => poll(run), run.screen.poll);
@@ -419,7 +449,7 @@ screens.today = {
       return { missing: e.message, wrong: e.status === 404 }; // без расписания остальное на экране работает
     }), get('/receptions'), studies() ? get('/graph') : { nodes: [] }, get('/notices'), get('/chat'), get('/alerts')]);
     const d = await directory();
-    if (!s.missing && s.today >= s.from && s.today <= s.to) nearby = s.lessons;
+    if (!s.missing && s.today >= s.from && s.today <= s.to) nearby = s.next && !ahead(s.lessons, s.today) ? [...s.lessons, ...await get(`/schedule?everywhere=${everywhere()}&day=${s.next}`).then(x => x.lessons, () => [])] : s.lessons; // расписание приходит по две недели: в последние выходные следующая пара уже в новом файле
     return { s, live, notes, groupChat, calls, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
   },
   view(data, args) {
@@ -472,9 +502,10 @@ screens.today = {
 };
 wide.addEventListener('change', () => { if (me) refresh(); });
 const inMinutes = n => n < 60 ? `${n} мин` : `${Math.floor(n / 60)} ч${n % 60 ? ` ${n % 60} мин` : ''}`;
+const ahead = (lessons, today) => { const t = mskMinutes(); return lessons.find(x => x.mine && (x.date > today || (x.date === today && mins(x.end) > t))); };
 /** Главное на экране: какая пара идёт или будет следующей и куда идти. */
 function upcoming(s, dirs) {
-  const t = mskMinutes(), x = nearby.find(x => x.mine && (x.date > s.today || (x.date === s.today && mins(x.end) > t)));
+  const t = mskMinutes(), x = ahead(nearby, s.today);
   if (!x) return h('div', { class: 'next' }, h('span', { class: 'what' }, 'Ближайших пар нет'));
   const today = x.date === s.today, on = today && t >= mins(x.start), name = DAY[parse(x.date).getDay()];
   const at = on ? ['Идёт сейчас, ещё ', h('b', {}, inMinutes(mins(x.end) - t))] : today ? ['Следующая через ', h('b', {}, inMinutes(mins(x.start) - t)), `, в ${x.start}`]
@@ -792,6 +823,7 @@ screens.add = {
     subjectInput(args.subject).then(({ input, field }) => {
       const files = h('input', { type: 'file', multiple: true, required: true, accept: '.md,.txt,.pptx,.pdf,.docx' });
       const title = h('input', { maxlength: 120, required: true }), body = h('textarea', { minlength: 40, required: true, placeholder: 'Матрица — это прямоугольная таблица чисел…' });
+      const unsaved = draft('add', [title, body]);
       const check = () => { if (!input.value.trim()) { input.focus(); throw new ApiError(400, 'Укажите предмет'); } return input.value.trim(); };
       box.append(field,
         h('form', { class: 'stack', onsubmit: act(async () => {
@@ -804,8 +836,8 @@ screens.add = {
         }) }, h('h2', {}, 'Файлы'), h('p', { class: 'soft small' }, 'Презентации, документы и заметки Obsidian: pptx, pdf, docx, md, txt. Можно сразу несколько.'), files, h('button', { class: 'btn main' }, 'Загрузить')),
         h('form', { class: 'stack', onsubmit: act(async () => {
           const r = await post('/materials', { subject: check(), title: title.value, body: body.value });
-          scope = ''; await go('graph', { id: r.id }, true);
-        }) }, h('h2', {}, 'Свой конспект'), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body, h('small', {}, 'Определения вида «Термин — это…» превращаются в вопросы теста. [[Тема]] создаёт ссылку.')), h('button', { class: 'btn' }, 'Сохранить')),
+          unsaved.clear(); scope = ''; await go('graph', { id: r.id }, true);
+        }) }, h('h2', {}, 'Свой конспект'), unsaved.note, h('label', {}, 'Тема', title), h('label', {}, 'Текст', body, h('small', {}, 'Определения вида «Термин — это…» превращаются в вопросы теста. [[Тема]] создаёт ссылку.')), h('button', { class: 'btn' }, 'Сохранить')),
         h('p', { class: 'small soft' }, 'Материалы видите только вы, пока сами не поделитесь ссылкой. Чужие лекции добавляйте с согласия автора.', cfg.llm && me.ai === 'yes' && ` Написанный здесь текст уйдёт в ${cfg.llm}, чтобы составить вопросы. Файлы сами не отправляются.`));
     });
     return box;
@@ -866,8 +898,9 @@ screens.edit = {
   view(m) {
     const subject = h('input', { value: m.subject, required: true, maxlength: 120 }), title = h('input', { value: m.title, required: true, maxlength: 120 });
     const body = h('textarea', { value: m.body, required: true, minlength: 40, class: 'tall' });
-    return h('form', { class: 'stack', onsubmit: act(async () => { await api('PATCH', '/materials/' + m.id, { subject: subject.value, title: title.value, body: body.value }); toast(m.body && body.value !== m.body ? 'Сохранено, прежний текст можно вернуть' : 'Сохранено'); back(); }) },
-      backBtn(), h('h1', {}, 'Изменить'), h('label', {}, 'Предмет', subject), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body), h('button', { class: 'btn main' }, 'Сохранить'));
+    const unsaved = draft('edit' + m.id, [subject, title, body], JSON.stringify([m.subject, m.title, m.body]));
+    return h('form', { class: 'stack', onsubmit: act(async () => { await api('PATCH', '/materials/' + m.id, { subject: subject.value, title: title.value, body: body.value }); unsaved.clear(); toast(m.body && body.value !== m.body ? 'Сохранено, прежний текст можно вернуть' : 'Сохранено'); back(); }) },
+      backBtn(), h('h1', {}, 'Изменить'), unsaved.note, h('label', {}, 'Предмет', subject), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body), h('button', { class: 'btn main' }, 'Сохранить'));
   },
 };
 screens.shared = {
@@ -991,7 +1024,10 @@ screens.reception = {
   tab: 'receptions', poll: 3000,
   load: async ({ code }) => ({ r: await get('/receptions/' + code), d: await directory() }),
   view({ r, d }) {
-    const act1 = name => act(async () => { await post(`/receptions/${r.code}/${name}`); await refresh(); });
+    const act1 = (name, seen) => act(async () => {
+      try { await post(`/receptions/${r.code}/${name}`, seen && { entry: seen.id }); } catch (e) { if (e.status === 409) await refresh(); throw e; }
+      await refresh();
+    });
     const mine = r.entries.find(e => e.me), now = r.entries.find(e => e.state === 'now'), wait = r.entries.filter(e => e.state === 'waiting');
     const n = +r.room.split('-')[0], b = /^\d+-/.test(r.room) && d.buildings.find(v => v.n === n);
     const place = mine ? wait.indexOf(mine) + 1 : 0;
@@ -1016,7 +1052,8 @@ screens.reception = {
       !mine && !r.refusal && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/join`, { work: work.value }); work.blur(); await refresh(); }) },
         h('label', {}, 'Что сдаёте', work), h('button', { class: 'btn main' }, r.state === 'live' ? 'Встать в конец очереди' : 'Записаться')),
       !mine && !(r.host && r.by_teacher) && r.refusal && ['signup', 'live'].includes(r.state) && h('p', { class: 'soft' }, `${r.refusal}.`),
-      mine?.state === 'now' && btn('Я закончил', act1('finished'), 'main wide'),
+      !mine && !me.grp && !me.office && btn('Выбрать группу', () => go('profile'), 'main'),
+      mine?.state === 'now' && btn('Я закончил', act1('finished', mine), 'main wide'),
       mine && r.state === 'live' && mine.state !== 'done' && btn('Уступить и уйти в конец', act1('yield'), 'wide'),
       mine && ['signup', 'live'].includes(r.state) && mine.state === 'waiting' && btn('Выйти из очереди', act1('leave'), 'quiet'),
       // действия того, кто открыл приём
@@ -1024,7 +1061,7 @@ screens.reception = {
         r.state === 'signup' && (r.entries.length ? btn('Закрыть запись', act1('close'), 'main') : h('p', { class: 'soft' }, 'Закрыть запись и провести жребий можно, когда кто-нибудь запишется.')),
         r.state === 'closed' && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/draw/number`, { number: number.value }); number.blur(); await refresh(); }) },
           h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Провести жребий')),
-        r.state === 'live' && now && [btn('Принято, следующий', act1('finished'), 'main'), btn('Не подошёл, в конец', act1('skip'))],
+        r.state === 'live' && now && [btn('Принято, следующий', act1('finished', now), 'main'), btn('Не подошёл, в конец', act1('skip', now))],
         btn('Завершить приём', () => ask('Завершить приём?', 'Кто не успел, в следующий раз пойдёт первым.', 'Завершить', async () => { await post(`/receptions/${r.code}/end`); await refresh(); }), 'quiet')),
       ), h('div', {}, h('h2', {}, r.number ? 'Очередь' : 'Записались, по алфавиту'),
       h('div', { class: 'list' }, r.entries.map(e => h('div', { class: 'item' + (e.state === 'done' ? ' isdone' : '') + (e.state === 'now' ? ' isnow' : '') },
@@ -1121,6 +1158,7 @@ h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profi
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message), btn('Повторить', () => location.reload(), 'main')));
     return;
   }
+  ready = true;
   if (!me) return go('welcome', {}, true);
   if (max.inMax && cfg.account && !me.account && !me.demo && me.role === 'student' && store.get('asked') !== max.userId()) {
     store.set('asked', max.userId());
