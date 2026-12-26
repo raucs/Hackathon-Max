@@ -87,7 +87,6 @@ button.item:active{background:var(--fill)}
 .link{padding:4px 0;color:var(--blue);text-align:left;font-weight:600}
 .link.inline{display:inline;padding:0;font-size:inherit}
 .icon{flex:none;min-width:44px;min-height:44px;color:var(--soft);font-size:.875rem;font-weight:600;padding:0}
-.icon.yes{color:var(--blue)}
 .tag{flex:none;font-size:.875rem;font-weight:600;white-space:nowrap}
 .l-gap{color:var(--red)}.l-ok{color:var(--amber)}.l-strong{color:var(--green)}.l-none{color:var(--soft);font-weight:400}
 .sub{display:block;width:fit-content;padding:4px 10px;border-radius:7px;font-weight:700;font-size:.9375rem;background:var(--tint);color:var(--tone);margin:26px 0 2px}

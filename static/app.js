@@ -564,19 +564,22 @@ screens.graph = {
     if (!g.nodes.length) return h('div', { class: 'catalog' }, h('h1', {}, 'Граф'), h('div', { class: 'empty' }, icon('graph'),
       h('p', { class: 'big' }, 'Здесь появится карта ваших предметов'), fromMoodle && h('p', { class: 'lab' }, fromMoodle), h('p', { class: 'soft' }, 'Загрузите презентации и конспекты. Приложение само свяжет близкие темы и составит по ним тест.'),
       btn('Добавить материалы', () => go('add'), 'main')));
+    // конспект по предмету семестра показываем вместе с лекциями этого семестра
+    const termOf = new Map(g.nodes.filter(n => n.term).map(n => [n.subject, n.term]));
+    for (const n of g.nodes) n.term ||= termOf.get(n.subject) || '';
     const many = g.nodes.length > 70, cap = t => t[0].toUpperCase() + t.slice(1);
-    const terms = [...new Map([...g.nodes].sort((a, b) => !a.term - !b.term || b.ord - a.ord).map(n => [n.term, n.ord])).keys()].filter(Boolean);
+    const terms = [...new Map([...g.nodes].sort((a, b) => !a.term - !b.term || b.ord - a.ord).map(n => [n.term, n.ord])).keys()].filter(Boolean), rest = terms.length > 0 && g.nodes.some(n => !n.term);
     // открываем текущий семестр: последний, который уже начался и в котором есть лекции
     const started = terms.filter(t => g.nodes.some(n => n.term === t && n.ord * 1000 <= Date.now()));
     const target = pickedNew && g.nodes.find(n => n.id === picked);
     if (target) asList = false;
     if (target && many) scope = 's:' + target.subject;
     const subjects = [...new Set(g.nodes.map(n => n.subject))].sort((a, b) => a.localeCompare(b, 'ru'));
-    if (scope !== 'all' && !(scope[0] === 's' ? subjects : terms).includes(scope.slice(2))) scope = '';
+    if (scope !== 'all' && !(scope === 't:' ? rest : (scope[0] === 's' ? subjects : terms).includes(scope.slice(2)))) scope = '';
     const at = scope || (many && started.length ? 't:' + started[0] : 'all'), kind = at === 'all' ? '' : at[0], value = at.slice(2);
     const onlySubject = kind === 's' ? value : '';
     const nodes = g.nodes.filter(n => !kind || (kind === 's' ? n.subject : n.term) === value), ids = new Set(nodes.map(n => n.id));
-    const mode = kind === 's' ? (nodes.length > 6 ? 'course' : 'free') : nodes.length <= 70 && !(kind && many) ? 'free' : kind ? 'bubbles' : 'rows';
+    const mode = kind === 's' ? (nodes.length > 6 ? 'course' : 'free') : nodes.length <= 70 && !(kind && many) ? 'free' : kind && subjects.filter(s => nodes.some(n => n.subject === s)).length <= 16 ? 'bubbles' : 'rows';
     const shown = { nodes, links: g.links.filter(l => ids.has(l.a) && ids.has(l.b)), concepts: withConcepts ? g.concepts : [], bridges: g.bridges };
     const canvas = h('canvas', { role: 'img', 'aria-label': `Граф: ${plural(nodes.length, 'материал', 'материала', 'материалов')}, ${plural(shown.links.length, 'связь', 'связи', 'связей')}. Список открывается кнопкой вверху` });
     const panel = h('div', { class: 'sheet panel' });
@@ -593,7 +596,7 @@ screens.graph = {
         const words = findTopic.toLowerCase().split(/\s+/).filter(Boolean);
         const found = words.length && g.nodes.filter(n => words.every(w => (n.title + ' ' + n.subject).toLowerCase().includes(w)));
         out.replaceChildren(...(found ? [found.length ? h('div', { class: 'list' }, found.slice(0, 60).map(n => h('button', { type: 'button', class: 'item', onclick: () => open(n.id) }, h('span', { class: 'grow' }, n.title, h('span', { class: 'soft small block' }, n.subject)), nodeTag(n)))) : h('p', { class: 'soft gap' }, 'Такой темы нет')]
-          : nodes.length > 70 && !kind ? [...terms, ...(nodes.some(n => !n.term) ? [''] : [])].map(t => h('section', {}, h('h2', {}, t ? cap(t) : 'Свои материалы и темы пар'), bySubject(nodes.filter(n => n.term === t), (s, own) => fold(s, own, open))))
+          : nodes.length > 70 && !kind ? [...terms, ...(nodes.some(n => !n.term) ? [''] : [])].map(t => h('section', {}, h('h2', {}, t ? cap(t) : terms.length ? 'Остальные предметы' : 'Все предметы'), bySubject(nodes.filter(n => n.term === t), (s, own) => fold(s, own, open))))
             : many && !onlySubject ? bySubject(nodes, (s, own) => fold(s, own, open))
               : bySubject(nodes, (s, own) => h('section', {}, h('h2', { class: 'sub', css: tint(s) }, s), h('div', { class: 'list' }, own.map(n => row(n, open)))))));
       };
@@ -633,9 +636,9 @@ screens.graph = {
     details(nodes.find(n => n.id === picked) || (withConcepts && g.concepts.some(c => 'c:' + c.name === picked) ? { id: picked, concept: true } : null));
     const bar = h('header', { class: 'maptop' }, h('h1', {}, 'Граф'),
       h('select', { 'aria-label': 'Что показать', onchange: e => { scope = e.target.value; picked = null; findTopic = ''; refresh(); } },
-        [['all', terms.length ? 'Вся учёба' : 'Все предметы'], ...terms.map(t => ['t:' + t, cap(t)]), ...subjects.map(s => ['s:' + s, s])].map(([v, t]) => h('option', { value: v, selected: v === at }, t))),
+        [['all', terms.length ? 'Вся учёба' : 'Все предметы'], ...terms.map(t => ['t:' + t, cap(t)]), ...(rest ? [['t:', 'Остальные предметы']] : []), ...subjects.map(s => ['s:' + s, s])].map(([v, t]) => h('option', { value: v, selected: v === at }, t))),
       h('span', { class: 'grow' }), !wide.matches && round(asList ? 'graph' : 'list', asList ? 'Показать картой' : 'Показать списком', () => { asList = !asList; refresh(); }), round('plus', 'Добавить', () => go('add'), 'main'));
-    if (kind === 's' && many) bar.firstChild.replaceWith(h('button', { type: 'button', class: 'round', 'aria-label': 'К предметам семестра', onclick: () => { scope = nodes[0].term ? 't:' + nodes.at(-1).term : ''; picked = null; refresh(); } }, icon('back')));
+    if (kind === 's' && many) bar.firstChild.replaceWith(h('button', { type: 'button', class: 'round', 'aria-label': 'К предметам семестра', onclick: () => { scope = 't:' + nodes.at(-1).term; picked = null; refresh(); } }, icon('back')));
     if (asList && !wide.matches) return h('div', { class: 'map' }, h('div', { class: 'catalog' }, catalog(id => go('material', { id }))), bar);
     return h('div', { class: 'map' }, canvas, bar, h('div', { class: 'tools' },
       h('button', { type: 'button', class: 'pc', 'aria-label': 'Крупнее', onclick: () => view.zoom(1.3) }, icon('plus')),
@@ -645,14 +648,13 @@ screens.graph = {
     panel);
   },
 };
-function linkRow(l, from, title, onOpen) {
+/** Связь с другой темой. fix показывает кнопку, которой убирают ошибочную связь. */
+function linkRow(l, from, title, onOpen, fix = false) {
   const to = l.a === from ? l.b : l.a;
-  const mark = v => act(async () => { await post('/links', { a: l.a, b: l.b, mark: v }); toast(v > 0 ? 'Связь подтверждена' : 'Связь скрыта'); await refresh(); });
   return h('div', { class: 'item' }, h('div', { class: 'grow' },
     h('button', { type: 'button', class: 'link', onclick: () => onOpen(to) }, title(to)),
-    h('div', { class: 'soft small' }, [{ manual: 'ссылка из конспекта', confirmed: 'подтверждено вами', course: 'соседняя лекция' }[l.kind], l.why.length > 0 && `общее: ${l.why.join(', ')}`].filter(Boolean).join(', '))),
-  l.kind === 'auto' && [h('button', { type: 'button', class: 'icon yes', 'aria-label': 'Связь верная', onclick: mark(1) }, 'Верно'),
-    h('button', { type: 'button', class: 'icon', 'aria-label': 'Скрыть связь', onclick: mark(-1) }, 'Скрыть')]);
+    h('div', { class: 'soft small' }, [{ manual: 'ссылка из конспекта', course: 'соседняя лекция' }[l.kind], l.why.length > 0 && `общее: ${l.why.join(', ')}`].filter(Boolean).join(', '))),
+  fix && l.kind === 'auto' && h('button', { type: 'button', class: 'icon', 'aria-label': `Темы не связаны: ${title(to)}`, onclick: act(async () => { await post('/links', { a: l.a, b: l.b, mark: -1 }); toast('Больше не показываем эту связь'); await refresh(); }) }, 'Не связаны'));
 }
 
 // ---------- материалы ----------
@@ -705,6 +707,7 @@ function render(text, onWiki) {
     return h('p', { class: 'pre' }, inline(b.trim()));
   });
 }
+let fixing = 0; // тема, у которой сейчас убирают лишние связи
 screens.material = {
   tab: 'graph',
   load: async ({ id }) => ({ m: await get('/materials/' + id), g: await get('/graph') }),
@@ -715,7 +718,8 @@ screens.material = {
     return [backBtn(), h('span', { class: 'sub', css: { ...tint(m.subject), margin: '12px 0 0' } }, m.subject), h('h1', {}, m.title), h('p', { class: 'row small' }, node ? nodeTag(node) : null, !m.mine && h('span', { class: 'soft' }, 'вам поделились')),
       h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { scope = ''; go('graph', { id: m.id }); }),
         m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link)))),
-      near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }))))],
+      near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
+        near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
       h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
       h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m)],
         btn(m.mine ? 'Удалить' : 'Убрать из графа', () => ask('Удалить материал?', m.mine ? 'Он исчезнет и у тех, с кем вы поделились.' : 'У автора он останется.', 'Удалить', async () => { await api('DELETE', '/materials/' + m.id); go('graph', {}, true); }), 'quiet danger'))];
