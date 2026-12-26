@@ -314,6 +314,25 @@ class Topic(BaseModel):
     at_once: bool = False
 
 
+@app.get("/api/topics/choices")
+def topic_choices(subject: str = Query(max_length=200), u=Depends(auth.current_user), db=Depends(get_db)):
+    """Темы курса в Moodle, из которых преподаватель выбирает тему пары."""
+    if u["role"] != "teacher":
+        raise HTTPException(403, "Тему занятия ставит преподаватель")
+    if u["space"] != "real":
+        found, source = demo.COURSES.get(subject, []), "demo"
+    elif moodle.enabled() and u["grp"] == config.MOODLE_GROUP:
+        try:
+            found, source = moodle.choices(subject), "moodle"
+        except (moodle.MoodleError, KeyError) as e:
+            raise HTTPException(503, "Moodle сейчас не отвечает, тему можно вписать") from e
+    else:
+        found, source = [], ""
+    used = {r["title"].lower() for r in db.execute("SELECT title FROM topics WHERE space=? AND grp=? AND subject=?",
+                                                    (u["space"], u["grp"], subject))}
+    return {"source": source, "items": [{"title": t, "used": t.lower() in used} for t in found]}
+
+
 @app.post("/api/topics")
 def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
     """Тема пары. Пустое название убирает тему."""

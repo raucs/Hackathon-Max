@@ -84,6 +84,9 @@ summary::after{content:"";position:absolute;right:6px;top:18px;width:8px;height:
 details[open]>summary::after{transform:rotate(225deg);top:22px}
 details[open]>summary{font-weight:600}
 details>div{padding-bottom:16px}
+.choices .item{min-height:44px;padding-block:8px}
+.choices [aria-pressed=true]{color:var(--blue);font-weight:600}
+.choices.scroll{max-height:228px}
 .scroll{max-height:50dvh;overflow:auto}
 
 /* расписание */

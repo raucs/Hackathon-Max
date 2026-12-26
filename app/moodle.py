@@ -19,6 +19,7 @@ MONTHS = "января февраля марта апреля мая июня и
 LATE = 3 * 3600  # Moodle бывает недоступен: пробуем ещё три часа после лекции
 _state = {"token": "", "user": 0}
 _checked: dict[tuple, float] = {}
+_choices: dict[str, tuple[float, list[str]]] = {}
 
 
 class MoodleError(Exception):
@@ -108,6 +109,28 @@ def pick_topic(sections: list[dict], marker: int, day: str, used: set[str]) -> s
     return "" if title.lower() in used else title
 
 
+def course_sections(subject: str) -> tuple[dict | None, list[dict]]:
+    """Курс предмета и его разделы. Нет подходящего курса: (None, [])."""
+    if not _state["token"]:
+        _login()
+    course = pick_course(call("core_enrol_get_users_courses", userid=_state["user"]), subject)
+    if not course:
+        return None, []
+    return course, call("core_course_get_contents", courseid=course["id"],
+                        **{"options[0][name]": "excludemodules", "options[0][value]": "1"})
+
+
+def choices(subject: str) -> list[str]:
+    """Темы курса по порядку, чтобы преподаватель выбрал из них. Ответ помним пять минут."""
+    at, found = _choices.get(subject, (0, []))
+    if time.time() - at > 300:
+        sections = course_sections(subject)[1]
+        titles = [section_title(s) for s in sections if s.get("uservisible", True) and s.get("section")]
+        found = list(dict.fromkeys(t for t in titles if t))
+        _choices[subject] = (time.time(), found)
+    return found
+
+
 def sync() -> None:
     """Один проход: лекции группы, которые идут сейчас или недавно закончились."""
     now = time.time()
@@ -130,14 +153,10 @@ def sync() -> None:
                 continue
             _checked[k] = now
             try:
-                if not _state["token"]:
-                    _login()
-                course = pick_course(call("core_enrol_get_users_courses", userid=_state["user"]), x["subject"])
+                course, sections = course_sections(x["subject"])
                 if not course:
                     log.warning("в Moodle нет курса для предмета «%s»", x["subject"])
                     continue
-                sections = call("core_course_get_contents", courseid=course["id"],
-                                **{"options[0][name]": "excludemodules", "options[0][value]": "1"})
             except (MoodleError, KeyError) as e:
                 log.warning("Moodle не ответил: %s", e)
                 return

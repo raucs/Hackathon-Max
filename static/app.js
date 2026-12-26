@@ -325,7 +325,17 @@ let dir;
 const directory = async () => (dir ||= await get('/directory'));
 /** Преподаватель ставит тему, в начале пары она появится на графе у всей группы. */
 function topicForm(x, moodle, done) {
-  const title = h('input', { value: x.topic?.title || '', maxlength: 120, placeholder: 'Например, Предел функции' });
+  const title = h('input', { value: x.topic?.title || '', maxlength: 120, placeholder: 'Впишите или выберите ниже' });
+  const list = h('div');
+  get('/topics/choices?subject=' + encodeURIComponent(x.subject)).then(({ source, items }) => {
+    if (!items.length) return;
+    list.append(h('p', { class: 'small soft' }, source === 'demo' ? 'Темы курса в Moodle (пример)' : 'Темы курса в Moodle'),
+      h('div', { class: 'list scroll choices' }, items.map(t => h('button', { type: 'button', class: 'item', onclick: () => { title.value = t.title; mark(); } },
+        h('span', { class: 'grow' }, t.title), t.used && h('span', { class: 'soft small' }, 'уже стоит')))));
+    mark();
+  }).catch(e => list.replaceChildren(h('p', { class: 'small soft' }, e.message)));
+  const mark = () => list.querySelectorAll('.item').forEach(b => b.setAttribute('aria-pressed', String(b.firstChild.textContent === title.value.trim())));
+  title.addEventListener('input', mark);
   const save = at_once => act(async () => {
     if (at_once && !title.value.trim()) { title.focus(); throw new ApiError(400, 'Впишите тему'); }
     await post('/topics', { day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value, at_once });
@@ -333,7 +343,7 @@ function topicForm(x, moodle, done) {
     toast(!title.value.trim() ? 'Тема убрана' : at_once ? 'Тема на графе у группы' : 'Тема сохранена');
   });
   const open = x.topic && x.topic.start_at * 1000 <= Date.now();
-  return h('form', { class: 'stack', onsubmit: save(false) }, h('label', {}, 'Тема занятия', title),
+  return h('form', { class: 'stack', onsubmit: save(false) }, h('label', {}, 'Тема занятия', title), list,
     h('p', { class: 'small soft' }, open ? 'Тема уже на графе у группы.' : `Появится на графе у группы ${human(x.date)} в ${x.start}.`,
       moodle && !x.topic && x.kind.toLowerCase() === 'лекция' && ' Если оставить пустой, возьмём из Moodle.'),
     h('div', { class: 'row wrap' }, h('button', { class: 'btn main' }, 'Сохранить'), !open && btn('Показать сейчас', save(true))));

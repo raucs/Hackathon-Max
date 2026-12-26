@@ -143,3 +143,20 @@ def test_sync(c, plan, monkeypatch):
     moodle.sync()
     assert rows() == [("Как сказал преподаватель", "teacher")]
     db.close()
+
+
+def test_choices(c, plan, monkeypatch):
+    student, teacher = pair(c)
+    x = lesson()
+    plan(x)
+    url = "/api/topics/choices?subject=Математика"
+    assert c.get(url, headers=student).status_code == 403
+    put(c, teacher, x, "Предел функции")
+    got = c.get(url, headers=teacher).json()
+    assert got["source"] == "demo" and {"title": "Предел функции", "used": True} in got["items"]
+    assert c.get("/api/topics/choices?subject=Нет", headers=teacher).json()["items"] == []
+    monkeypatch.setattr(moodle, "_choices", {})
+    monkeypatch.setattr(moodle, "course_sections", lambda s: ({"id": 1}, [
+        section(0, "Общее"), section(1, "Тема 1. Ряды"), section(2, "Тема 2"), section(3, "Ряды"),
+        section(4, "Скрытая", uservisible=False), section(5, "Лекция 3. Интеграл (12.01)")]))
+    assert moodle.choices("Математика") == ["Ряды", "Интеграл"]
