@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, split, topics, univer
+from . import ai, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -58,6 +58,7 @@ app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_ur
 app.include_router(chats.router)
 app.include_router(split.router)
 app.include_router(bot.router)
+app.include_router(ai.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
 account_fails = auth.Limiter(10, 600)
 test_fails = auth.Limiter(200, 600)
@@ -122,7 +123,7 @@ class DemoLogin(BaseModel):
 def get_config():
     return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN),
             "bot": config.BOT_NAME, "account": bool(auth.accounts()), "test": bool(auth.test_accounts()),
-            "llm": llm.enabled(), "teacher": bool(config.TEACHER_CODE)}
+            "llm": llm.label() if llm.enabled() else "", "teacher": bool(config.TEACHER_CODE)}
 
 
 def max_user(init_data: str) -> dict:
@@ -342,7 +343,7 @@ class Profile(BaseModel):
 @app.get("/api/me")
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
-            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]),
+            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
             "fixed": [k for k in ("name", "group") if (auth.account_of(u) or {}).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
@@ -671,18 +672,6 @@ def room_for(db, uid: int, more: int = 1) -> None:
         raise HTTPException(409, f"В графе может быть до {MAX_MATERIALS} материалов")
 
 
-def ai_job(ids: list[int]) -> None:
-    db = connect()
-    try:
-        for mid in ids:
-            m = db.execute("SELECT title, body FROM materials WHERE id=?", (mid,)).fetchone()
-            found = llm.questions(m["title"], m["body"]) if m else []
-            if found:
-                db.execute("UPDATE materials SET ai_questions=? WHERE id=?", (json.dumps(found, ensure_ascii=False), mid))
-    finally:
-        db.close()
-
-
 _links: dict[int, tuple] = {}
 
 
@@ -722,13 +711,12 @@ def create_material(x: NewMaterial, jobs: BackgroundTasks, u=Depends(auth.curren
     room_for(db, u["id"])
     with tx(db):
         mid = add_material(db, u["id"], x.subject, x.title, "note", x.body)
-    if llm.enabled():
-        jobs.add_task(ai_job, [mid])
+    ai.later(jobs, u, [mid])
     return {"id": mid}
 
 
 @app.post("/api/materials/upload")
-def upload(files: list[UploadFile], jobs: BackgroundTasks, subject: str = Form(min_length=1, max_length=120),
+def upload(files: list[UploadFile], subject: str = Form(min_length=1, max_length=120),
            material_id: int | None = Form(None), u=Depends(auth.current_user), db=Depends(get_db)):
     if len(files) > 50:
         raise HTTPException(400, "За один раз можно загрузить до 50 файлов")
@@ -754,8 +742,6 @@ def upload(files: list[UploadFile], jobs: BackgroundTasks, subject: str = Form(m
             db.execute("UPDATE materials SET body=?, ai_questions='[]' WHERE id=?",
                        (f"{have}\n\n{body}".strip(), material_id))
             added = [material_id]
-    if added and llm.enabled():
-        jobs.add_task(ai_job, added)
     return {"added": added, "errors": errors}
 
 
@@ -763,15 +749,16 @@ def upload(files: list[UploadFile], jobs: BackgroundTasks, subject: str = Form(m
 def get_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
     m = one_material(db, u["id"], mid)
     return {"id": mid, "title": m["title"], "subject": m["subject"], "kind": m["kind"], "body": m["body"],
-            "mine": m["owner_id"] == u["id"], "link": link("m_" + m["code"], u["space"])}
+            "mine": m["owner_id"] == u["id"], "versions": len(json.loads(m["versions"])), "link": link("m_" + m["code"], u["space"])}
 
 
 @app.patch("/api/materials/{mid}")
-def edit_material(mid: int, x: NewMaterial, u=Depends(auth.current_user), db=Depends(get_db)):
+def edit_material(mid: int, x: NewMaterial, jobs: BackgroundTasks, u=Depends(auth.current_user), db=Depends(get_db)):
     if one_material(db, u["id"], mid)["owner_id"] != u["id"]:
         raise HTTPException(403, "Менять материал может только автор")
     db.execute("UPDATE materials SET subject=?, title=?, body=?, ai_questions='[]' WHERE id=?",
                (x.subject, x.title, x.body, mid))
+    ai.later(jobs, u, [mid])
     return {}
 
 

@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS users(
   name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','teacher')),
   grp TEXT NOT NULL DEFAULT '', subgroup INTEGER NOT NULL DEFAULT 0,
   subs TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL,
-  person TEXT NOT NULL DEFAULT '');  -- в демо номер из эмулятора, у преподавателя имя как в расписании
+  person TEXT NOT NULL DEFAULT '', ai TEXT NOT NULL DEFAULT '');  -- ai: какому сервису разрешил отправку или 'no'; person: в демо номер из эмулятора, у преподавателя имя как в расписании
 CREATE INDEX IF NOT EXISTS users_space ON users(space);
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -18,7 +18,11 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS materials(
   id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
   code TEXT NOT NULL UNIQUE, subject TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
-  body TEXT NOT NULL, ai_questions TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);
+  body TEXT NOT NULL, ai_questions TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL,
+  versions TEXT NOT NULL DEFAULT '[]');  -- прежние тексты, чтобы вернуть своё после правки нейросетью
+-- Счётчик запросов к нейросети. Без внешнего ключа: удаление профиля не должно обнулять общий лимит
+CREATE TABLE IF NOT EXISTS ai_use(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, demo INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ai_use_at ON ai_use(at);
 -- Кому материал открыт. Владелец тоже здесь, поэтому граф собирается одним запросом.
 CREATE TABLE IF NOT EXISTS shelf(
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -105,8 +109,9 @@ def init() -> None:
     db = connect()
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    if "person" not in {r["name"] for r in db.execute("PRAGMA table_info(users)")}:  # база первой версии
-        db.execute("ALTER TABLE users ADD COLUMN person TEXT NOT NULL DEFAULT ''")
+    for table, column, default in (("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
+        if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
     db.close()
 
 

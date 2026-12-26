@@ -2,6 +2,7 @@ import * as max from './max.js';
 import { drawGraph } from './graph.js';
 import { chatsUi } from './chats.js';
 import { splitUi } from './split.js';
+import { aiUi } from './ai.js';
 
 // ---------- основа ----------
 const $ = s => document.querySelector(s);
@@ -354,6 +355,7 @@ screens.profile = {
       !u.demo && max.inMax && testBtn(),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
+      ai.forProfile(),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
       btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
   },
@@ -368,6 +370,7 @@ const chat = chatsUi({ h, btn, ext, act, get, post, api, go, sheet, ask, toast, 
 screens.chats = chat.screen;
 const split = splitUi({ h, btn, act, get, post, sheet, ask, toast, refresh, backBtn, tint, human, week: d => WEEK[parse(d).getDay()], when: ts => when(ts) });
 screens.split = split.screen;
+const ai = aiUi({ h, btn, act, get, post, sheet, toast, refresh, render: (...a) => render(...a), startQuiz: x => startQuiz(x), cfg: () => cfg, me: () => me });
 
 // ---------- расписание ----------
 let wholeGroup = false, nearby = [];
@@ -693,7 +696,7 @@ screens.add = {
           const r = await post('/materials', { subject: check(), title: title.value, body: body.value });
           scope = ''; await go('graph', { id: r.id }, true);
         }) }, h('h2', {}, 'Свой конспект'), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body, h('small', {}, 'Определения вида «Термин — это…» превращаются в вопросы теста. [[Тема]] создаёт ссылку.')), h('button', { class: 'btn' }, 'Сохранить')),
-        h('p', { class: 'small soft' }, 'Материалы видите только вы, пока сами не поделитесь ссылкой. Чужие лекции добавляйте с согласия автора.', cfg.llm && ' Вопросы по тексту составляет подключённая нейросеть.'));
+        h('p', { class: 'small soft' }, 'Материалы видите только вы, пока сами не поделитесь ссылкой. Чужие лекции добавляйте с согласия автора.', cfg.llm && me.ai === 'yes' && ` Написанный здесь текст уйдёт в ${cfg.llm}, чтобы составить вопросы. Файлы сами не отправляются.`));
     });
     return box;
   },
@@ -728,6 +731,7 @@ screens.material = {
       near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
         near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
       h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
+      ai.forMaterial(m),
       h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m)],
         btn(m.mine ? 'Удалить' : 'Убрать из графа', () => ask('Удалить материал?', m.mine ? 'Он исчезнет и у тех, с кем вы поделились.' : 'У автора он останется.', 'Удалить', async () => { await api('DELETE', '/materials/' + m.id); go('graph', {}, true); }), 'quiet danger'))];
   },
@@ -906,6 +910,7 @@ screens.directory = {
     const faculty = f => { const b = building(f.building); return h('details', {}, h('summary', {}, f.name, f.institute && h('span', { class: 'soft small block' }, f.institute)), h('div', { class: 'stack' },
       h('p', {}, `Корпус ${f.building}${b ? `, ${b.address}` : ''}${f.room ? `, каб. ${f.room}` : ''}`), h('p', { class: 'row wrap gap' }, f.phone.split(/,\s*/).map(phone)),
       h('p', {}, f.email.map((m, i) => [i ? ', ' : '', h('a', { href: 'mailto:' + m }, m)])))); };
+    const nothing = () => h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`));
     const paint = q => {
       const words = norm(q).split(/\s+/).filter(Boolean).map(w => w.length > 5 ? w.slice(0, -2) : w), hit = (...s) => words.every(w => norm(s.join(' ')).includes(w));
       const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
@@ -915,11 +920,24 @@ screens.directory = {
           h('details', {}, h('summary', {}, `Бланки на сайте ВятГУ (${Z.length})`), h('div', { class: 'list' }, Z.map(form)))),
         q ? part('Корпуса', B, buildingRow) : h('details', {}, h('summary', {}, `Адреса корпусов (${B.length})`), h('div', { class: 'list' }, B.map(buildingRow)))].filter(Boolean);
       out.replaceChildren(...all.flat(9).filter(Boolean));
-      if (!out.childElementCount) out.replaceChildren(h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`)));
+      if (!out.childElementCount) out.replaceChildren(nothing());
     };
     const buildingRow = b => h('div', { class: 'item' }, h('span', { class: 'n' }, String(b.n)), h('span', { class: 'grow' }, b.address), phone(b.phone));
     paint('');
-    return [h('h1', {}, 'Справка'), h('input', { type: 'search', class: 'find', placeholder: 'Поиск: справка, деканат, корпус 3', 'aria-label': 'Поиск по справочнику', oninput: e => paint(e.target.value.trim()) }), out,
+    const search = h('input', { type: 'search', class: 'find', placeholder: ai.on() ? 'Поиск или вопрос своими словами' : 'Поиск: справка, деканат, корпус 3', 'aria-label': 'Поиск по справочнику', maxlength: 300,
+      oninput: () => { const q = search.value.trim(); smart.hidden = !ai.on() || q.length < 8 || !q.includes(' '); paint(q); } });
+    // нейросеть выбирает записи, а телефоны, адреса и бланки берутся из справочника
+    const smart = h('button', { class: 'btn main wide', hidden: true }, 'Спросить нейросеть');
+    const askForm = h('form', { class: 'stack', onsubmit: act(async () => {
+      if (smart.hidden) return;
+      const r = await ai.ask(search.value.trim());
+      if (!r) return;
+      const pick = (title, items, view) => items.length > 0 && h('section', {}, h('h2', {}, title), items.map(view));
+      const found = [pick('Что нужно сделать', r.help.map(i => d.help[i]), help), pick('Факультеты и институты', r.faculties.map(i => d.faculties[i]), faculty), pick('Бланки заявлений', r.forms.map(i => d.forms[i]), form)].filter(Boolean);
+      out.replaceChildren(...(found.length ? [h('p', { class: 'small soft' }, 'Записи подобрала нейросеть, сами данные из справочника.'), ...found] : [nothing()]));
+      out.querySelector('details')?.setAttribute('open', '');
+    }) }, search, smart);
+    return [h('h1', {}, 'Справка'), askForm, out,
       h('p', { class: 'small soft' }, `Данные с сайта ВятГУ на ${human(d.checked)}: `, ext('контакты', d.sources.contacts), ', ', ext('бланки', d.sources.forms), '. Перед визитом позвоните: кабинеты меняются.')];
   },
 };
