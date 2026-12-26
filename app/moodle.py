@@ -122,7 +122,7 @@ def only_lectures(sections: list[dict]) -> list[dict]:
 def section_title(section: dict) -> str:
     """Название темы без даты и слова «Лекция 5». Если от названия ничего не осталось, первая строка описания."""
     for line in [_plain(section.get("name", "")), *_plain(section.get("summary", "")).split("\n")]:
-        line = re.sub(r"^\W*(?:[А-ЯЁ]{1,3}\s?\d+(?:\.\d+)+(?!\w)\.?|Л\s?\d+(?!\w)\.?|\d+(?:(?:\.\d+)+\.?|[.)])(?=\s))\s*", "", line)
+        line = re.sub(r"^\W*(?:[А-ЯЁ]{1,3}\s?\d+(?:\.\d+)+(?!\w)\.?|Л\s?\d+(?!\w)\.?|(?i:модуль)\s*№?\s*\d+[\d.]*|\d+(?:(?:\.\d+)+\.?|[.)])(?=\s))\s*", "", line)
         line = re.sub(_DATE, " ", line, flags=re.I)
         line = re.sub(r"(?i)^[\s\W]*(?:(?:лекция|тема|раздел|неделя|занятие|глава|topic|section|week)(?!\w)\s*(?:№\s*)?[\d.]*)+", "", line)
         line = " ".join(line.split()).strip(" -–—.,:;()")
@@ -157,12 +157,17 @@ def course_sections(subject: str) -> tuple[dict | None, list[dict]]:
 # разделы, в которых нет темы: объявления, контроль, списки материалов
 _SERVICE = re.compile(r"""(?xi)^(?:общ(?:ее|ая\ информация|ие\ сведения)\b | новост | объявлени | форум | о\ курсе | информация\b | сведения\b
   | введение$ | заняти[ея]$ | содержание\ (?:дисциплины|курса|модуля) | анкет | обратная\ связь | о\ (?:модуле|дисциплине) | вводн\w+\ (?:раздел|часть)
-  | общие\ материалы | подготовка\ к\b | раздел$ | модуль$ | дисциплина$ | лекци(?:и|онн) | теори[яи]$ | теоретическ\w+\ (?:материал|част|раздел)\w* | практика$ | практическ\w+\ (?:заняти|работ|задани|част|материал)\w*
+  | общие\ материалы | подготовка\ (?:к\b|и\ прохождение|выпускной) | сдача\ | выпускная\ квалификац | документы\ по | модули\b | норматив\w*\ гто | раздел$ | модуль$ | дисциплина$ | лекци(?:и|онн) | теори[яи]$ | теоретическ\w+\ (?:материал|част|раздел)\w* | практика$ | практическ\w+\ (?:заняти|работ|задани|част|материал)\w*
   | лабораторн | семинар | самостоятельн | контрольн | контроль(?:\ знаний)?$ | итогов | промежуточн | текущ | экзамен | зач[её]т
   | тест(?:ы|ирование)?$ | тесты?\ | (?:\w+\ )?литература$ | список | учебн | методическ | (?:дополнительн|полезн)\w+\ (?:материал|ссылк|информац|литератур)\w*
   | материалы\b | вопросы | билеты | курсов(?:ая|ой|ые|ое)\b | рабочая\ программа | рпд\b | фос\b | преподавател | посещаемость | журнал\b
   | задани[ея]\b | консультаци | вебинар | записи\b | аттестаци | аннотация | глоссарий | чат\b | новый\ раздел | new\ section
   | презентаци[ия]$ | документы?$ | оценки$ | оценивание | отч[её]т | файлы | ссылки | календар | архив$ | расписание)""")
+# курсы без лекций целиком: физкультура, практики, итоговая аттестация, объявления для студентов
+_NO_LECTURES = re.compile(r"""(?xi)физическ\w+\ (?:культур|подготовк) | физкультур | физ\.\s?культур | общефизическ | \bофп\b | элективн.*\bспорт | ^практика(?:$|\ (?:по\b|учебн|производств|преддиплом))
+  | ^(?:учебная|производственная|преддипломная|технологическая|эксплуатационная|ознакомительная|проектн\w+|научно\S*)\b.*\bпрактика\b
+  | итогов\w+\ аттестаци | ^гиа\b | выпускн\w+\ квалификационн | ^информация\ для\ (?:студент|обучающ)""")
+_PART = re.compile(r"(?i)\W*модуль\s*№?\s*\d")  # «Модуль 1. Линейная алгебра» обычно заголовок над лекциями
 _LECTURES = re.compile(r"(?i)лекци|теори|теоретическ|конспект")
 _READABLE = {"resource", "page", "book", "lesson", "url", "folder", "imscp", "scorm", "h5pactivity"}
 
@@ -170,11 +175,14 @@ _READABLE = {"resource", "page", "book", "lesson", "url", "folder", "imscp", "sc
 def course_topics(sections: list[dict]) -> list[tuple[str, str]]:
     """[(ключ, тема)] по порядку курса. Если раздел называется просто «Лекции», темы берём из названий материалов в нём."""
     out: dict[str, tuple[str, str]] = {}
+    parts: dict[str, tuple[str, str]] = {}
     for s in only_lectures(sections):
         title = section_title(s) if s.get("section") else ""
         if title and not _SERVICE.match(title):
-            out.setdefault(title.lower(), (f"s{s.get('id', s['section'])}", title))
-            continue
+            part = _PART.match(_plain(s.get("name", "")))
+            (parts if part else out).setdefault(title.lower(), (f"s{s.get('id', s['section'])}", title))
+            if not part:
+                continue
         for m in s.get("modules") or []:
             if _OTHER_CODE.match(_plain(m.get("name", ""))):
                 continue
@@ -185,7 +193,8 @@ def course_topics(sections: list[dict]) -> list[tuple[str, str]]:
                 found = section_title({"name": name})
                 if found and not _SERVICE.match(found):
                     out.setdefault(found.lower(), (f"m{m['id']}", found))
-    return list(out.values())
+    # заголовки модулей нужны, только если без них от курса почти ничего не остаётся
+    return [*parts.values(), *out.values()] if len(parts) > len(out) else list(out.values())
 
 
 def course_name(fullname: str) -> str:
@@ -245,7 +254,8 @@ def load_history() -> None:
     try:
         for c in courses:
             try:
-                found = course_topics(call("core_course_get_contents", courseid=c["id"]))
+                empty = _NO_LECTURES.search(course_name(c["fullname"]))
+                found = [] if empty else course_topics(call("core_course_get_contents", courseid=c["id"]))
             except (MoodleError, KeyError, TypeError) as e:  # один закрытый курс не мешает остальным
                 log.warning("курс %s не прочитан: %s", c.get("id"), e)
                 failed += 1

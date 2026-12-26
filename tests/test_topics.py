@@ -302,6 +302,19 @@ def test_only_lectures():
     assert moodle.pick_course(courses, "Программно-аппаратные средства защиты информации") is None
 
 
+def test_service_courses_and_parts():
+    def got(*names):
+        return [t for _, t in moodle.course_topics([section(i, n) | {"id": i} for i, n in enumerate(names, 1)])]
+    assert got("Модуль 1. Математический анализ", "Модуль 2. Линейная алгебра") == ["Математический анализ", "Линейная алгебра"]
+    assert got("Модуль 1. Сети", "ВОЛС", "SDH", "Ряды", "Модули программы") == ["ВОЛС", "SDH", "Ряды"]
+    assert got("Подготовка и прохождение промежуточной аттестации", "ДОКУМЕНТЫ ПО ПРАКТИКЕ", "Подготовка данных", "Модуль памяти") == ["Подготовка данных", "Модуль памяти"]
+    for name in ("Физическая культура и спорт", "Элективные дисциплины по физической культуре", "Производственная практика", "Учебная ознакомительная практика",
+                 "Государственная итоговая аттестация", "Информация для студентов по обучению"):
+        assert moodle._NO_LECTURES.search(name), name
+    for name in ("Физика", "Теория и практика перевода", "Физические основы электроники", "Информационные системы"):
+        assert not moodle._NO_LECTURES.search(name), name
+
+
 def test_history(c, plan, monkeypatch):
     me = c.post("/api/login/account", json={"login": "stud000001", "password": "local-test", "init_data": init_data(41)}).json()["token"]
     grp = c.get("/api/me", headers=head(me)).json()["grp"]
