@@ -289,6 +289,19 @@ def test_history_topics():
     assert moodle.term(topics.moment("2023-09-01", "10:00")) == "осень 2023"
 
 
+def test_only_lectures():
+    names = ["Л1.1 Модели данных", "П1.1 Модели данных", "С1.1 Подготовка к аудиторным занятиям", "Л1.2. Ключи", "П Тест по разделу", "Занятия"]
+    got = moodle.course_topics([section(i, n) | {"id": i} for i, n in enumerate(names, 1)])
+    assert [t for _, t in got] == ["Модели данных", "Ключи"]
+    names = ["Глава 8. Стили речи", "20. Проблемы", "П3.2 Этика", "КВР1 Консультации", "Э1 Экзамен", "Общие материалы по дисциплине", "Вводный раздел",
+             "О модуле", "Анкеты обратной связи", "3D-графика", "Системы и сети"]
+    got = moodle.course_topics([section(i, n) | {"id": i} for i, n in enumerate(names, 1)])
+    assert [t for _, t in got] == ["Стили речи", "Проблемы", "3D-графика", "Системы и сети"]
+    courses = [{"id": 1, "fullname": "Экономика организации"}, {"id": 2, "fullname": "Экономика"}, {"id": 3, "fullname": "Защита информации"}]
+    assert moodle.pick_course(courses, "Экономика организаций (предприятий)")["id"] == 1
+    assert moodle.pick_course(courses, "Программно-аппаратные средства защиты информации") is None
+
+
 def test_history(c, plan, monkeypatch):
     me = c.post("/api/login/account", json={"login": "stud000001", "password": "local-test", "init_data": init_data(41)}).json()["token"]
     grp = c.get("/api/me", headers=head(me)).json()["grp"]
@@ -318,6 +331,19 @@ def test_history(c, plan, monkeypatch):
     moodle._history["next"] = 0
     moodle.load_history()
     assert len(c.get("/api/graph", headers=head(me)).json()["nodes"]) == len(g["nodes"]) - 1
+    # лекции пометили кодами: лишнее уходит, а тема с конспектом остаётся
+    kept = next(n["id"] for n in g["nodes"] if n["title"] == "Ряды")
+    db = connect()
+    db.execute("UPDATE materials SET body='мой конспект' WHERE id=?", (kept,))
+    db.close()
+    first = moodle.call
+    monkeypatch.setattr(moodle, "call", lambda f, **p: first(f, **p) if f != "core_course_get_contents" or p["courseid"] == 7 else
+                        [section(1, "П1.1 Ряды") | {"id": 1}, section(2, "Л1.1 Пределы и ряды") | {"id": 2}])
+    moodle._history["next"] = 0
+    moodle.load_history()
+    left = [(n["subject"], n["title"]) for n in c.get("/api/graph", headers=head(me)).json()["nodes"]]
+    assert sorted(t for t in left if t[0] in ("Математика", "Философия")) == [
+        ("Математика", "Пределы и ряды"), ("Математика", "Ряды"), ("Философия", "Пределы и ряды")]
     # одногруппник получает только предметы из расписания
     db = connect()
     db.execute("INSERT INTO users(name,grp,account,created_at) VALUES('Другой',?, 'stud000099', 0)", (grp,))

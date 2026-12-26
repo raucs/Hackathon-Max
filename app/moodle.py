@@ -85,6 +85,11 @@ def pick_course(courses: list[dict], subject: str) -> dict | None:
     """Курс, в названии которого есть все слова предмета. Из нескольких берём самый точный, затем самый новый."""
     need = set(_words(subject))
     fit = [c for c in courses if need and need <= set(_words(c["fullname"]))]
+    if not fit:  # «Экономика организаций (предприятий)» в Moodle может называться «Экономика организации»
+        stem = lambda words: {w[:6] for w in words if len(w) > 2}  # noqa: E731
+        near = stem(need)
+        share = lambda c: len(near & (own := stem(_words(course_name(c["fullname"]))))) / max(len(near | own), 1)  # noqa: E731
+        fit = [c for c in courses if share(c) >= 0.6]
     return min(fit, key=lambda c: (len(_words(c["fullname"])), -(c.get("startdate") or 0)), default=None)
 
 
@@ -102,11 +107,24 @@ def _has_day(text: str, day: str) -> bool:
                 or re.search(rf"(?<!\d)0?{d}\s+{MONTHS[m - 1]}(?!\s+(?!{y})\d{{4}})", text.lower()))
 
 
+# В курсах ВятГУ у разделов бывают коды занятий: «Л1.2» лекция, «П3.2» практика, «С1.1» самостоятельная работа
+_LECTURE_CODE = re.compile(r"\W*(?:Лекция\s+)?Л\s?\d+(?:\.\d+)*(?!\w)")
+_OTHER_CODE = re.compile(r"\W*(?:(?:[РПСЗЭКPC3K]|КВР|КР|ЛР|ЛЗ|ПЗ|ПР|СРС?|ТР|ТК)\s?\d+(?:\.\d+)*(?!\w)|(?:[РПСЗЭ]|КВР|ЛР|ПЗ|СРС?)\s+[А-ЯЁ])")
+
+
+def only_lectures(sections: list[dict]) -> list[dict]:
+    """Разделы, в которых может быть тема лекции. Если лекции в курсе помечены кодом, берём только их."""
+    seen = [s for s in sections if s.get("uservisible", True)]
+    coded = [s for s in seen if _LECTURE_CODE.match(_plain(s.get("name", "")))]
+    return coded or [s for s in seen if not _OTHER_CODE.match(_plain(s.get("name", "")))]
+
+
 def section_title(section: dict) -> str:
     """Название темы без даты и слова «Лекция 5». Если от названия ничего не осталось, первая строка описания."""
     for line in [_plain(section.get("name", "")), *_plain(section.get("summary", "")).split("\n")]:
         line = re.sub(_DATE, " ", line, flags=re.I)
-        line = re.sub(r"(?i)^[\s\W]*(?:(?:лекция|тема|раздел|неделя|занятие|topic|section|week)(?!\w)\s*(?:№\s*)?[\d.]*)+", "", line)
+        line = re.sub(r"^\W*(?:[А-ЯЁ]{1,3}\s?\d+(?:\.\d+)+(?!\w)\.?|Л\s?\d+(?!\w)\.?|\d+(?:(?:\.\d+)+\.?|[.)])(?=\s))\s*", "", line)
+        line = re.sub(r"(?i)^[\s\W]*(?:(?:лекция|тема|раздел|неделя|занятие|глава|topic|section|week)(?!\w)\s*(?:№\s*)?[\d.]*)+", "", line)
         line = " ".join(line.split()).strip(" -–—.,:;()")
         if len(re.findall(r"[^\W\d_]", line)) >= 3:
             return line[:120]
@@ -115,7 +133,7 @@ def section_title(section: dict) -> str:
 
 def pick_topic(sections: list[dict], marker: int, day: str, used: set[str]) -> str:
     """used: темы прошлых лекций. Забытое выделение не должно повторить вчерашнюю тему."""
-    seen = [s for s in sections if s.get("uservisible", True) and s.get("section")]
+    seen = [s for s in only_lectures(sections) if s.get("section")]
     for s in seen:
         if _has_day(_plain(s.get("name", "")) + "\n" + _plain(s.get("summary", "")), day):
             title = section_title(s)
@@ -138,7 +156,8 @@ def course_sections(subject: str) -> tuple[dict | None, list[dict]]:
 
 # разделы, в которых нет темы: объявления, контроль, списки материалов
 _SERVICE = re.compile(r"""(?xi)^(?:общ(?:ее|ая\ информация|ие\ сведения)\b | новост | объявлени | форум | о\ курсе | информация\b | сведения\b
-  | введение$ | лекци(?:и|онн) | теори[яи]$ | теоретическ\w+\ (?:материал|част|раздел)\w* | практика$ | практическ\w+\ (?:заняти|работ|задани|част|материал)\w*
+  | введение$ | заняти[ея]$ | содержание\ (?:дисциплины|курса|модуля) | анкет | обратная\ связь | о\ (?:модуле|дисциплине) | вводн\w+\ (?:раздел|часть)
+  | общие\ материалы | подготовка\ к\b | раздел$ | модуль$ | дисциплина$ | лекци(?:и|онн) | теори[яи]$ | теоретическ\w+\ (?:материал|част|раздел)\w* | практика$ | практическ\w+\ (?:заняти|работ|задани|част|материал)\w*
   | лабораторн | семинар | самостоятельн | контрольн | контроль(?:\ знаний)?$ | итогов | промежуточн | текущ | экзамен | зач[её]т
   | тест(?:ы|ирование)?$ | тесты?\ | (?:\w+\ )?литература$ | список | учебн | методическ | (?:дополнительн|полезн)\w+\ (?:материал|ссылк|информац|литератур)\w*
   | материалы\b | вопросы | билеты | курсов(?:ая|ой|ые|ое)\b | рабочая\ программа | рпд\b | фос\b | преподавател | посещаемость | журнал\b
@@ -151,14 +170,14 @@ _READABLE = {"resource", "page", "book", "lesson", "url", "folder", "imscp", "sc
 def course_topics(sections: list[dict]) -> list[tuple[str, str]]:
     """[(ключ, тема)] по порядку курса. Если раздел называется просто «Лекции», темы берём из названий материалов в нём."""
     out: dict[str, tuple[str, str]] = {}
-    for s in sections:
-        if not s.get("uservisible", True):
-            continue
+    for s in only_lectures(sections):
         title = section_title(s) if s.get("section") else ""
         if title and not _SERVICE.match(title):
-            out.setdefault(title.lower(), (f"s{s['id']}", title))
+            out.setdefault(title.lower(), (f"s{s.get('id', s['section'])}", title))
             continue
         for m in s.get("modules") or []:
+            if _OTHER_CODE.match(_plain(m.get("name", ""))):
+                continue
             name = re.sub(r"(?i)\.(?:pdf|pptx?|docx?|odt|odp|djvu|zip|rar|mp4)$", "", _plain(m.get("name", "")).strip())
             if m.get("modname") not in _READABLE or not m.get("uservisible", True):
                 continue
@@ -234,12 +253,13 @@ def load_history() -> None:
             begin = int(c.get("startdate") or 0)
             count += len(found)
             with tx(db):
+                topics.forget_history(db, config.MOODLE_GROUP, c["id"], [item for item, _ in found])
                 for i, (item, title) in enumerate(found):
                     topics.put_history(db, config.MOODLE_GROUP, c["id"], item, current.get(c["id"]) or course_name(c["fullname"]),
                                        title, term(begin), begin + i, c["id"] in current)
     finally:
         db.close()
-    log.info("из Moodle: курсов %d, тем %d, не прочитано %d", len(courses), count, failed)
+    log.warning("из Moodle: курсов %d, тем %d, не прочитано %d", len(courses), count, failed)
     if count:
         _history.update(next=time.time() + 6 * 3600, state="ok", text="")
     else:
@@ -253,8 +273,7 @@ def choices(subject: str) -> list[str]:
     at, found = _choices.get(subject, (0, []))
     if time.time() - at > 300:
         sections = course_sections(subject)[1]
-        titles = [section_title(s) for s in sections if s.get("uservisible", True) and s.get("section")]
-        found = list(dict.fromkeys(t for t in titles if t))
+        found = [title for _, title in course_topics(sections)]
         _choices[subject] = (time.time(), found)
     return found
 

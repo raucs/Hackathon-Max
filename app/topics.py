@@ -97,6 +97,24 @@ def put_history(db, grp: str, course: int, item: str, subject: str, title: str, 
                    (title, old["title"], old["id"]))
 
 
+def forget_history(db, grp: str, course: int, keep: list[str]) -> None:
+    """Убирает темы, которых в курсе больше нет или которые оказались не лекциями. Вызывать внутри tx.
+
+    Остаётся всё, к чему студент уже прикасался: конспект, ответы, отмеченные связи, тема пары, копия у другого.
+    """
+    gone = [r["id"] for r in db.execute("SELECT id, item FROM moodle_topics WHERE grp=? AND course_id=?", (grp, course))
+            if r["item"] not in keep]
+    for i in gone:
+        db.execute("""DELETE FROM materials WHERE body='' AND kind='lecture'
+            AND id IN (SELECT material_id FROM moodle_copies WHERE topic_id=?)
+            AND NOT EXISTS (SELECT 1 FROM moodle_copies k WHERE k.material_id=materials.id AND k.topic_id<>?)
+            AND NOT EXISTS (SELECT 1 FROM topic_copies k WHERE k.material_id=materials.id)
+            AND NOT EXISTS (SELECT 1 FROM answers k WHERE k.material_id=materials.id)
+            AND NOT EXISTS (SELECT 1 FROM link_marks k WHERE materials.id IN (k.a, k.b))
+            AND NOT EXISTS (SELECT 1 FROM shelf k WHERE k.material_id=materials.id AND k.user_id<>materials.owner_id)""", (i, i))
+        db.execute("DELETE FROM moodle_topics WHERE id=?", (i,))
+
+
 def history_waiting(db, u) -> list:
     if u["space"] != "real" or not u["grp"] or u["role"] != "student":
         return []

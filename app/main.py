@@ -605,6 +605,9 @@ def ai_job(ids: list[int]) -> None:
         db.close()
 
 
+_links: dict[int, tuple] = {}
+
+
 @app.get("/api/graph")
 def graph(u=Depends(auth.current_user), db=Depends(get_db)):
     if topics.waiting(db, u):
@@ -615,7 +618,12 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
             topics.deliver_history(db, u)
     items, lv = shelf(db, u["id"]), levels(db, u["id"])
     marks = {(r["a"], r["b"]): r["mark"] for r in db.execute("SELECT * FROM link_marks WHERE user_id=?", (u["id"],))}
-    links, concepts = knowledge.build_links(items, marks)
+    key = (tuple((m["id"], m["title"], m["body"], m["subject"], m["ord"], m["start_at"]) for m in items), tuple(sorted(marks.items())))
+    if _links.get(u["id"], (None,))[0] != key:  # экран спрашивает граф раз в пять секунд, а меняется он редко
+        if len(_links) > 200:
+            _links.clear()
+        _links[u["id"]] = (key, knowledge.build_links(items, marks))
+    links, concepts = _links[u["id"]][1]
     return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
                        "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
                        "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
