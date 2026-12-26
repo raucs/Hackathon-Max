@@ -50,11 +50,27 @@ def accounts() -> list[dict]:
     """Читаем при каждом входе: после правки файла перезапуск не нужен."""
     env = {k: os.getenv(f"VYATSU_{k.upper()}", "") for k in ("login", "password", "name", "group", "subgroup")}
     rows = [env]
-    for path in (config.ACCOUNTS_CSV, TEST_CSV):
-        if path.is_file():
-            with open(path, encoding="utf-8-sig", newline="") as f:
-                rows += [{k: (v or "").strip() for k, v in row.items() if k} for row in csv.DictReader(f)]
-    return [r for r in rows if r.get("login") and r.get("password")]
+    return [r for r in rows + _table(config.ACCOUNTS_CSV) if r.get("login") and r.get("password")]
+
+
+def _table(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return [{k: (v or "").strip() for k, v in row.items() if k} for row in csv.DictReader(f)]
+
+
+def test_accounts() -> list[dict]:
+    """Учётки для экспертов. Хранятся отдельно от настоящих и открывают только вымышленную комнату."""
+    return [r for r in _table(TEST_CSV) if r.get("login") and r.get("password") and r.get("test")]
+
+
+def check_test(login: str, password: str) -> tuple[bool, str]:
+    """Тестовый ли это логин и за кого он входит. Регистр и пробелы прощаем: пароль набирают с листка на телефоне."""
+    plain = lambda s: "".join(s.split()).lower()  # noqa: E731
+    row = next((r for r in test_accounts() if r["login"].lower() == plain(login)), None)
+    ok = bool(row) and hmac.compare_digest(plain(row["password"]).encode(), plain(password).encode())
+    return bool(row), row["test"] if ok else ""
 
 
 def check_account(login: str, password: str) -> dict | None:

@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hmac
 import json
 import logging
 import secrets
@@ -53,6 +55,7 @@ app.include_router(chats.router)
 app.include_router(bot.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
 account_fails = auth.Limiter(10, 600)
+test_fails = auth.Limiter(200, 600)
 demo_logins = auth.Limiter(300, 3600)
 DIRECTORY = json.loads((config.ROOT / "app" / "directory.json").read_text(encoding="utf-8"))
 
@@ -100,6 +103,7 @@ class Account(BaseModel):
     login: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=200)
     init_data: str = Field("", max_length=8000)
+    device: str = Field("", max_length=64)  # случайный номер браузера, только для тестовых учёток
 
 
 class DemoLogin(BaseModel):
@@ -112,7 +116,7 @@ class DemoLogin(BaseModel):
 @app.get("/api/config")
 def get_config():
     return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN),
-            "bot": config.BOT_NAME, "account": bool(auth.accounts()),
+            "bot": config.BOT_NAME, "account": bool(auth.accounts()), "test": bool(auth.test_accounts()),
             "llm": llm.enabled(), "teacher": bool(config.TEACHER_CODE)}
 
 
@@ -137,11 +141,22 @@ def login_max(x: InitData, db=Depends(get_db)):
 
 @app.post("/api/login/account")
 def login_account(x: Account, request: Request, db=Depends(get_db)):
+    ip = client_ip(request)
+    is_test, pid = auth.check_test(x.login, x.password)
+    if is_test:  # открывает только вымышленную комнату, поэтому подпись MAX не нужна и привязки к профилю нет
+        limit = demo_logins if pid else test_fails  # ошибки считаем отдельно: эксперты сидят за одним Wi-Fi
+        limit.check(ip)
+        limit.add(ip)
+        if not pid:
+            raise HTTPException(401, "Логин или пароль не подошли")
+        who = "max:" + str(max_user(x.init_data)["id"]) if x.init_data and config.BOT_TOKEN else "device:" + (x.device or secrets.token_hex(16))
+        with tx(db):
+            return {"token": auth.new_session(db, enter_room(db, test_room(db, who), pid))}
     if not auth.accounts():
         raise HTTPException(503, "Вход по цифровому аккаунту ещё не настроен на сервере")
     # с ботом учётку можно только привязать к профилю MAX: одного пароля в браузере мало
     max_id = str(max_user(x.init_data)["id"]) if config.BOT_TOKEN else None
-    ip, who = client_ip(request), "acc:" + x.login.strip().lower()[:100]
+    who = "acc:" + x.login.strip().lower()[:100]
     login_fails.check(ip)
     account_fails.check(who)
     found = auth.check_account(x.login, x.password)
@@ -149,9 +164,6 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
         login_fails.add(ip)
         account_fails.add(who)
         raise HTTPException(401, "Логин или пароль не подошли")
-    if found.get("test"):  # тестовая учётка открывает тестовую комнату и к профилю MAX не привязывается
-        with tx(db):
-            return {"token": auth.new_session(db, enter_room(db, test_room(db), found["test"]))}
     key, sub = found["login"].lower(), str(found.get("subgroup") or "0")
     with tx(db):
         row = db.execute("SELECT id, max_id FROM users WHERE account=?", (key,)).fetchone()
@@ -226,13 +238,20 @@ def enter_room(db, space: str, pid: str) -> int:
     return uid
 
 
-def test_room(db) -> str:
-    """Одна постоянная комната на все тестовые учётки. Имя случайное: по нему в комнату можно войти без пароля."""
+def test_room(db, who: str) -> str:
+    """У каждого эксперта своя комната: одна и та же для всех трёх тестовых учёток на его телефоне.
+
+    Имя получается из секрета и профиля MAX или устройства: угадать чужую комнату нельзя, хранить их список не нужно.
+    """
     drop_old_rooms(db)
-    db.execute("INSERT OR IGNORE INTO cache VALUES('test_room',?,?)", ("demo_" + secrets.token_urlsafe(9), now()))
-    space = db.execute("SELECT value FROM cache WHERE key='test_room'").fetchone()["value"]
-    if not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
+    db.execute("INSERT OR IGNORE INTO cache VALUES('test_seed',?,?)", (secrets.token_hex(32), now()))
+    seed = db.execute("SELECT value FROM cache WHERE key='test_seed'").fetchone()["value"]
+    space = "demo_" + base64.urlsafe_b64encode(hmac.digest(seed.encode(), who.encode(), "sha256")[:9]).decode()
+    if not db.execute("SELECT 1 FROM users WHERE space=? AND person=?", (space, demo.TEACHER)).fetchone():
+        db.execute("DELETE FROM users WHERE space=?", (space,))
         seed_demo(db, space)
+    elif not db.execute("SELECT 1 FROM receptions WHERE space=? AND state<>'done' AND until_at>?", (space, now())).fetchone():
+        seed_queue(db, space)  # эксперт вернулся через день: очередь снова есть на что посмотреть
     return space
 
 
@@ -240,7 +259,7 @@ def test_room(db) -> str:
 def login_test(u=Depends(chats.admin), db=Depends(get_db)):
     """Администратор с телефона переходит в тестовую комнату без пароля. Его привязка к MAX не меняется."""
     with tx(db):
-        return {"token": auth.new_session(db, enter_room(db, test_room(db), demo.TEACHER))}
+        return {"token": auth.new_session(db, enter_room(db, test_room(db, "max:" + str(u["max_id"] or u["id"])), demo.TEACHER))}
 
 
 def free_student(db, space: str) -> str:
@@ -271,15 +290,22 @@ def seed_demo(db, space: str) -> None:
     for uid in people[:2]:  # первого приняли, второго не успели: сегодня он пойдёт первым
         db.execute("INSERT INTO entries(reception_id,user_id,name,ticket,state) SELECT ?,id,name,?,? FROM users WHERE id=?",
                    (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
-    fresh = add_reception(db, space, teacher, True, demo.GROUP, 0, name, subject, room, now() + 3 * 3600)
-    for uid, work in zip(people[1:], ("Лабораторная 3", "Лабораторная 4", "Лабораторная 3")):
-        db.execute("INSERT INTO entries(reception_id,user_id,name,work,ticket) SELECT ?,id,name,?,? FROM users WHERE id=?",
-                   (fresh, work, secrets.token_hex(4), uid))
+    seed_queue(db, space)
     db.execute("INSERT INTO notices(space,author_id,author,grp,text,created_at) VALUES(?,?,?,?,?,?)",
                (space, teacher, name, demo.GROUP, "Принесите на защиту отчёт и исходный код лабораторной.", now() - 1800))
     # ссылка пустая: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
     db.execute("INSERT INTO group_chats(space,grp,title,created_at) VALUES(?,?,?,?)",
                (space, demo.GROUP, "Чат " + demo.GROUP.rsplit("-", 2)[0], now()))
+
+
+def seed_queue(db, space: str) -> None:
+    """Открытый приём, на который уже записались трое."""
+    teacher = db.execute("SELECT id, name FROM users WHERE space=? AND person=?", (space, demo.TEACHER)).fetchone()
+    fresh = add_reception(db, space, teacher["id"], True, demo.GROUP, 0, teacher["name"], "Программирование", "1-109", now() + 3 * 3600)
+    others = [x["id"] for x in univer.students(demo.GROUP) if x["id"] != demo.STUDENT][1:4]
+    for pid, work in zip(others, ("Лабораторная 3", "Лабораторная 4", "Лабораторная 3")):
+        db.execute("INSERT INTO entries(reception_id,user_id,name,work,ticket) SELECT ?,id,name,?,? FROM users WHERE space=? AND person=?",
+                   (fresh, work, secrets.token_hex(4), space, pid))
 
 
 def seed_notes(db, uid: int) -> None:

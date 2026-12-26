@@ -229,11 +229,28 @@ async function pickPerson() {
 
 // ---------- вход ----------
 const screens = {};
+/** Номер этого браузера: по нему все три тестовые учётки попадают в одну комнату. */
+function device() {
+  let id = store.get('device');
+  if (!id) { id = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); store.set('device', id); }
+  return id;
+}
+const testForm = () => {
+  const login = h('input', { name: 'login', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', required: true, placeholder: 'student' });
+  const password = h('input', { name: 'password', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', required: true });
+  const d = sheet('Тестовый вход', h('p', {}, 'Для экспертов: логин и пароль с листка команды. Люди внутри вымышлены, можно нажимать всё.'),
+    h('form', { class: 'stack', onsubmit: act(async () => {
+      await signIn('account', { login: login.value, password: password.value, init_data: max.initData(), device: device() });
+      d.close();
+      return enter();
+    }) }, h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password), h('button', { class: 'btn main wide' }, 'Войти')));
+};
+const testBtn = () => cfg.test && btn('Тестовый вход для экспертов', testForm, 'wide');
 const accountForm = (button, cls = 'main wide') => {
   const login = h('input', { name: 'login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, placeholder: 'stud000000' });
   const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
   return h('form', { class: 'stack', onsubmit: act(async () => {
-    await signIn('account', { login: login.value, password: password.value, init_data: max.initData() });
+    await signIn('account', { login: login.value, password: password.value, init_data: max.initData(), device: device() });
     password.value = '';
     return enter();
   }) },
@@ -262,6 +279,7 @@ screens.welcome = {
     if (cfg.max) return gate(h('p', { class: 'big' }, 'Зайдите через MAX'),
       h('p', {}, 'Приложение узнаёт вас по профилю MAX, поэтому в браузере оно не открывается.'),
       cfg.bot && ext('Открыть в MAX', `https://max.ru/${encodeURIComponent(cfg.bot)}?startapp${/^[\w-]+$/.test(start) ? '=' + start : ''}`, 'btn main wide'),
+      testBtn(),
       max.inMax && h('p', { class: 'small soft' }, 'Уже в MAX? Закройте мини-приложение и откройте снова.'),
       h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
     return gate(
@@ -275,7 +293,7 @@ screens.welcome = {
 screens.link = {
   view: () => gate(h('p', { class: 'big' }, 'Привяжите учётку ВятГУ'),
     h('p', {}, 'Это нужно один раз. Имя и группа подставятся сами, а объявления преподавателей увидит только их получатель.'),
-    accountForm('Привязать'), btn('Позже', () => enter(), 'quiet')),
+    accountForm('Привязать'), testBtn(), btn('Позже', () => enter(), 'quiet')),
 };
 
 /** После входа: выполняем то, зачем пришли по ссылке, иначе открываем главную. */

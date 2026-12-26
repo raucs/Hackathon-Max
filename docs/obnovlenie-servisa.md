@@ -57,7 +57,7 @@ podman exec vyatguru python scripts/chat.py "https://max.ru/join/..." ИВТб-1
 podman exec -i vyatguru python scripts/chat.py - < chats.csv
 ```
 
-Создать тестовые учётки преподавателя, администратора и студента. Пароли показываются один раз, повторный запуск их меняет:
+Показать логины и пароли для экспертов. При первом запуске они создаются, ключ `--new` в конце команды меняет пароли:
 
 ```bash
 podman exec vyatguru python scripts/test_accounts.py

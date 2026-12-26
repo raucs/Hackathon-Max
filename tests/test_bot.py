@@ -32,7 +32,7 @@ def max_api(monkeypatch):
     lesson = {"date": day, "start": "08:20", "end": "09:50", "subject": "Физика", "kind": "Лекция", "teacher": "Иванова А.И.", "room": "1-109", "sub": 0}
     monkeypatch.setattr(schedule, "index", lambda: {GRP: [], OTHER: [], "ИВТб-1303-06-00": []})
     monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"group": g, "from": day, "to": day, "lessons": [
-        lesson, {**lesson, "start": "10:00", "end": "11:30", "subject": "Химия", "sub": 1}, {**lesson, "start": "11:45", "end": "13:15", "subject": "Право", "sub": 2}],
+        lesson, {**lesson, "start": "10:00", "end": "11:30", "subject": "Химия", "sub": 1}, {**lesson, "start": "11:45", "end": "13:15", "subject": "Программирование", "sub": 2}],
         "updated_at": 0, "source": "", "prev": None, "next": None} if g == GRP else {
         "group": g, "from": day, "to": day, "lessons": [], "updated_at": 0, "source": "", "prev": None, "next": None})
     monkeypatch.setattr(config, "BOT_NAME", "se1_bot")
@@ -123,28 +123,59 @@ def test_admin_loads_list(c, monkeypatch):
     assert c.get("/api/chats", headers=owner).status_code == 403
 
 
-def test_test_accounts_stay_in_their_room(c):
+@pytest.fixture
+def experts():
     with open(auth.TEST_CSV, "w", encoding="utf-8", newline="") as f:
-        csv.writer(f).writerows([["login", "password", "test"], ["test-teacher", "p1", "t1"], ["test-admin", "p2", "a1"]])
-    enter = lambda login, pw: c.post("/api/login/account", json={"login": login, "password": pw, "init_data": init_data(60)})  # noqa: E731
-    try:
-        account(c, 60)
-        bind(0)
-        assert enter("test-admin", "p1").status_code == 401
-        assert c.post("/api/login/account", json={"login": "test-admin", "password": "p2"}).status_code == 401  # только из MAX
-        t, a = head(enter("test-teacher", "p1").json()["token"]), head(enter("test-admin", "p2").json()["token"])
-        mt, ma = c.get("/api/me", headers=t).json(), c.get("/api/me", headers=a).json()
-        assert mt["demo"] and ma["demo"] and mt["room"] == ma["room"]
-        assert mt["role"] == "teacher" and not mt["admin"] and ma["admin"]
-        assert c.get("/api/chats", headers=t).status_code == 403
-        assert LINK not in c.get("/api/chats", headers=a).text  # настоящих чатов не видит
-        c.post("/api/chats", json={"text": f"{GRP};{LINK}t"}, headers=a)
-        me = c.get("/api/me", headers=by_max(c, 60)).json()  # привязка владельца не изменилась
-        assert me["account"] and me["admin"] and not me["demo"]
-        assert LINK + "t" not in c.get("/api/chats", headers=by_max(c, 60)).text
-        assert c.get("/api/me", headers=head(c.post("/api/login/test", headers=by_max(c, 60)).json()["token"])).json()["room"] == mt["room"]
-    finally:
-        auth.TEST_CSV.unlink()
+        csv.writer(f).writerows([["login", "password", "test"], ["student", "tiger234", "s101"], ["teacher", "panda567", "t1"], ["admin", "music892", "a1"]])
+    main.test_fails.hits.clear()
+    yield {"student": "tiger234", "teacher": "panda567", "admin": "music892"}
+    auth.TEST_CSV.unlink()
+
+
+def test_experts_do_not_meet(c, experts):
+    enter = lambda login, **who: head(c.post("/api/login/account", json={"login": login, "password": experts[login], **who}).json()["token"])  # noqa: E731
+    me = lambda h: c.get("/api/me", headers=h).json()  # noqa: E731
+    account(c, 60)
+    bind(0)
+    phone, other, by_id = {"device": "a" * 32}, {"device": "b" * 32}, {"init_data": init_data(60)}
+    s, t, a = (enter(x, **phone) for x in ("student", "teacher", "admin"))
+    assert me(s)["demo"] and me(s)["room"] == me(t)["room"] == me(a)["room"]
+    assert len({me(enter("student", **w))["room"] for w in (phone, other, by_id)}) == 3
+    assert me(t)["role"] == "teacher" and not me(t)["admin"] and me(a)["admin"]
+    # объявление преподавателя видит его же студент, но не чужой
+    assert c.post("/api/notices", data={"text": "Проверка связи"}, headers=t).status_code == 200
+    assert "Проверка связи" in c.get("/api/notices", headers=s).text
+    assert "Проверка связи" not in c.get("/api/notices", headers=enter("student", **other)).text
+    # администратор ведёт только свою комнату и настоящих чатов не видит
+    assert LINK not in c.get("/api/chats", headers=a).text and c.get("/api/chats", headers=t).status_code == 403
+    for row in c.get("/api/chats", headers=a).json():
+        c.delete(f"/api/chats/{row['id']}", headers=a)
+    assert c.get("/api/chat", headers=enter("student", **other)).json()["items"]
+    # привязка владельца не изменилась, а его кнопка «Тестовые роли» ведёт в ту же комнату, что и пароль
+    owner = by_max(c, 60)
+    assert me(owner)["account"] and me(owner)["admin"] and not me(owner)["demo"]
+    assert me(head(c.post("/api/login/test", headers=owner).json()["token"]))["room"] == me(enter("student", **by_id))["room"]
+
+
+def test_expert_password_opens_nothing_real(c, experts):
+    post = lambda login, pw, **kw: c.post("/api/login/account", json={"login": login, "password": pw, **kw}).status_code  # noqa: E731
+    assert post(" Student ", "Tiger 234") == 200  # клавиатура телефона ставит заглавную
+    assert post("stud000001", "tiger234") == 401 and post("stud000001", "local-test") == 401
+    assert post("stud000001", "tiger234", init_data=init_data(61)) == 401
+    main.login_fails.hits.clear()
+    assert {post("student", "x") for _ in range(60)} == {401}  # вся комиссия за одним адресом
+    assert post("student", "tiger234") == 200
+    assert account(c, 60).status_code == 200  # ошибки экспертов не мешают настоящим входам
+
+
+def test_expert_returns_next_day(c, experts):
+    enter = lambda: head(c.post("/api/login/account", json={"login": "student", "password": "tiger234", "device": "c" * 32}).json()["token"])  # noqa: E731
+    enter()
+    db = connect()
+    db.execute("UPDATE receptions SET until_at=1 WHERE space<>'real'")
+    db.close()
+    live = c.get("/api/receptions", headers=enter()).json()
+    assert len(live) == 1 and live[0]["waiting"] == 3
 
 
 def test_private_answers(c, max_api):
@@ -155,7 +186,7 @@ def test_private_answers(c, max_api):
               "message": {"recipient": {"chat_id": 50, "chat_type": "dialog"}}})
     assert max_api.sent[0][1] == "/answers"
     text = say(c, max_api, "Сегодня")["text"]
-    assert "Физика" in text and "Химия" in text and "Право" not in text
+    assert "Физика" in text and "Химия" in text and "Программирование" not in text
     assert "1-330" in say(c, max_api, "справка в военкомат")["text"]
     assert "Корпус 5" in say(c, max_api, "корпус 5")["text"]
     assert "не нашёл" in say(c, max_api, "фывапролдж")["text"]
@@ -174,7 +205,7 @@ def test_group_chat(c, max_api):
     assert "администратор" in say(c, max_api, "/группа ИВТб-1301", chat=CHAT)["text"]
     assert "Готово" in say(c, max_api, "/группа ИВТб-1301", 60, CHAT)["text"]
     text = say(c, max_api, "@se1_bot сегодня", chat=CHAT)["text"]
-    assert "Право" in text and "Химия" in text
+    assert "Программирование" in text and "Химия" in text
     assert c.get("/api/chat", headers=owner).json()["items"][0]["link"] == LINK  # ссылку отдал MAX
     bind(0, OTHER, LINK + "2")
     assert LINK not in str(say(c, max_api, "/чат", 60, CHAT))
