@@ -78,8 +78,8 @@ def client_ip(request: Request) -> str:
 
 def link(param: str, space: str = "real") -> str:
     """Ссылка на экран. В демо впереди стоит код комнаты, чтобы гость попал в неё же."""
-    if space != "real":
-        param = space + param
+    if space != "real":  # демо открывается и в браузере, чтобы гостю не нужен был MAX
+        return f"{config.PUBLIC_URL}/?startapp={space}{param}"
     if config.BOT_NAME and config.BOT_TOKEN:
         return f"https://max.ru/{config.BOT_NAME}?startapp={param}"
     return f"{config.PUBLIC_URL}/?startapp={param}"
@@ -100,11 +100,13 @@ class DemoLogin(BaseModel):
     room: str = Field("", max_length=40, pattern=r"^[A-Za-z0-9_-]*$")
     role: Literal["student", "teacher"] = "student"
     person: str = Field("", max_length=10)
+    code: str = Field("", max_length=100)
 
 
 @app.get("/api/config")
 def get_config():
-    return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN), "account": bool(auth.accounts()),
+    return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN),
+            "bot": config.BOT_NAME, "account": bool(auth.accounts()),
             "llm": llm.enabled(), "teacher": bool(config.TEACHER_CODE)}
 
 
@@ -131,6 +133,8 @@ def login_max(x: InitData, db=Depends(get_db)):
 def login_account(x: Account, request: Request, db=Depends(get_db)):
     if not auth.accounts():
         raise HTTPException(503, "Вход по цифровому аккаунту ещё не настроен на сервере")
+    # с ботом учётку можно только привязать к профилю MAX: одного пароля в браузере мало
+    max_id = str(max_user(x.init_data)["id"]) if config.BOT_TOKEN else None
     ip, who = client_ip(request), "acc:" + x.login.strip().lower()[:100]
     login_fails.check(ip)
     account_fails.check(who)
@@ -139,24 +143,33 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
         login_fails.add(ip)
         account_fails.add(who)
         raise HTTPException(401, "Логин или пароль не подошли")
-    key = found["login"].lower()
-    max_id = str(max_user(x.init_data)["id"]) if x.init_data and config.BOT_TOKEN else None
+    key, sub = found["login"].lower(), str(found.get("subgroup") or "0")
     with tx(db):
-        row = db.execute("SELECT id FROM users WHERE account=?", (key,)).fetchone()
-        if not row:
-            sub = str(found.get("subgroup") or "0")
-            role = "teacher" if found.get("role") == "teacher" else "student"
-            uid = db.execute(
-                "INSERT INTO users(account,name,role,grp,subgroup,created_at) VALUES(?,?,?,?,?,?)",
-                (key, found.get("name") or "Студент", role, found.get("group") or "",
-                 int(sub) if sub.isdigit() else 0, now())).lastrowid
-        else:
+        row = db.execute("SELECT id, max_id FROM users WHERE account=?", (key,)).fetchone()
+        guest = db.execute("SELECT id, account FROM users WHERE max_id=?", (max_id,)).fetchone() if max_id else None
+        if row:
             uid = row["id"]
-        if found.get("role") == "teacher":
-            db.execute("UPDATE users SET person=? WHERE id=?", (univer.initials(found.get("name") or ""), uid))
-        if max_id:  # в следующий раз MAX откроет сразу этот аккаунт
-            db.execute("UPDATE users SET max_id=NULL WHERE max_id=? AND id<>?", (max_id, uid))
+            if max_id and row["max_id"] != max_id:  # учётку перенесли в другой профиль, прежний вход закрываем
+                db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        elif guest and not guest["account"]:  # уже пользовался без учётки: продолжает со своими конспектами
+            uid = guest["id"]
+            db.execute("UPDATE users SET account=?, subgroup=? WHERE id=?", (key, int(sub) if sub.isdigit() else 0, uid))
+        else:
+            uid = db.execute("INSERT INTO users(account,name,subgroup,created_at) VALUES(?,?,?,?)",
+                             (key, "Студент", int(sub) if sub.isdigit() else 0, now())).lastrowid
+        if guest and guest["id"] != uid:
+            db.execute("UPDATE users SET max_id=NULL WHERE id=?", (guest["id"],))
+            if not guest["account"]:
+                db.execute("UPDATE materials SET owner_id=? WHERE owner_id=?", (uid, guest["id"]))
+                db.execute("UPDATE OR IGNORE shelf SET user_id=? WHERE user_id=?", (uid, guest["id"]))
+        if max_id:
             db.execute("UPDATE users SET max_id=? WHERE id=?", (max_id, uid))
+        if found.get("name"):
+            db.execute("UPDATE users SET name=? WHERE id=?", (found["name"][:80], uid))
+        if found.get("group"):
+            db.execute("UPDATE users SET grp=? WHERE id=?", (found["group"], uid))
+        if found.get("role") == "teacher":
+            db.execute("UPDATE users SET role='teacher', person=? WHERE id=?", (univer.initials(found.get("name") or ""), uid))
     return {"token": auth.new_session(db, uid)}
 
 
@@ -179,6 +192,9 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
         db.execute("DELETE FROM topics WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
         space = x.room if x.room.startswith("demo_") else ""
         if not space or not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
+            # войти в готовую комнату можно по её ссылке, а новую при работающем боте открывает только код
+            if config.BOT_TOKEN and not (config.DEMO_CODE and secrets.compare_digest(x.code.encode(), config.DEMO_CODE.encode())):
+                raise HTTPException(403, "Демо открывается по ссылке команды")
             space = "demo_" + secrets.token_urlsafe(9)  # всегда 12 знаков, на это опирается разбор ссылки
             seed_demo(db, space)
         pid = x.person or (demo.TEACHER if x.role == "teacher" else free_student(db, space))
@@ -255,6 +271,7 @@ class Profile(BaseModel):
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
             "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "account": bool(u["account"]),
+            "fixed": [k for k in ("name", "group") if (auth.account_of(u) or {}).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
             "room_link": link("", u["space"]) if u["space"] != "real" else None,
@@ -268,6 +285,11 @@ def group_code(grp: str) -> str:
 
 @app.patch("/api/me")
 def patch_me(x: Profile, u=Depends(auth.current_user), db=Depends(get_db)):
+    known = auth.account_of(u) or {}
+    if x.name and known.get("name") and x.name != u["name"]:
+        raise HTTPException(403, "Имя взято из учётки ВятГУ, сменить его нельзя")
+    if x.grp and known.get("group") and x.grp != u["grp"] and u["role"] != "teacher":
+        raise HTTPException(403, "Группа взята из учётки ВятГУ, сменить её нельзя")
     if x.grp:
         try:
             if x.grp not in schedule.index():
@@ -293,10 +315,13 @@ class Code(BaseModel):
 
 @app.post("/api/me/teacher")
 def become_teacher(x: Code, request: Request, u=Depends(auth.current_user), db=Depends(get_db)):
+    who = f"teacher:{u['id']}"
     login_fails.check(client_ip(request))
-    if not config.TEACHER_CODE or not secrets.compare_digest(x.code.encode(), config.TEACHER_CODE.encode()):
+    account_fails.check(who)
+    if not config.TEACHER_CODE or not secrets.compare_digest(x.code.strip().upper().encode(), auth.teacher_code(x.name).encode()):
         login_fails.add(client_ip(request))
-        raise HTTPException(403, "Код не подошёл")
+        account_fails.add(who)
+        raise HTTPException(403, "Код не подошёл к этой фамилии")
     if u["space"] != "real":
         raise HTTPException(409, "В демо преподавателя выбирают из списка")
     if not univer.valid_name(x.name):
@@ -402,11 +427,11 @@ def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
 
 # ---------- объявления ----------
 def recipients(db, u) -> list[dict]:
-    """Кому в группе можно написать лично: в демо вся группа, иначе те, кто уже открывал приложение."""
+    """Кому в группе можно написать лично: в демо вся группа, иначе студенты с привязанной учёткой."""
     if u["space"] != "real":
         return [{"id": x["id"], "name": x["name"], "subgroup": x["subgroup"]} for x in univer.students(u["grp"])]
     return [{"id": f"user:{r['id']}", "name": r["name"], "subgroup": r["subgroup"]} for r in db.execute(
-        "SELECT id, name, subgroup FROM users WHERE space='real' AND grp=? AND role='student' ORDER BY name", (u["grp"],))]
+        "SELECT id, name, subgroup FROM users WHERE space='real' AND grp=? AND role='student' AND account IS NOT NULL ORDER BY name", (u["grp"],))]
 
 
 def own_group(u) -> None:
@@ -425,6 +450,8 @@ def own_group(u) -> None:
 
 def notices_for(db, u, nid: int | None = None) -> list[dict]:
     """Студенту объявления его группы, подгруппы и личные, преподавателю его собственные."""
+    if u["role"] == "student" and u["space"] == "real" and not u["account"]:
+        return []  # группу без учётки можно выбрать любую, поэтому чужих объявлений и файлов не показываем
     if u["role"] == "teacher":
         where, args = "author_id=? AND (grp=? OR ?)", [u["id"], u["grp"], nid is not None]
     else:
@@ -771,7 +798,8 @@ def reception(db, code: str, u) -> dict:
 
 def line(db, rid: int) -> list[dict]:
     return [dict(e) for e in db.execute(
-        "SELECT * FROM entries WHERE reception_id=? ORDER BY state='done' DESC, done_at, state='now' DESC, pos, id", (rid,))]
+        "SELECT e.*, (SELECT space='real' AND account IS NULL FROM users u WHERE u.id=e.user_id) unknown"
+        " FROM entries e WHERE reception_id=? ORDER BY state='done' DESC, done_at, state='now' DESC, pos, id", (rid,))]
 
 
 def public(db, r: dict, u) -> dict:
@@ -784,7 +812,7 @@ def public(db, r: dict, u) -> dict:
     out |= {"by_teacher": bool(r["by_teacher"]), "host": r["host_id"] == u["id"], "link": link("q_" + r["code"], u["space"]),
             "secret": r["secret"] if r["number"] else None,
             "entries": [{"id": e["id"], "name": e["name"], "work": e["work"], "ticket": e["ticket"], "prio": e["prio"],
-                         "late": e["late"], "state": e["state"], "drawn_pos": e["drawn_pos"],
+                         "late": e["late"], "unknown": bool(e["unknown"]), "state": e["state"], "drawn_pos": e["drawn_pos"],
                          "me": e["user_id"] == u["id"]} for e in entries]}
     return out
 
@@ -815,6 +843,8 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
 @app.post("/api/receptions")
 def create_reception(x: NewReception, u=Depends(auth.current_user), db=Depends(get_db)):
     grp = x.grp or u["grp"]
+    if u["role"] == "teacher":  # назваться другим преподавателем нельзя
+        x.teacher = u["name"] if u["space"] != "real" else u["person"]
     if not grp:
         raise HTTPException(409, "Сначала выберите группу")
     if u["role"] != "teacher" and grp != u["grp"]:

@@ -23,7 +23,7 @@ cp .env.example .env
 python run.py
 ```
 
-Откройте http://localhost:8000 и нажмите «Попробовать демо». Проверка: `pip install -r requirements-dev.txt && python -m pytest -q`.
+Откройте http://localhost:8000 и нажмите «Открыть демо». Проверка: `pip install -r requirements-dev.txt && python -m pytest -q`.
 
 На сервере: `docker compose up -d --build` (или `podman compose`). Контейнер слушает только `127.0.0.1:8000`, наружу его выводит веб-сервер с HTTPS. База лежит в томе `db`.
 

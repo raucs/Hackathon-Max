@@ -7,7 +7,8 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, main, queue, schedule
+from app import auth, config, main, queue, schedule
+from app.db import connect
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +31,7 @@ def head(token):
 
 
 def demo(c, room="", role="student"):
-    r = c.post("/api/login/demo", json={"room": room, "role": role})
+    r = c.post("/api/login/demo", json={"room": room, "role": role, "code": "demo-1"})
     assert r.status_code == 200, r.text
     return head(r.json()["token"])
 
@@ -48,10 +49,10 @@ def test_closed_without_login(c):
 
 
 def test_account_login_and_limit(c):
-    ok = c.post("/api/login/account", json={"login": "STUD000001@vyatsu.ru", "password": "local-test"})
+    ok = c.post("/api/login/account", json={"login": "STUD000001@vyatsu.ru", "password": "local-test", "init_data": init_data(4)})
     me = c.get("/api/me", headers=head(ok.json()["token"])).json()
     assert me["grp"] == "ИВТб-1301-06-00" and me["subgroup"] == 1 and not me["demo"]
-    codes = [c.post("/api/login/account", json={"login": "stud000001", "password": "x"}).status_code for _ in range(11)]
+    codes = [c.post("/api/login/account", json={"login": "stud000001", "password": "x", "init_data": init_data(4)}).status_code for _ in range(11)]
     assert codes == [401] * 10 + [429]
 
 
@@ -62,6 +63,72 @@ def test_max_login_binds_account(c):
     c.post("/api/login/account", json={"login": "stud000001", "password": "local-test", "init_data": init_data()})
     again = c.post("/api/login/max", json={"init_data": init_data()}).json()["token"]
     assert c.get("/api/me", headers=head(again)).json()["account"]
+
+
+def account(c, uid, password="local-test"):
+    return c.post("/api/login/account", json={"login": "stud000001", "password": password, "init_data": init_data(uid)})
+
+
+def by_max(c, uid):
+    return head(c.post("/api/login/max", json={"init_data": init_data(uid)}).json()["token"])
+
+
+def test_only_through_max(c):
+    plain = {"login": "stud000001", "password": "local-test"}
+    assert c.post("/api/login/account", json=plain).status_code == 401  # одного пароля мало
+    assert c.post("/api/login/account", json={**plain, "init_data": init_data(token="other")}).status_code == 401
+    forged = init_data(5).replace("%3A%205", "%3A%206")  # свой вход с чужим id
+    assert forged != init_data(5) and c.post("/api/login/max", json={"init_data": forged}).status_code == 401
+    for code in ("", "мимо"):
+        assert c.post("/api/login/demo", json={"code": code}).status_code == 403
+        assert c.post("/api/login/demo", json={"code": code, "room": "demo_123456789012"}).status_code == 403
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    assert c.post("/api/login/demo", json={"room": room}).status_code == 200
+
+
+def test_account_moves_with_password_only(c):
+    first = head(account(c, 21).json()["token"])
+    guest = by_max(c, 22)
+    text = "Матрица — это прямоугольная таблица чисел, в ней есть строки и столбцы."
+    c.post("/api/materials", json={"subject": "М", "title": "Мой конспект", "body": text}, headers=guest)
+    assert account(c, 22, "x").status_code == 401 and c.get("/api/me", headers=first).json()["account"]
+    second = head(account(c, 22).json()["token"])
+    assert c.get("/api/me", headers=first).status_code == 401  # прежний профиль потерял доступ
+    assert not c.get("/api/me", headers=by_max(c, 21)).json()["account"]
+    assert c.get("/api/me", headers=second).json()["name"] == "Тест Тестов"
+    assert "Мой конспект" in [n["title"] for n in c.get("/api/graph", headers=second).json()["nodes"]]
+
+
+def test_name_and_group_come_from_account(c):
+    me = head(account(c, 23).json()["token"])
+    for body in ({"name": "Другой Студент"}, {"grp": "ИВТб-1302-06-00"}):
+        assert c.patch("/api/me", json=body, headers=me).status_code == 403
+    assert c.patch("/api/me", json={"subgroup": 2}, headers=me).status_code == 200
+
+
+def test_teacher_code_is_personal(c):
+    u = by_max(c, 31)
+    code = auth.teacher_code("Иванова А.И.")
+    url = "/api/me/teacher"
+    assert c.post(url, json={"code": code, "name": "Петров П.П."}, headers=u).status_code == 403
+    assert c.post(url, json={"code": "teach-1", "name": "Иванова А.И."}, headers=u).status_code == 403
+    assert c.post(url, json={"code": code.lower(), "name": "Иванова Анна Ильинична"}, headers=u).status_code == 200
+    r = c.post("/api/receptions", headers=u, json={"teacher": "Петров П.П.", "subject": "Физика", "room": "1-1",
+                                                   "minutes": 60, "grp": "ИВТб-1301-06-00"}).json()
+    assert c.get("/api/receptions/" + r["code"], headers=u).json()["teacher"] == "Иванова А.И."
+
+
+def test_stranger_sees_no_notices(c):
+    db = connect()
+    db.execute("UPDATE users SET grp='ИВТб-1301-06-00' WHERE max_id='31'")
+    db.execute("INSERT INTO notices(space,author_id,author,grp,text,created_at) SELECT 'real',id,'И','ИВТб-1301-06-00',"
+               "'Только своим',? FROM users WHERE max_id='31'", (int(time.time()),))
+    stranger = by_max(c, 32)
+    db.execute("UPDATE users SET grp='ИВТб-1301-06-00' WHERE max_id='32'")
+    db.close()
+    assert c.get("/api/notices", headers=stranger).json() == []
+    mine = c.get("/api/notices", headers=head(account(c, 33).json()["token"])).json()
+    assert [n["text"] for n in mine] == ["Только своим"]
 
 
 def test_demo_rooms_are_isolated(c):

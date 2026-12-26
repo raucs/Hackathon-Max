@@ -3,9 +3,9 @@ from datetime import timedelta
 
 import pytest
 
-from app import config, files, main, moodle, schedule, topics
+from app import auth, config, files, main, moodle, schedule, topics
 from app.db import connect
-from tests.test_api import c, demo, fresh_limits  # noqa: F401
+from tests.test_api import c, demo, fresh_limits, head, init_data  # noqa: F401
 
 DAY = schedule.today().isoformat()
 
@@ -163,10 +163,9 @@ def test_choices(c, plan, monkeypatch):
 
 
 def real(c, code_name=None):
-    from tests.test_api import head
-    h = head(c.post("/api/login/account", json={"login": "stud000001", "password": "local-test"}).json()["token"])
+    h = head(c.post("/api/login/account", json={"login": "stud000001", "password": "local-test", "init_data": init_data(41)}).json()["token"])
     if code_name is not None:
-        r = c.post("/api/me/teacher", json={"code": "teach-1", "name": code_name}, headers=h)
+        r = c.post("/api/me/teacher", json={"code": auth.teacher_code(code_name), "name": code_name}, headers=h)
         return h, r.status_code
     return h
 
@@ -177,7 +176,7 @@ def test_teacher_owns_only_own_lessons(c, plan):
     assert real(c, "Иванова")[1] == 400
     h, code = real(c, "Иванова Анна  Ильинична")
     assert code == 200 and c.get("/api/me", headers=h).json()["person"] == "Иванова А.И."
-    c.patch("/api/me", json={"name": "Левин М.Н."}, headers=h)  # имя для очереди прав не даёт
+    assert c.patch("/api/me", json={"name": "Левин М.Н."}, headers=h).status_code == 403
     assert put(c, h, mine, "Ряды").status_code == 200
     refused = put(c, h, other, "Ряды")
     assert refused.status_code == 403 and "Левин М.Н." in refused.json()["detail"]

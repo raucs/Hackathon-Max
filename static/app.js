@@ -56,6 +56,7 @@ function signOut() { token = null; me = null; store.set('token', null); }
 async function signIn(path, body) {
   const r = await post('/login/' + path, body);
   token = r.token; store.set('token', token);
+  store.set('max', max.userId());
   me = await get('/me');
 }
 
@@ -190,25 +191,38 @@ async function pickPerson() {
 
 // ---------- вход ----------
 const screens = {};
+const accountForm = (button, cls = 'main wide') => {
+  const login = h('input', { name: 'login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, placeholder: 'stud000000' });
+  const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
+  return h('form', { class: 'stack', onsubmit: act(async () => {
+    await signIn('account', { login: login.value, password: password.value, init_data: max.initData() });
+    password.value = '';
+    return enter();
+  }) },
+  h('label', {}, 'Логин цифрового аккаунта ВятГУ', login), h('label', {}, 'Пароль', password),
+  h('button', { class: 'btn ' + cls }, button),
+  h('p', { class: 'small soft' }, 'Пока подходят только учётки участников пилота. Пароль проверяет наш сервер, в ВятГУ он не отправляется.'));
+};
+const brand = () => h('div', { class: 'row' }, h('img', { src: '/static/icon.svg', alt: '', width: 48, height: 48 }), h('h1', {}, 'ВятГУру'));
 screens.welcome = {
   view() {
-    const login = h('input', { name: 'login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, placeholder: 'stud000000' });
-    const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
-    return h('div', { class: 'stack welcome' },
-      h('div', { class: 'row' }, h('img', { src: '/static/icon.svg', alt: '', width: 48, height: 48 }), h('h1', {}, 'ВятГУру')),
+    if (cfg.max) return h('div', { class: 'stack welcome' }, brand(), h('p', { class: 'big' }, 'Зайдите через MAX'),
+      h('p', {}, 'Приложение узнаёт вас по профилю MAX, поэтому в браузере оно не открывается.'),
+      cfg.bot && ext('Открыть в MAX', `https://max.ru/${encodeURIComponent(cfg.bot)}?startapp${/^[\w-]+$/.test(start) ? '=' + start : ''}`, 'btn main wide'),
+      max.inMax && h('p', { class: 'small soft' }, 'Уже в MAX? Закройте мини-приложение и откройте снова.'),
+      h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
+    return h('div', { class: 'stack welcome' }, brand(),
       h('p', {}, 'Расписание группы, конспекты и очередь к преподавателю.'),
-      cfg.account && h('form', { class: 'stack', onsubmit: act(async () => {
-        await signIn('account', { login: login.value, password: password.value, init_data: max.initData() });
-        password.value = '';
-        return enter();
-      }) },
-      h('label', {}, 'Логин цифрового аккаунта ВятГУ', login), h('label', {}, 'Пароль', password),
-      h('button', { class: 'btn main wide' }, 'Войти'),
-      h('p', { class: 'small soft' }, 'Пока войти могут только участники пилота. Пароль проверяет наш сервер, в ВятГУ он не отправляется.')),
-      !cfg.account && h('p', {}, 'Вход по цифровому аккаунту ВятГУ скоро подключим. Пока всё можно попробовать в демо.'),
+      cfg.account ? accountForm('Войти') : h('p', {}, 'Вход по цифровому аккаунту ВятГУ скоро подключим. Пока всё можно попробовать в демо.'),
       cfg.demo && btn('Открыть демо', act(async () => { await signIn('demo', { room: '' }); return enter(); }), cfg.account ? 'wide' : 'main wide'),
       h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
   },
+};
+/** Один раз после первого входа через MAX, потом из профиля. */
+screens.link = {
+  view: () => h('div', { class: 'stack welcome' }, brand(), h('p', { class: 'big' }, 'Привяжите учётку ВятГУ'),
+    h('p', {}, 'Это нужно один раз. Имя и группа подставятся сами, а объявления преподавателей увидит только их получатель.'),
+    accountForm('Привязать'), btn('Позже', () => enter(), 'quiet')),
 };
 
 /** После входа: выполняем то, зачем пришли по ссылке, иначе открываем главную. */
@@ -253,13 +267,14 @@ screens.profile = {
     return h('div', { class: 'stack' }, u.grp && backBtn(), h('h1', {}, u.grp ? 'Профиль' : 'Выберите группу'),
       u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
         subPicker(u.subgroup, v => save({ subgroup: v })),
-        btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
+        !u.fixed.includes('group') && btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
         : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
-      h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
+      cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
+      u.fixed.includes('name') ? h('p', {}, h('span', { class: 'soft small block' }, 'Имя из учётки ВятГУ'), u.name) : h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
         h('label', {}, 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
       u.role === 'teacher' ? h('p', {}, u.demo ? 'Преподаватель' : `Преподаватель, в расписании: ${u.person}`) : cfg.teacher && !u.demo && btn('Я преподаватель', () => {
         const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
-        const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
+        const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Ваш личный код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
       }),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
@@ -668,7 +683,7 @@ screens.reception = {
               : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : 'Можно записаться');
     const work = h('input', { maxlength: 80, placeholder: 'Лабораторная 3', 'aria-label': 'Что сдаёте' });
     const number = h('input', { inputmode: 'numeric', pattern: '[0-9]{1,18}', required: true, placeholder: 'Например, 2612', 'aria-label': 'Число' });
-    const why = e => [e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
+    const why = e => [e.unknown ? 'без учётки ВятГУ' : '', e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
     return [backBtn(), h('h1', {}, r.teacher), h('p', {}, r.subject), h('p', { class: 'soft' }, `Аудитория ${r.room}${b ? `, ${b.address}` : ''}. До ${clock(r.until_at)}. ${r.grp}${r.subgroup ? `, подгруппа ${r.subgroup}` : ''}`),
       !r.by_teacher && h('p', { class: 'small soft' }, 'Очередь открыл студент со слов преподавателя.'), status,
       // действия студента
@@ -759,15 +774,24 @@ $('#nav').append(...[['today', 'Сегодня'], ['graph', 'Граф'], ['recep
   start = max.startParam();
   try {
     cfg = await get('/config');
+    // на устройстве сменили профиль MAX: прежний вход чужой
+    if (token && max.userId() && store.get('max') !== max.userId()) signOut();
     if (token) me = await get('/me').catch(e => { if (e.status === 401) return null; throw e; });
     const room = /^demo_.{12}/.exec(start)?.[0];
-    if (room && cfg.demo && (!me || (me.demo && me.room !== room))) await signIn('demo', { room });
+    const code = new URLSearchParams(location.hash.slice(1)).get('demo');
+    if (code) history.replaceState(history.state, '', location.pathname + location.search); // код не остаётся в адресе
+    if (code && cfg.demo && !me?.demo) await signIn('demo', { code }).catch(e => toast(e.message, true));
+    if (room && cfg.demo && (!me || (me.demo && me.room !== room))) await signIn('demo', { room }).catch(e => toast(e.message, true));
     if (!me && max.inMax && cfg.max) await signIn('max', { init_data: max.initData() }).catch(e => toast(e.message, true));
   } catch (e) {
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message), btn('Повторить', () => location.reload(), 'main')));
     return;
   }
   if (!me) return go('welcome', {}, true);
-  if (start || !history.state || history.state.name === 'welcome') return enter();
+  if (max.inMax && cfg.account && !me.account && !me.demo && me.role === 'student' && store.get('asked') !== max.userId()) {
+    store.set('asked', max.userId());
+    return go('link', {}, true);
+  }
+  if (start || !history.state || ['welcome', 'link'].includes(history.state.name)) return enter();
   return show();
 })();

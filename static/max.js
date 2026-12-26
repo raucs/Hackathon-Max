@@ -15,6 +15,8 @@ export async function boot() {
 
 const app = () => (inMax && window.WebApp) || null;
 export const initData = () => app()?.initData || launch.get('WebAppData') || '';
+/** Кто открыл приложение. Только чтобы заметить смену профиля на устройстве, входом это не считается. */
+export const userId = () => String(app()?.initDataUnsafe?.user?.id || '');
 export const startParam = () =>
   app()?.initDataUnsafe?.start_param || new URLSearchParams(initData()).get('start_param') ||
   new URLSearchParams(location.search).get('startapp') || '';

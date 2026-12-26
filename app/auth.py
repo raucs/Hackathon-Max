@@ -3,6 +3,7 @@
 Цифровой аккаунт пока сверяется с .env или accounts.csv на нашем сервере. Чтобы подключить настоящую
 проверку ВятГУ, достаточно заменить функцию check_account.
 """
+import base64
 import csv
 import hashlib
 import hmac
@@ -15,7 +16,7 @@ from urllib.parse import unquote
 
 from fastapi import Depends, Header, HTTPException
 
-from . import config
+from . import config, univer
 from .db import get_db
 
 SESSION_TTL = 7 * 24 * 3600
@@ -65,6 +66,18 @@ def check_account(login: str, password: str) -> dict | None:
     return found
 
 
+def account_of(u) -> dict | None:
+    """Строка подключённого аккаунта: имя и группа берутся из неё, сменить их в приложении нельзя."""
+    return next((a for a in accounts() if u["account"] and a["login"].lower() == u["account"]), None)
+
+
+def teacher_code(name: str) -> str:
+    """Личный код: подходит только к одной фамилии, поэтому с ним нельзя назваться другим преподавателем."""
+    plain = univer.initials(name).lower().replace("ё", "е")
+    mac = hmac.new(config.TEACHER_CODE.encode(), b"teacher:" + plain.encode(), hashlib.sha256).digest()
+    return base64.b32encode(mac)[:10].decode()
+
+
 class Limiter:
     """Не больше limit событий за window секунд с одного ключа. Живёт в памяти процесса."""
 
@@ -105,4 +118,6 @@ def current_user(authorization: str = Header(""), db=Depends(get_db)):
         (_hash(authorization.removeprefix("Bearer ")), int(time.time()))).fetchone()
     if not row:
         raise HTTPException(401, "Войдите заново")
+    if config.BOT_TOKEN and row["space"] == "real" and not row["max_id"]:
+        raise HTTPException(401, "Войдите через MAX")  # вход, сделанный в браузере до подключения бота
     return row
