@@ -38,7 +38,7 @@ def enabled() -> bool:
 
 def _post(path: str, data: dict):
     try:
-        r = httpx.post(config.MOODLE_URL + path, data=data, timeout=20)
+        r = httpx.post(config.MOODLE_URL + path, data=data, timeout=60)
         r.raise_for_status()
         out = r.json()
     except (httpx.HTTPError, ValueError) as e:
@@ -129,7 +129,7 @@ def course_sections(subject: str) -> tuple[dict | None, list[dict]]:
     """Курс предмета и его разделы. Нет подходящего курса: (None, [])."""
     if not _state["token"]:
         _login()
-    course = pick_course(call("core_enrol_get_users_courses", userid=_state["user"]), subject)
+    course = pick_course(call("core_enrol_get_users_courses", userid=_state["user"], returnusercount=0), subject)
     if not course:
         return None, []
     return course, call("core_course_get_contents", courseid=course["id"],
@@ -210,7 +210,7 @@ def load_history() -> None:
     try:
         if not _state["token"]:
             _login()
-        courses = call("core_enrol_get_users_courses", userid=_state["user"])
+        courses = call("core_enrol_get_users_courses", userid=_state["user"], returnusercount=0)
     except (MoodleError, KeyError, TypeError) as e:
         log.warning("курсы Moodle не загрузились: %s", e)
         _history.update(next=time.time() + 600, state="error", text=reason(e))
