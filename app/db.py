@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS notices(
   author TEXT NOT NULL, grp TEXT NOT NULL, subgroup INTEGER NOT NULL DEFAULT 0, to_person TEXT NOT NULL DEFAULT '',
   to_name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS notices_grp ON notices(space, grp, created_at);
+CREATE TABLE IF NOT EXISTS notice_files(
+  id INTEGER PRIMARY KEY, notice_id INTEGER NOT NULL REFERENCES notices ON DELETE CASCADE,
+  code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, size INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS notice_files_notice ON notice_files(notice_id);
 CREATE TABLE IF NOT EXISTS notice_reads(
   notice_id INTEGER NOT NULL REFERENCES notices ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY(notice_id, user_id));

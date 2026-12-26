@@ -7,12 +7,12 @@ from contextlib import asynccontextmanager
 from datetime import date
 from typing import Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, config, demo, extract, knowledge, llm, moodle, queue, schedule, topics, univer
+from . import auth, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -26,6 +26,10 @@ CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' 
 async def lifespan(_: FastAPI):
     init()
     univer.init()
+    files.init()
+    db = connect()
+    files.sweep(db)
+    db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
     yield
     if job:
@@ -304,6 +308,7 @@ def become_teacher(x: Code, request: Request, u=Depends(auth.current_user), db=D
 @app.delete("/api/me")
 def delete_me(u=Depends(auth.current_user), db=Depends(get_db)):
     db.execute("DELETE FROM users WHERE id=?", (u["id"],))
+    files.sweep(db)
     return {}
 
 
@@ -396,12 +401,6 @@ def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
 
 
 # ---------- объявления ----------
-class Notice(BaseModel):
-    text: str = Field(min_length=3, max_length=500)
-    subgroup: int = Field(0, ge=0, le=9)
-    to: str = Field("", max_length=30)
-
-
 def recipients(db, u) -> list[dict]:
     """Кому в группе можно написать лично: в демо вся группа, иначе те, кто уже открывал приложение."""
     if u["space"] != "real":
@@ -424,20 +423,42 @@ def own_group(u) -> None:
         raise HTTPException(403, f"В расписании группы {u['grp']} нет ваших пар")
 
 
+def notices_for(db, u, nid: int | None = None) -> list[dict]:
+    """Студенту объявления его группы, подгруппы и личные, преподавателю его собственные."""
+    if u["role"] == "teacher":
+        where, args = "author_id=? AND (grp=? OR ?)", [u["id"], u["grp"], nid is not None]
+    else:
+        where = ("space=? AND grp=? AND (to_person IN (?,?) OR to_person='' AND (subgroup=0 OR ?=0 OR subgroup=?))")
+        args = [u["space"], u["grp"], f"user:{u['id']}", u["person"] or "-", u["subgroup"], u["subgroup"]]
+    if nid is not None:
+        where, args = where + " AND n.id=?", [*args, nid]
+    return [dict(r) for r in db.execute(
+        "SELECT n.*, (SELECT COUNT(*) FROM notice_reads r WHERE r.notice_id=n.id) seen,"
+        " EXISTS(SELECT 1 FROM notice_reads r WHERE r.notice_id=n.id AND r.user_id=?) done"
+        f" FROM notices n WHERE {where} ORDER BY id DESC LIMIT 100", (u["id"], *args))]
+
+
 @app.get("/api/notices")
 def notices(u=Depends(auth.current_user), db=Depends(get_db)):
-    """Студенту непрочитанные объявления за две недели, преподавателю его собственные этой группе."""
-    if u["role"] == "teacher":
-        rows = db.execute("SELECT n.*, (SELECT COUNT(*) FROM notice_reads r WHERE r.notice_id=n.id) seen FROM notices n"
-                          " WHERE author_id=? AND grp=? ORDER BY id DESC LIMIT 20", (u["id"], u["grp"])).fetchall()
-    else:
-        me = [f"user:{u['id']}", u["person"] or "-"]
-        rows = db.execute("SELECT n.*, 0 seen FROM notices n WHERE space=? AND grp=? AND created_at>?"
-                          " AND (to_person IN (?,?) OR to_person='' AND (subgroup=0 OR ?=0 OR subgroup=?))"
-                          " AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.notice_id=n.id AND r.user_id=?)"
-                          " ORDER BY id DESC LIMIT 20",
-                          (u["space"], u["grp"], now() - 14 * 86400, *me, u["subgroup"], u["subgroup"], u["id"])).fetchall()
-    return [{k: r[k] for k in ("id", "author", "subgroup", "to_name", "text", "created_at", "seen")} for r in rows]
+    out = []
+    for r in notices_for(db, u):
+        attached = [{"name": f["name"], "size": f["size"], "url": files.url(db, f["id"], u["id"])} for f in db.execute(
+            "SELECT * FROM notice_files WHERE notice_id=? ORDER BY id", (r["id"],)).fetchall()]
+        out.append({k: r[k] for k in ("id", "author", "subgroup", "to_name", "text", "created_at")}
+                   | {"files": attached, "read": bool(r["done"]), "seen": r["seen"] if u["role"] == "teacher" else 0})
+    return out
+
+
+@app.get("/api/files/{fid}/{uid}/{until}/{sign}")
+def download(fid: int, uid: int, until: int, sign: str, db=Depends(get_db)):
+    if not files.check(db, fid, uid, until, sign):
+        raise HTTPException(403, "Ссылка устарела. Откройте объявление в приложении ещё раз")
+    f = db.execute("SELECT * FROM notice_files WHERE id=?", (fid,)).fetchone()
+    u = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not f or not u or not notices_for(db, u, f["notice_id"]) or not (files.DIR / f["code"]).is_file():
+        raise HTTPException(404, "Файл удалён")
+    # тип всегда общий и всегда «скачать»: содержимое чужого файла не должно открываться как страница сайта
+    return FileResponse(files.DIR / f["code"], filename=f["name"], media_type="application/octet-stream")
 
 
 @app.get("/api/notices/people")
@@ -447,26 +468,39 @@ def notice_people(u=Depends(auth.current_user), db=Depends(get_db)):
 
 
 @app.post("/api/notices")
-def add_notice(x: Notice, u=Depends(auth.current_user), db=Depends(get_db)):
+def add_notice(text: str = Form(min_length=3, max_length=500), subgroup: int = Form(0, ge=0, le=9),
+               to: str = Form("", max_length=30), attached: list[UploadFile] = File([]),
+               u=Depends(auth.current_user), db=Depends(get_db)):
     own_group(u)
-    to = next((p for p in recipients(db, u) if p["id"] == x.to), None)
-    if x.to and not to:
+    person = next((p for p in recipients(db, u) if p["id"] == to), None)
+    if to and not person:
         raise HTTPException(404, "Такого студента в группе нет")
-    if len(x.text.strip()) < 3:
+    if len(text.strip()) < 3:
         raise HTTPException(400, "Напишите текст объявления")
+    if db.execute("SELECT COUNT(*) c FROM notices WHERE author_id=? AND created_at>?",
+                  (u["id"], now() - 86400)).fetchone()["c"] >= 50:
+        raise HTTPException(429, "Сегодня уже 50 объявлений, продолжите завтра")
+    is_demo = u["space"] != "real"
+    used = db.execute("SELECT COALESCE(SUM(size),0) s FROM notice_files f JOIN notices n ON n.id=f.notice_id WHERE "
+                      + ("space<>'real'" if is_demo else "author_id=?"), () if is_demo else (u["id"],)).fetchone()["s"]
+    try:
+        ready = files.read(attached, is_demo, used)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    saved = [(files.save(data), name, len(data)) for name, data in ready]
     with tx(db):
-        if db.execute("SELECT COUNT(*) c FROM notices WHERE author_id=? AND created_at>?",
-                      (u["id"], now() - 86400)).fetchone()["c"] >= 50:
-            raise HTTPException(429, "Сегодня уже 50 объявлений, продолжите завтра")
-        db.execute("INSERT INTO notices(space,author_id,author,grp,subgroup,to_person,to_name,text,created_at)"
-                   " VALUES(?,?,?,?,?,?,?,?,?)", (u["space"], u["id"], u["name"], u["grp"], 0 if to else x.subgroup,
-                                                  x.to, to["name"] if to else "", x.text.strip(), now()))
+        nid = db.execute("INSERT INTO notices(space,author_id,author,grp,subgroup,to_person,to_name,text,created_at)"
+                         " VALUES(?,?,?,?,?,?,?,?,?)",
+                         (u["space"], u["id"], u["name"], u["grp"], 0 if person else subgroup, to,
+                          person["name"] if person else "", text.strip(), now())).lastrowid
+        db.executemany("INSERT INTO notice_files(notice_id,code,name,size) VALUES(?,?,?,?)", [(nid, *f) for f in saved])
+    files.sweep(db)
     return {}
 
 
 @app.post("/api/notices/{nid}/read")
 def read_notice(nid: int, u=Depends(auth.current_user), db=Depends(get_db)):
-    if nid not in [n["id"] for n in notices(u, db)] or u["role"] == "teacher":
+    if u["role"] == "teacher" or not notices_for(db, u, nid):
         raise HTTPException(404, "Объявление не найдено")
     db.execute("INSERT OR IGNORE INTO notice_reads VALUES(?,?)", (nid, u["id"]))
     return {}
@@ -474,7 +508,11 @@ def read_notice(nid: int, u=Depends(auth.current_user), db=Depends(get_db)):
 
 @app.delete("/api/notices/{nid}")
 def delete_notice(nid: int, u=Depends(auth.current_user), db=Depends(get_db)):
+    codes = [f["code"] for f in db.execute("SELECT code FROM notice_files f JOIN notices n ON n.id=f.notice_id"
+                                           " WHERE n.id=? AND author_id=?", (nid, u["id"]))]
     db.execute("DELETE FROM notices WHERE id=? AND author_id=?", (nid, u["id"]))
+    for code in codes:
+        (files.DIR / code).unlink(missing_ok=True)
     return {}
 
 

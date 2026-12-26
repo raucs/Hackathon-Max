@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from app import config, main, moodle, schedule, topics
+from app import config, files, main, moodle, schedule, topics
 from app.db import connect
 from tests.test_api import c, demo, fresh_limits  # noqa: F401
 
@@ -185,7 +185,7 @@ def test_teacher_owns_only_own_lessons(c, plan):
     assert got["Математика"]["own"] and not got["Физика"]["mine"]
     put(c, h, mine, "")
     plan(other)
-    assert c.post("/api/notices", json={"text": "Всем привет"}, headers=h).status_code == 403
+    assert c.post("/api/notices", data={"text": "Всем привет"}, headers=h).status_code == 403
     c.delete("/api/me", headers=h)
 
 
@@ -215,9 +215,9 @@ def test_notices(c, plan):
     room = c.get("/api/me", headers=first).json()["room"]
     second = {"Authorization": "Bearer " + c.post("/api/login/demo", json={"room": room, "person": "s102"}).json()["token"]}
     plan(lesson())
-    texts = lambda who: [n["text"] for n in c.get("/api/notices", headers=who).json()]  # noqa: E731
+    texts = lambda who: [n["text"] for n in c.get("/api/notices", headers=who).json() if not n["read"]]  # noqa: E731
     assert len(texts(first)) == 1  # объявление из заготовки
-    say = lambda who, **x: c.post("/api/notices", headers=who, json=x).status_code  # noqa: E731
+    say = lambda who, **x: c.post("/api/notices", headers=who, data=x).status_code  # noqa: E731
     assert say(first, text="Всем привет") == 403
     assert say(teacher, text="Второй подгруппе", subgroup=2) == 200
     assert say(teacher, text="Лично", to="s101") == 200
@@ -232,3 +232,46 @@ def test_notices(c, plan):
     c.delete(f"/api/notices/{private}", headers=first)
     assert private in [n["id"] for n in c.get("/api/notices", headers=teacher).json()]
     assert texts(demo(c)) == texts(demo(c)) and "Лично" not in texts(demo(c))
+
+
+def test_files_only_for_recipients(c, plan):
+    first, teacher = pair(c)
+    room = c.get("/api/me", headers=first).json()["room"]
+    second = {"Authorization": "Bearer " + c.post("/api/login/demo", json={"room": room, "person": "s102"}).json()["token"]}
+    plan(lesson())
+    send = lambda who, name, data, **x: c.post("/api/notices", headers=who, data={"text": "Методичка", **x},  # noqa: E731
+                                               files=[("attached", (name, data))])
+    page = b"<script>alert(1)</script>"
+    assert send(first, "a.pdf", b"x").status_code == 403
+    for name, data in (("a.html", page), ("a.svg", page), ("a.exe", b"x"), ("безрасширения", b"x"), ("a.pdf", b""),
+                       ("a.pdf", b"x" * (files.MAX_SIZE["demo"] + 1))):
+        assert send(teacher, name, data).status_code == 400, name
+    assert send(teacher, "../../Методичка №1.pdf", page, subgroup=2).status_code == 200
+    f = c.get("/api/notices", headers=second).json()[0]["files"][0]
+    assert f["name"] == "Методичка №1.pdf" and f["size"] == len(page)
+    assert all(not n["files"] for n in c.get("/api/notices", headers=first).json())
+    r = c.get(f["url"])  # MAX качает файл сам, без заголовка входа
+    assert r.content == page and r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["content-disposition"].startswith("attachment") and r.headers["x-content-type-options"] == "nosniff"
+    fid, uid, until, sign = f["url"].split("/")[3:]
+    me = c.get("/api/me", headers=first).json()["id"]
+    for bad in ((fid, me, until, sign), (fid, uid, int(until) + 3600, sign), (int(fid) + 1, uid, until, sign), (fid, uid, 1, sign)):
+        assert c.get("/api/files/{}/{}/{}/{}".format(*bad)).status_code == 403
+    nid = c.get("/api/notices", headers=second).json()[0]["id"]
+    c.post(f"/api/notices/{nid}/read", json={}, headers=second)
+    kept = next(n for n in c.get("/api/notices", headers=second).json() if n["id"] == nid)
+    assert kept["read"] and c.get(kept["files"][0]["url"]).status_code == 200  # прочитанное не пропадает
+    c.patch("/api/me", json={"subgroup": 1}, headers=second)
+    assert c.get(f["url"]).status_code == 404  # адрес есть, а доступа уже нет
+    c.patch("/api/me", json={"subgroup": 2}, headers=second)
+    before = len(list(files.DIR.iterdir()))
+    c.delete(f"/api/notices/{nid}", headers=teacher)
+    assert c.get(f["url"]).status_code == 404 and len(list(files.DIR.iterdir())) == before - 1
+
+
+def test_file_quota(c, plan, monkeypatch):
+    _, teacher = pair(c)
+    plan(lesson())
+    monkeypatch.setitem(files.QUOTA, "demo", 0)
+    assert c.post("/api/notices", headers=teacher, data={"text": "Методичка"},
+                  files=[("attached", ("a.pdf", b"x"))]).status_code == 400

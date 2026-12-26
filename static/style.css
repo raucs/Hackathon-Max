@@ -73,6 +73,8 @@ a.item,.item a.grow{text-decoration:none}
 .isnow{background:var(--now);margin-inline:-16px;padding-inline:16px;width:auto}
 .isnow .n,.isnow .soft{color:var(--ink)}
 .link{padding:4px 0;color:var(--blue);text-align:left}
+.file{text-decoration:none;display:flex;justify-content:space-between;gap:12px;align-items:center;min-height:44px;overflow-wrap:anywhere}
+.file .small{flex:none}
 .icon{flex:none;min-width:44px;height:44px;color:var(--soft);font-size:.875rem;padding:0}
 .icon.yes{color:var(--blue)}
 .tag{flex:none;font-size:.875rem;white-space:nowrap}

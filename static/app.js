@@ -284,6 +284,7 @@ screens.today = {
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
     const { s, live, gaps, notes } = data, teacher = me.role === 'teacher';
+    const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
     const inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
     const show = s.lessons.filter(x => wholeGroup || x.mine);
@@ -311,9 +312,8 @@ screens.today = {
       live.length > 0 && h('section', {}, live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
         h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает до ${clock(r.until_at)}`), h('span', { class: 'small' }, `${r.subject}, ${r.room}`)),
         h('span', { class: 'small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`)))),
-      !teacher && notes.length > 0 && h('section', { class: 'list' }, notes.map(n => h('div', { class: 'item' },
-        h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), h('p', { class: 'soft small' }, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`)),
-        h('button', { type: 'button', class: 'icon yes', onclick: act(async () => { await post(`/notices/${n.id}/read`); await refresh(); }) }, 'Понятно')))),
+      !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
+      !teacher && notes.length > unread.length && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
       teacher && btn('Написать группе', () => go('notices'), 'wide'),
       gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, h('span', {}, 'Повторить: '), gaps.map(g => g.title).join(', ')),
       strip,
@@ -386,23 +386,36 @@ function subjectSubs(sets) {
 
 // ---------- объявления ----------
 const when = ts => new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+const size = n => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} КБ` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
+const attached = n => n.files.map(f => h('a', { class: 'file', href: f.url, download: f.name, onclick: e => { if (max.download(new URL(f.url, location.origin).href, f.name)) e.preventDefault(); } },
+  h('span', {}, f.name), h('span', { class: 'soft small' }, size(f.size))));
+const noticeRow = (n, note, button) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), attached(n), h('p', { class: 'soft small' }, note)), button);
+const inbox = list => list.map(n => noticeRow(n, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`,
+  !n.read && h('button', { type: 'button', class: 'icon yes', onclick: act(async () => { await post(`/notices/${n.id}/read`); await refresh(); }) }, 'Понятно')));
 screens.notices = {
-  load: async () => ({ people: await get('/notices/people'), sent: await get('/notices') }),
-  view({ people, sent }) {
+  load: async () => ({ people: me.role === 'teacher' ? await get('/notices/people') : null, list: await get('/notices') }),
+  view({ people, list }) {
+    const head = [backBtn(), h('h1', {}, 'Объявления'), h('p', { class: 'soft' }, me.grp)];
+    if (!people) return h('div', { class: 'stack' }, head, list.length ? h('div', { class: 'list' }, inbox(list)) : h('p', {}, 'Пока ничего не писали.'));
     const text = h('textarea', { maxlength: 500, minlength: 3, required: true, class: 'short' });
+    const files = h('input', { type: 'file', multiple: true });
     const subs = [...new Set(people.map(p => p.subgroup).filter(Boolean))].sort();
     const to = h('select', {}, h('option', { value: '' }, 'Вся группа'), subs.map(n => h('option', { value: 'sub' + n }, `Подгруппа ${n}`)),
       people.length > 0 && h('optgroup', { label: 'Лично' }, people.map(p => h('option', { value: p.id }, p.name))));
-    return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Объявления'), h('p', { class: 'soft' }, me.grp),
+    return h('div', { class: 'stack' }, head,
       h('form', { class: 'stack', onsubmit: act(async () => {
-        const sub = /^sub(\d)$/.exec(to.value);
-        await post('/notices', { text: text.value, subgroup: sub ? +sub[1] : 0, to: sub ? '' : to.value });
+        const sub = /^sub(\d)$/.exec(to.value), f = new FormData();
+        f.append('text', text.value); f.append('subgroup', sub ? sub[1] : 0); f.append('to', sub ? '' : to.value);
+        for (const x of files.files) f.append('attached', x);
+        if (files.files.length) toast('Загружаю файлы');
+        await api('POST', '/notices', f);
         await refresh(); toast('Отправлено');
       }) }, h('label', {}, 'Кому', to), h('label', {}, 'Текст', text),
-      h('p', { class: 'small soft' }, 'Студенты увидят его в приложении на экране «Сегодня». Уведомление на телефон не приходит.'), h('button', { class: 'btn main' }, 'Отправить')),
-      sent.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, sent.map(n => h('div', { class: 'item' },
-        h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), h('p', { class: 'soft small' }, `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${when(n.created_at)}, прочитали: ${n.seen}`)),
-        h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить'))))]);
+      h('label', {}, 'Файлы', files, h('small', {}, `До 5 файлов, каждый до ${me.demo ? 2 : 20} МБ. Скачать их смогут только получатели.`)),
+      h('p', { class: 'small soft' }, 'Студенты увидят объявление на экране «Сегодня». Уведомление на телефон не приходит.'), h('button', { class: 'btn main' }, 'Отправить')),
+      list.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, list.map(n => noticeRow(n,
+        `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${when(n.created_at)}, прочитали: ${n.seen}`,
+        h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', n.files.length ? 'Студенты перестанут видеть его и файлы.' : 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить'))))]);
   },
 };
 

@@ -19,6 +19,14 @@ export const startParam = () =>
   app()?.initDataUnsafe?.start_param || new URLSearchParams(initData()).get('start_param') ||
   new URLSearchParams(location.search).get('startapp') || '';
 
+/** Обычные ссылки на скачивание в MAX не работают, там файл качает само приложение. false: пусть качает браузер. */
+export function download(url, name) {
+  const w = app();
+  if (!w?.downloadFile) return false;
+  Promise.resolve(w.downloadFile(url, name)).catch(() => w.openLink?.(url));
+  return true;
+}
+
 export function buzz(type) {
   try { app()?.HapticFeedback?.notificationOccurred(type)?.catch?.(() => {}); } catch { /* в вебе не поддерживается */ }
 }
