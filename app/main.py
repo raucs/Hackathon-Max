@@ -607,6 +607,11 @@ def recipients(db, u) -> list[dict]:
         "SELECT id, name, subgroup FROM users WHERE space='real' AND grp=? AND role='student' AND account IS NOT NULL ORDER BY name", (u["grp"],))]
 
 
+def in_group(u, grp: str) -> dict:
+    """Преподаватель пишет любой своей группе, не меняя выбранную на экране. Его ли она, проверяет own_group."""
+    return {**dict(u), "grp": grp} if grp and u["role"] == "teacher" else dict(u)
+
+
 def own_group(u) -> None:
     """Писать группе может только тот, кто ведёт в ней хотя бы одну пару в текущем расписании."""
     if u["role"] != "teacher":
@@ -639,8 +644,8 @@ def notices_for(db, u, nid: int | None = None) -> list[dict]:
 
 
 @app.get("/api/notices")
-def notices(u=Depends(auth.current_user), db=Depends(get_db)):
-    out = []
+def notices(grp: str = Query("", max_length=40), u=Depends(auth.current_user), db=Depends(get_db)):
+    out, u = [], in_group(u, grp)
     for r in notices_for(db, u):
         attached = [{"name": f["name"], "size": f["size"], "url": files.url(db, f["id"], u["id"])} for f in db.execute(
             "SELECT * FROM notice_files WHERE notice_id=? ORDER BY id", (r["id"],)).fetchall()]
@@ -662,15 +667,17 @@ def download(fid: int, uid: int, until: int, sign: str, db=Depends(get_db)):
 
 
 @app.get("/api/notices/people")
-def notice_people(u=Depends(auth.current_user), db=Depends(get_db)):
+def notice_people(grp: str = Query("", max_length=40), u=Depends(auth.current_user), db=Depends(get_db)):
+    u = in_group(u, grp)
     own_group(u)
     return recipients(db, u)
 
 
 @app.post("/api/notices")
 def add_notice(text: str = Form(min_length=3, max_length=500), subgroup: int = Form(0, ge=0, le=9),
-               to: str = Form("", max_length=30), attached: list[UploadFile] = File([]),
+               to: str = Form("", max_length=30), grp: str = Form("", max_length=40), attached: list[UploadFile] = File([]),
                u=Depends(auth.current_user), db=Depends(get_db)):
+    u = in_group(u, grp)
     own_group(u)
     person = next((p for p in recipients(db, u) if p["id"] == to), None)
     if to and not person:

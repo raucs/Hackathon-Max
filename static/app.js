@@ -429,7 +429,7 @@ screens.today = {
       h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', {}, live.map(liveRow)), chat.button(groupChat),
         !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
         !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
-        teacher && btn([icon('write'), 'Написать группе'], () => go('notices'), 'wide'),
+        teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide'),
         gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
       h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args))),
     ];
@@ -582,10 +582,17 @@ const attached = n => n.files.map(f => h('a', { class: 'file', ...saveAs(f) },
 const noticeRow = (n, note, button) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), attached(n), h('p', { class: 'soft small' }, note)), button);
 const inbox = list => list.map(n => noticeRow(n, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`,
   !n.read && h('button', { type: 'button', class: 'icon yes', onclick: act(async () => { await post(`/notices/${n.id}/read`); await refresh(); }) }, 'Понятно')));
+function writeToGroup() {
+  if (me.groups.length < 2) return go('notices');
+  const d = sheet('Какой группе написать?', h('div', { class: 'stack tight' }, me.groups.map(g => btn(shortGroup(g), () => { d.close(); return go('notices', { grp: g }); }, 'wide'))));
+}
 screens.notices = {
-  load: async () => ({ people: me.role === 'teacher' ? await get('/notices/people') : null, list: await get('/notices'), calls: await get('/alerts') }),
-  view({ people, list, calls }) {
-    const head = [backBtn(), h('h1', {}, 'Объявления'), h('p', { class: 'soft' }, me.grp)];
+  async load({ grp = '' }) {
+    const q = '?grp=' + encodeURIComponent(grp);
+    return { people: me.role === 'teacher' ? await get('/notices/people' + q) : null, list: await get('/notices' + q), calls: await get('/alerts') };
+  },
+  view({ people, list, calls }, { grp = '' }) {
+    const head = [backBtn(), h('h1', {}, 'Объявления'), h('p', { class: 'soft' }, grp || me.grp)];
     if (!people) return h('div', { class: 'stack' }, head, list.length ? h('div', { class: 'list' }, inbox(list)) : h('p', {}, 'Преподаватели пока ничего не писали.'), alerts.past(calls));
     const text = h('textarea', { maxlength: 500, minlength: 3, required: true, class: 'short' });
     const files = h('input', { type: 'file', multiple: true });
@@ -595,7 +602,7 @@ screens.notices = {
     return h('div', { class: 'stack' }, head,
       h('form', { class: 'stack', onsubmit: act(async () => {
         const sub = /^sub(\d)$/.exec(to.value), f = new FormData();
-        f.append('text', text.value); f.append('subgroup', sub ? sub[1] : 0); f.append('to', sub ? '' : to.value);
+        f.append('text', text.value); f.append('subgroup', sub ? sub[1] : 0); f.append('to', sub ? '' : to.value); f.append('grp', grp);
         for (const x of files.files) f.append('attached', x);
         if (files.files.length) toast('Загружаю файлы');
         await api('POST', '/notices', f);

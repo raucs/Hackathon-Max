@@ -453,3 +453,19 @@ def test_all_groups_checked_by_schedule(c, monkeypatch):
     assert {g["grp"]: g["subjects"] for g in c.get("/api/receptions/groups", headers=t).json()}[b] == ["Программирование"]
     new = lambda subject, *groups: c.post("/api/receptions", headers=t, json={"teacher": "", "subject": subject, "room": "1-1", "minutes": 60, "groups": groups} | {"teacher": "Я я"}).status_code  # noqa: E731
     assert new("Информатика", a, b) == 403 and new("Программирование", a, d) == 409 and new("Программирование", a, b) == 200
+
+
+def test_teacher_writes_to_chosen_group(c, monkeypatch):
+    lesson = {"date": "2026-12-26", "start": "08:20", "end": "09:50", "subject": "Математика", "kind": "Лекция", "teacher": "", "room": "", "sub": 0}
+    monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"lessons": [lesson if g != "ИВТб-1303-06-00" else {**lesson, "subject": "Физкультура"}]})
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
+    t, a, b = who("t1"), "ИВТб-1301-06-00", "ИВТб-1302-06-00"
+    say = lambda u, **x: c.post("/api/notices", headers=u, data=x).status_code  # noqa: E731
+    reads = lambda pid: "Только второй" in c.get("/api/notices", headers=who(pid)).text  # noqa: E731
+    assert {p["id"][:2] for p in c.get(f"/api/notices/people?grp={b}", headers=t).json()} == {"s2"}
+    assert say(t, text="Только второй", grp=b) == 200 and reads("s201") and not reads("s101") and not reads("s301")
+    assert "Только второй" in c.get(f"/api/notices?grp={b}", headers=t).text and "Только второй" not in c.get(f"/api/notices?grp={a}", headers=t).text
+    assert say(t, text="Не моя группа", grp="ИВТб-1303-06-00") == 403 and say(who("s101"), text="Я студент", grp=b) == 403
+    assert "Только второй" not in c.get(f"/api/notices?grp={b}", headers=who("s101")).text  # студенту чужая группа не открывается
+    assert c.get("/api/me", headers=t).json()["grp"] == a
