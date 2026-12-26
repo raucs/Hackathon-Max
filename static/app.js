@@ -388,20 +388,46 @@ const ai = aiUi({ h, btn, act, get, post, sheet, toast, refresh, render: (...a) 
 
 // ---------- расписание ----------
 let wholeGroup = false, nearby = [];
+const SCHEDULE_PAGE = 'https://old.vyatsu.ru/studentu-1/spravochnaya-informatsiya/raspisanie-zanyatiy-dlya-studentov.html';
+const liveRow = r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
+  h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает`), h('span', { class: 'small' }, `${r.subject}, ${r.room}, до ${clock(r.until_at)}`)),
+  h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди'));
 screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
-    const [s, live, g, notes, groupChat] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')), get('/receptions'), get('/graph'), get('/notices'), get('/chat')]);
+    const [s, live, g, notes, groupChat] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')).catch(e => {
+      if (e.status !== 503 && e.status !== 404) throw e;
+      return { missing: e.message, wrong: e.status === 404 }; // без расписания остальное на экране работает
+    }), get('/receptions'), get('/graph'), get('/notices'), get('/chat')]);
     const d = await directory();
-    if (s.today >= s.from && s.today <= s.to) nearby = s.lessons;
+    if (!s.missing && s.today >= s.from && s.today <= s.to) nearby = s.lessons;
     return { s, live, notes, groupChat, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
   },
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
     const { s, live, gaps, notes, groupChat, d: dirs } = data, teacher = me.role === 'teacher';
     const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
-    const inside = s.today >= s.from && s.today <= s.to;
+    return [
+      h('section', { class: 'hero' }, h('header', { class: 'top' }, me.groups.length > 1
+        ? h('span', { class: 'grow' }, h('select', { 'aria-label': 'Группа', onchange: act(async e => { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); await refresh(); }) },
+          me.groups.map(g => h('option', { value: g, selected: g === me.grp }, g.split('-').slice(0, 2).join('-')))))
+        : h('h1', { class: 'grow' }, me.grp.split('-').slice(0, 2).join('-')),
+        round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
+        round('user', 'Профиль', () => go('profile'))),
+      s.missing ? h('div', { class: 'next' }, h('span', { class: 'what' }, 'Расписания пока нет')) : upcoming(s, dirs)),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, live.length > 0 && h('section', {}, live.map(liveRow)), chat.button(groupChat),
+        !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
+        !teacher && notes.length > unread.length && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
+        teacher && btn([icon('write'), 'Написать группе'], () => go('notices'), 'wide'),
+        gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
+      h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args))),
+    ];
+  },
+  noPlan: (s, args) => [h('h2', {}, 'Расписание'), h('p', {}, `${s.missing}.`),
+    s.wrong ? btn('Проверить группу', () => go('profile')) : [h('p', { class: 'soft' }, 'Сохранённой копии на эти дни нет. Когда сайт ответит, пары появятся здесь сами.'), h('p', {}, ext('Расписание на сайте ВятГУ', SCHEDULE_PAGE)), args.day && btn('К сегодняшним парам', () => go('today', {}, true))]],
+  plan(s, args) {
+    const teacher = me.role === 'teacher', inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
     const show = s.lessons.filter(x => wholeGroup || x.mine);
     const days = []; for (let d = s.from; d <= s.to; d = shift(d, 1)) days.push(d);
@@ -419,29 +445,11 @@ screens.today = {
       return [h('h2', { class: 'date' }, d === s.today ? 'Сегодня' : d === shift(s.today, 1) ? 'Завтра' : name[0].toUpperCase() + name.slice(1), h('span', {}, ` ${human(d)}`)),
         lessons.length ? h('div', { class: 'lessons' }, lessons.map((x, i) => [i > 0 && pause(lessons[i - 1], x), lesson(x, s)])) : h('p', { class: 'soft' }, 'Пар нет')];
     });
-    const alerts = live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
-      h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает`), h('span', { class: 'small' }, `${r.subject}, ${r.room}, до ${clock(r.until_at)}`)),
-      h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди')));
-    const plan = [
+    return [
       h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
         !teacher && Object.keys(s.subgroups).length > 0 && btn('Подгруппы', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
       wide.matches ? week(s, day, show, pickDay) : [strip, list],
-      h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${when(s.updated_at)}`)];
-    return [
-      h('section', { class: 'hero' }, h('header', { class: 'top' }, me.groups.length > 1
-        ? h('span', { class: 'grow' }, h('select', { 'aria-label': 'Группа', onchange: act(async e => { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); await refresh(); }) },
-          me.groups.map(g => h('option', { value: g, selected: g === s.group }, g.split('-').slice(0, 2).join('-')))))
-        : h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
-        round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
-        round('user', 'Профиль', () => go('profile'))),
-      upcoming(s, dirs)),
-      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.length > 0 && h('section', {}, alerts), chat.button(groupChat),
-        !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
-        !teacher && notes.length > unread.length && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
-        teacher && btn([icon('write'), 'Написать группе'], () => go('notices'), 'wide'),
-        gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
-      h('div', { class: 'plan' }, plan)),
-    ];
+      h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${when(s.updated_at)}`), s.stale && h('p', { class: 'small late' }, 'Сайт ВятГУ сейчас не отвечает, это сохранённая копия.')];
   },
 };
 wide.addEventListener('change', () => { if (me) refresh(); });

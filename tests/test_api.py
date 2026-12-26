@@ -220,6 +220,22 @@ def test_schedule_survives_site_failure(c, monkeypatch):
     r = c.get("/api/schedule?day=2026-12-26", headers=demo(c)).json()
     assert r["lessons"][0]["mine"] is False and r["subgroups"] == {"Физика": [2]}
     assert c.get("/api/groups?q=ивтб13").json() == ["ИВТб-1301-06-00"]
+    # копия отдаётся сразу, обновление идёт в фоне, после неудачи на экране появляется пометка
+    for _ in range(100):
+        if not schedule._updating:
+            break
+        time.sleep(0.05)
+    assert "index" in schedule._failed and c.get("/api/schedule?day=2026-12-26", headers=demo(c)).json()["stale"] is True
+    # без копии честный отказ, остальные разделы работают, повторно сайт не ждём
+    db = main.connect()
+    db.execute("DELETE FROM cache WHERE key LIKE 'pdf:%'")
+    db.close()
+    monkeypatch.setattr(schedule, "_get", lambda path: pytest.fail("сайт только что не ответил, спрашивать рано"))
+    u = demo(c)
+    gone = c.get("/api/schedule", headers=u)
+    assert gone.status_code == 503 and "не отвечает" in gone.json()["detail"]
+    assert all(c.get("/api/" + path, headers=u).status_code == 200 for path in ("receptions", "graph", "notices", "chat"))
+    schedule._failed.clear()
 
 
 def test_page_and_policy(c):

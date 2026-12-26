@@ -23,9 +23,12 @@ INDEX = "/studentu-1/spravochnaya-informatsiya/raspisanie-zanyatiy-dlya-studento
 TZ = ZoneInfo("Europe/Moscow")
 INDEX_TTL, PDF_TTL, PAST_TTL = 6 * 3600, 2 * 3600, 30 * 86400  # прошедшие недели почти не меняются
 RETRY = 300  # после сбоя сайт ВятГУ не дёргаем пять минут
+SITE_RETRY = 60  # сайт не ответил совсем: минуту не ждём его и ради других файлов
+SILENT = "Сайт ВятГУ с расписанием сейчас не отвечает"
 KINDS = "Лекция|Практическое занятие|Лабораторная работа|Семинарское занятие|Семинар|Консультация|Экзамен|Зачет|Зачёт"
 _lock = threading.Lock()
 _failed: dict[str, float] = {}
+_updating: set[str] = set()
 
 _GROUP = re.compile(r'data-grp_period_id="\d+"\s*>\s*([^<\s]+)\s*</div>(.*?)(?=data-grp_period_id=|\Z)', re.S)
 _PDF = re.compile(r"/reports/schedule/Group/(\d+_\d+_(\d{8})_(\d{8}))\.pdf")
@@ -93,43 +96,60 @@ def parse_pdf(data: bytes, start: date) -> list[dict]:
 
 
 def _get(path: str) -> httpx.Response:
-    r = httpx.get(config.SCHEDULE_HOST + path, timeout=25, headers={"User-Agent": "VyatGuru-student-project"})
+    r = httpx.get(config.SCHEDULE_HOST + path, timeout=httpx.Timeout(25, connect=8), headers={"User-Agent": "VyatGuru-student-project"})
     r.raise_for_status()
     return r
 
 
+def _load(db, key: str, load) -> tuple[object, int]:
+    """Скачивает и сохраняет. Вызывать под _lock."""
+    try:
+        value, now = load(), int(time.time())
+        if not value:
+            raise ValueError("пустой результат разбора")
+        db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, json.dumps(value, ensure_ascii=False), now))
+        _failed.pop(key, None)
+        return value, now
+    except Exception as e:
+        _failed[key] = time.time()
+        if isinstance(e, httpx.TransportError):  # не отвечает весь сайт: остальные файлы ждать нет смысла
+            _failed["site"] = time.time()
+        log.warning("не обновили %s: %s", key, type(e).__name__)
+        raise LookupError(SILENT) from e
+
+
+def _refresh(key: str, load) -> None:
+    db = connect()
+    try:
+        with _lock:
+            _load(db, key, load)
+    except LookupError:
+        pass  # на экране остаётся прежняя копия с пометкой
+    finally:
+        _updating.discard(key)
+        db.close()
+
+
 def _cached(key: str, ttl: int, load) -> tuple[object, int]:
-    """Возвращает данные и время их получения. При сбое отдаёт прежнюю копию."""
+    """Возвращает данные и время их получения. Устаревшую копию отдаёт сразу, а обновляет в фоне."""
     db = connect()
     try:
         def read():
             return db.execute("SELECT value, at FROM cache WHERE key=?", (key,)).fetchone()
 
-        def fresh(row):
-            return row and (time.time() - row["at"] < ttl or time.time() - _failed.get(key, 0) < RETRY)
-
         row = read()
-        if fresh(row):
+        if row:
+            if time.time() - row["at"] >= ttl and time.time() - _failed.get(key, 0) >= RETRY and key not in _updating:
+                _updating.add(key)
+                threading.Thread(target=_refresh, args=(key, load), daemon=True).start()
             return json.loads(row["value"]), row["at"]
         with _lock:
             row = read()
-            if fresh(row):
+            if row:
                 return json.loads(row["value"]), row["at"]
-            if not row and time.time() - _failed.get(key, 0) < RETRY:
-                raise LookupError("Сайт ВятГУ с расписанием сейчас не отвечает")
-            try:
-                value, now = load(), int(time.time())
-                if not value:
-                    raise ValueError("пустой результат разбора")
-                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, json.dumps(value, ensure_ascii=False), now))
-                _failed.pop(key, None)
-                return value, now
-            except Exception as e:
-                _failed[key] = time.time()
-                log.warning("не обновили %s: %s", key, type(e).__name__)
-                if row:
-                    return json.loads(row["value"]), row["at"]
-                raise LookupError("Сайт ВятГУ с расписанием сейчас не отвечает") from e
+            if time.time() - _failed.get(key, 0) < RETRY or time.time() - _failed.get("site", 0) < SITE_RETRY:
+                raise LookupError(SILENT)
+            return _load(db, key, load)
     finally:
         db.close()
 
@@ -156,6 +176,7 @@ def for_group(group: str, day: date | None = None) -> dict:
     i = periods.index(period)
     return {"group": group, "from": period["from"], "to": period["to"], "lessons": lessons["v"], "updated_at": at,
             "source": config.SCHEDULE_HOST + path,
+            "stale": "index" in _failed or "pdf:" + period["id"] in _failed,  # последняя попытка обновить не удалась
             "prev": periods[i - 1]["from"] if i else None,
             "next": periods[i + 1]["from"] if i + 1 < len(periods) else None}
 
