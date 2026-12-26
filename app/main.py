@@ -929,6 +929,16 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
              "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
 
 
+@app.get("/api/receptions/subjects")
+def reception_subjects(u=Depends(auth.current_user)):
+    """Из чего выбирать предмет приёма. Преподавателю сначала его собственные. null: расписание недоступно, предмет вписывают."""
+    found = split.defended(u["grp"]) if u["grp"] else None
+    if found and u["role"] == "teacher":
+        lessons = univer.assign(u, split.semester(u["grp"])[0])
+        found = [s for s in found if any(x["subject"] == s and univer.owns(u, x) for x in lessons)] or found
+    return found
+
+
 @app.post("/api/receptions")
 def create_reception(x: NewReception, u=Depends(auth.current_user), db=Depends(get_db)):
     grp = x.grp or u["grp"]
@@ -938,6 +948,9 @@ def create_reception(x: NewReception, u=Depends(auth.current_user), db=Depends(g
         raise HTTPException(409, "Сначала выберите группу")
     if u["role"] != "teacher" and grp != u["grp"]:
         raise HTTPException(403, "Студент открывает приём только для своей группы")
+    allowed = split.defended(grp)
+    if allowed is not None and x.subject.strip() not in allowed:
+        raise HTTPException(409, "Записываются только на защиту практик и лабораторных, а по этому предмету их нет в расписании группы")
     with tx(db):
         active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
                             (u["id"], now())).fetchone()["c"]

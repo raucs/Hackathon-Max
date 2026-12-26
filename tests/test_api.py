@@ -7,8 +7,10 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, config, main, queue, schedule
+from app import auth, config, main, queue, schedule, split
 from app.db import connect
+
+REAL_DEFENDED = split.defended
 
 
 @pytest.fixture(scope="module")
@@ -18,7 +20,8 @@ def c():
 
 
 @pytest.fixture(autouse=True)
-def fresh_limits():
+def fresh_limits(monkeypatch):
+    monkeypatch.setattr(split, "defended", lambda grp: None)  # тесты не ходят за расписанием на сайт вуза
     for x in (main.login_fails, main.account_fails, main.demo_logins):
         x.hits.clear()
 
@@ -231,3 +234,15 @@ def test_delete_me(c):
     u = demo(c)
     c.delete("/api/me", headers=u)
     assert c.get("/api/me", headers=u).status_code == 401
+
+
+def test_reception_only_for_labs_and_practice(c, monkeypatch):
+    """Записываются на защиту практик и лабораторных, на лекцию нельзя."""
+    lesson = lambda subject, kind: {"subject": subject, "kind": kind, "teacher": "", "sub": 0}  # noqa: E731
+    plan = [lesson("Физика", "Лекция"), lesson("История", "Лекция"), lesson("Физика", "Практическое занятие"), lesson("Сети", "Лабораторная работа")]
+    monkeypatch.setattr(split, "semester", lambda grp: (plan, True))
+    monkeypatch.setattr(split, "defended", REAL_DEFENDED)
+    u = demo(c)
+    new = lambda subject: c.post("/api/receptions", headers=u, json={"teacher": "Петров П.П.", "subject": subject, "room": "1-1", "minutes": 60}).status_code  # noqa: E731
+    assert c.get("/api/receptions/subjects", headers=u).json() == ["Сети", "Физика"]
+    assert [new(x) for x in ("История", "Выдуманный", "Физика", "Сети")] == [409, 409, 200, 200]

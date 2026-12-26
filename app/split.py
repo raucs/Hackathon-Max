@@ -96,6 +96,15 @@ def semester(grp: str) -> tuple[list[dict], bool]:
     return lessons, complete
 
 
+def defended(grp: str) -> list[str] | None:
+    """Предметы, по которым есть что защищать: практические и лабораторные. None: расписание узнать не удалось."""
+    try:
+        lessons = semester(grp)[0]
+    except LookupError:
+        return None
+    return sorted({x["subject"] for x in lessons if x["kind"].lower().startswith(("лаб", "практ"))}) if lessons else None
+
+
 def plan(db, space: str, grp: str) -> tuple[list[dict], list[dict]]:
     """Все совместные занятия семестра с итоговым решением и сами пары."""
     lessons, complete = semester(grp)
