@@ -30,6 +30,9 @@ LLM_KEY = os.getenv("LLM_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "")
 VYATSU_LOGIN = os.getenv("VYATSU_LOGIN", "").strip()
 VYATSU_PASSWORD = os.getenv("VYATSU_PASSWORD", "")
+# Кто ведёт список чатов. По умолчанию владелец учётки из .env.
+ADMIN_LOGINS = {x.strip().lower() for x in (os.getenv("ADMIN_LOGINS") or VYATSU_LOGIN).split(",") if x.strip()}
+MAX_API_URL = (os.getenv("MAX_API_URL") or "https://platform-api2.max.ru").rstrip("/")
 MOODLE_URL = os.getenv("MOODLE_URL", "").rstrip("/")
 MOODLE_TOKEN = os.getenv("MOODLE_TOKEN", "")
 MOODLE_GROUP = (os.getenv("MOODLE_GROUP") or os.getenv("VYATSU_GROUP", "")).strip()

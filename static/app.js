@@ -1,5 +1,6 @@
 import * as max from './max.js';
 import { drawGraph } from './graph.js';
+import { chatsUi } from './chats.js';
 
 // ---------- основа ----------
 const $ = s => document.querySelector(s);
@@ -178,14 +179,14 @@ const backBtn = (text = 'Назад') => h('button', { type: 'button', class: 'b
 
 /** В демо можно стать любым человеком из тестовой базы, комната остаётся той же. */
 async function pickPerson() {
-  const { teachers, students } = await get('/demo/people');
+  const { teachers, students, admins } = await get('/demo/people');
   const row = (p, note) => h('button', { type: 'button', class: 'item', 'aria-current': String(p.id === me.person), onclick: act(async () => {
     d.close(); picked = known = null;
     await signIn('demo', { person: p.id, room: me.room });
     await go('today', {}, true);
   }) }, h('span', { class: 'grow' }, p.name, h('span', { class: 'soft small block' }, note)));
   const d = sheet('За кого войти', h('p', { class: 'small soft' }, 'Тестовая база: люди вымышлены, группы и предметы настоящие.'),
-    h('div', { class: 'scroll people' }, h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
+    h('div', { class: 'scroll people' }, h('h2', {}, 'Администратор'), h('div', { class: 'list' }, admins.map(a => row(a, 'ведёт список чатов'))), h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
       [...new Set(students.map(x => x.grp))].map(g => [h('h2', {}, g), h('div', { class: 'list' }, students.filter(x => x.grp === g).map(x => row(x, `${x.subgroup} подгруппа`)))])));
 }
 
@@ -276,6 +277,9 @@ screens.profile = {
         const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
         const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Ваш личный код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
       }),
+      u.admin && btn('Чаты групп', () => go('chats')),
+      u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
+      u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
       btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
@@ -287,18 +291,21 @@ const tabs = (...a) => { const el = seg(...a); el.className = 'tabs'; return el;
 const subPicker = (value, onPick) => h('div', { class: 'stack tight' }, h('span', { class: 'soft small' }, 'Моя подгруппа'),
   seg('Моя подгруппа', [[1, '1'], [2, '2'], [3, '3'], [0, 'Не делимся']], value, onPick));
 
+const chat = chatsUi({ h, btn, ext, act, get, post, api, go, sheet, ask, toast, refresh, backBtn, me: () => me });
+screens.chats = chat.screen;
+
 // ---------- расписание ----------
 let wholeGroup = false;
 screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
-    const [s, live, g, notes] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')), get('/receptions'), get('/graph'), get('/notices')]);
-    return { s, live, notes, gaps: g.nodes.filter(n => n.level === 'gap') };
+    const [s, live, g, notes, groupChat] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')), get('/receptions'), get('/graph'), get('/notices'), get('/chat')]);
+    return { s, live, notes, groupChat, gaps: g.nodes.filter(n => n.level === 'gap') };
   },
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
-    const { s, live, gaps, notes } = data, teacher = me.role === 'teacher';
+    const { s, live, gaps, notes, groupChat } = data, teacher = me.role === 'teacher';
     const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
     const inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
@@ -324,6 +331,7 @@ screens.today = {
         : h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
         btn('Поделиться', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link)), 'quiet'),
         btn('Профиль', () => go('profile'), 'quiet')),
+      chat.button(groupChat),
       live.length > 0 && h('section', {}, live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
         h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает до ${clock(r.until_at)}`), h('span', { class: 'small' }, `${r.subject}, ${r.room}`)),
         h('span', { class: 'small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`)))),

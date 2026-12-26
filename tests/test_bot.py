@@ -1,0 +1,220 @@
+"""Бот, чаты групп и тестовые учётки. Вместо MAX имитация: запоминает, что бот отправил."""
+import csv
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth, bot, chats, config, main, schedule, topics
+from app.db import connect
+from tests.test_api import account, by_max, demo, head, init_data
+
+GRP, OTHER = "ИВТб-1301-06-00", "ИВТб-1302-06-00"
+LINK = "https://max.ru/join/test-Link_1"
+CHAT = -700123
+
+
+@pytest.fixture(scope="module")
+def c():
+    with TestClient(main.app) as client:
+        yield client
+
+
+@pytest.fixture(autouse=True)
+def max_api(monkeypatch):
+    for x in (main.login_fails, main.account_fails, main.demo_logins, bot.flood):
+        x.hits.clear()
+    db = connect()
+    db.execute("DELETE FROM group_chats WHERE space='real'")
+    db.execute("DELETE FROM users WHERE space='real'")
+    db.close()
+    day = schedule.today().isoformat()
+    lesson = {"date": day, "start": "08:20", "end": "09:50", "subject": "Физика", "kind": "Лекция", "teacher": "Иванова А.И.", "room": "1-109", "sub": 0}
+    monkeypatch.setattr(schedule, "index", lambda: {GRP: [], OTHER: [], "ИВТб-1303-06-00": []})
+    monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"group": g, "from": day, "to": day, "lessons": [
+        lesson, {**lesson, "start": "10:00", "end": "11:30", "subject": "Химия", "sub": 1}, {**lesson, "start": "11:45", "end": "13:15", "subject": "Право", "sub": 2}],
+        "updated_at": 0, "source": "", "prev": None, "next": None} if g == GRP else {
+        "group": g, "from": day, "to": day, "lessons": [], "updated_at": 0, "source": "", "prev": None, "next": None})
+    monkeypatch.setattr(config, "BOT_NAME", "se1_bot")
+    sent = []
+    info = {"title": "Наш чат", "link": LINK}
+
+    def call(method, path, **kw):
+        sent.append((method, path, kw))
+        return info if path.startswith("/chats/") else {"subscriptions": []}
+    monkeypatch.setattr(bot, "call", call)
+    call.sent, call.info = sent, info
+    return call
+
+
+def event(c, update, secret=None):
+    return c.post(bot.PATH, json={"timestamp": time.time_ns(), **update}, headers={"X-Max-Bot-Api-Secret": secret or bot.secret()})
+
+
+def say(c, api, text, uid=50, chat=None):
+    api.sent.clear()
+    to = {"chat_id": chat or uid, "chat_type": "chat" if chat else "dialog"}
+    assert event(c, {"update_type": "message_created", "message": {"sender": {"user_id": uid, "first_name": "Макс", "is_bot": False},
+                     "recipient": to, "body": {"mid": "m", "text": text}}}).status_code == 200
+    out = [kw["json"] for m, p, kw in api.sent if p == "/messages"]
+    return out[0] if out else None
+
+
+def bind(uid, grp=GRP, link=LINK):
+    db = connect()
+    chats.save(db, "real", grp, link)
+    db.close()
+
+
+def test_webhook_needs_secret_and_ignores_repeats(c, max_api):
+    up = {"timestamp": 1, "update_type": "bot_started", "chat_id": 9, "user": {"user_id": 9, "first_name": "А"}}
+    assert c.post(bot.PATH, json=up).status_code == 403
+    assert event(c, up, "wrong").status_code == 403
+    for _ in range(2):
+        assert c.post(bot.PATH, json=up, headers={"X-Max-Bot-Api-Secret": bot.secret()}).status_code == 200
+    assert len(max_api.sent) == 1
+    # без Content-Length тоже принимаем
+    assert c.post(bot.PATH, content=iter([b"{}"]), headers={"X-Max-Bot-Api-Secret": bot.secret()}).status_code == 200
+
+
+def test_link_only_for_the_group(c):
+    bind(0)
+    student = head(account(c, 60).json()["token"])
+    r = c.get("/api/chat", headers=student).json()
+    assert [x["link"] for x in r["items"]] == [LINK] and not r["locked"]
+    guest = by_max(c, 61)  # просто выбрал группу в списке
+    c.patch("/api/me", json={"grp": GRP}, headers=guest)
+    r = c.get("/api/chat", headers=guest)
+    assert r.json() == {"items": [], "locked": True} and "max.ru" not in r.text
+    assert c.get("/api/chat").status_code == 401
+    room = demo(c)
+    assert LINK not in c.get("/api/chat", headers=room).text
+    assert LINK not in c.get("/api/chats", headers=demo(c, role="teacher")).text
+
+
+def test_link_for_teacher_of_the_group(c):
+    bind(0)
+    bind(0, OTHER, LINK + "2")
+    for uid, name, sees in ((62, "Иванова А.И.", True), (63, "Петров П.П.", False)):
+        t = by_max(c, uid)
+        c.patch("/api/me", json={"grp": GRP}, headers=t)
+        assert c.post("/api/me/teacher", json={"name": name, "code": auth.teacher_code(name)}, headers=t).status_code == 200
+        assert (LINK in c.get("/api/chat", headers=t).text) == sees
+        assert c.get("/api/chats", headers=t).status_code == 403
+    t = by_max(c, 62)
+    c.patch("/api/me", json={"grp": OTHER}, headers=t)  # в этой группе пар у неё нет
+    assert c.get("/api/chat", headers=t).json() == {"items": [], "locked": True}
+
+
+def test_admin_loads_list(c, monkeypatch):
+    guest = by_max(c, 61)
+    for r in (c.get("/api/chats", headers=guest), c.post("/api/chats", json={"text": "x"}, headers=guest), c.post("/api/login/test", headers=guest),
+              c.get("/api/chats/code?grp=" + GRP, headers=guest), c.delete("/api/chats/1", headers=guest)):
+        assert r.status_code == 403
+    owner = head(account(c, 60).json()["token"])
+    text = f"группа;ссылка\nИВТб-1301;{LINK};;Общий\nИВТб-1302-06-00\t{LINK}b\t2\nИВТб-1301;https://evil.ru/join/x\nИВТб-13;{LINK}c\nНЕТ-9999;{LINK}d"
+    r = c.post("/api/chats", json={"text": text}, headers=owner).json()
+    assert r["added"] == 2 and len(r["errors"]) == 3
+    c.post("/api/chats", json={"text": text}, headers=owner)
+    rows = c.get("/api/chats", headers=owner).json()
+    assert [(x["grp"], x["subgroup"], x["title"]) for x in rows] == [(GRP, 0, "Общий"), (OTHER, 2, "")]
+    assert c.patch(f"/api/chats/{rows[0]['id']}", json={"grp": GRP, "link": "https://max.ru.evil.ru/x"}, headers=owner).status_code == 400
+    monkeypatch.setattr(config, "ADMIN_LOGINS", {"someone"})
+    assert c.get("/api/chats", headers=owner).status_code == 403
+
+
+def test_test_accounts_stay_in_their_room(c):
+    with open(auth.TEST_CSV, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f).writerows([["login", "password", "test"], ["test-teacher", "p1", "t1"], ["test-admin", "p2", "a1"]])
+    enter = lambda login, pw: c.post("/api/login/account", json={"login": login, "password": pw, "init_data": init_data(60)})  # noqa: E731
+    try:
+        account(c, 60)
+        bind(0)
+        assert enter("test-admin", "p1").status_code == 401
+        assert c.post("/api/login/account", json={"login": "test-admin", "password": "p2"}).status_code == 401  # только из MAX
+        t, a = head(enter("test-teacher", "p1").json()["token"]), head(enter("test-admin", "p2").json()["token"])
+        mt, ma = c.get("/api/me", headers=t).json(), c.get("/api/me", headers=a).json()
+        assert mt["demo"] and ma["demo"] and mt["room"] == ma["room"]
+        assert mt["role"] == "teacher" and not mt["admin"] and ma["admin"]
+        assert c.get("/api/chats", headers=t).status_code == 403
+        assert LINK not in c.get("/api/chats", headers=a).text  # настоящих чатов не видит
+        c.post("/api/chats", json={"text": f"{GRP};{LINK}t"}, headers=a)
+        me = c.get("/api/me", headers=by_max(c, 60)).json()  # привязка владельца не изменилась
+        assert me["account"] and me["admin"] and not me["demo"]
+        assert LINK + "t" not in c.get("/api/chats", headers=by_max(c, 60)).text
+        assert c.get("/api/me", headers=head(c.post("/api/login/test", headers=by_max(c, 60)).json()["token"])).json()["room"] == mt["room"]
+    finally:
+        auth.TEST_CSV.unlink()
+
+
+def test_private_answers(c, max_api):
+    assert "шифр" in say(c, max_api, "сегодня")["text"]
+    assert "подгруппа" in say(c, max_api, "ивтб 1301")["text"]
+    max_api.sent.clear()
+    event(c, {"update_type": "message_callback", "callback": {"callback_id": "x", "payload": "sub:1", "user": {"user_id": 50, "first_name": "М"}},
+              "message": {"recipient": {"chat_id": 50, "chat_type": "dialog"}}})
+    assert max_api.sent[0][1] == "/answers"
+    text = say(c, max_api, "Сегодня")["text"]
+    assert "Физика" in text and "Химия" in text and "Право" not in text
+    assert "1-330" in say(c, max_api, "справка в военкомат")["text"]
+    assert "Корпус 5" in say(c, max_api, "корпус 5")["text"]
+    assert "не нашёл" in say(c, max_api, "фывапролдж")["text"]
+    bind(0)
+    r = say(c, max_api, "чат")
+    assert "учётку" in r["text"] and LINK not in str(r)
+    account(c, 50)
+    assert LINK in str(say(c, max_api, "чат"))
+
+
+def test_group_chat(c, max_api):
+    owner = head(account(c, 60).json()["token"])
+    assert say(c, max_api, "всем привет", chat=CHAT) is None
+    assert say(c, max_api, "/чужая", chat=CHAT) is None
+    assert "не привязан" in say(c, max_api, "/сегодня", chat=CHAT)["text"]
+    assert "администратор" in say(c, max_api, "/группа ИВТб-1301", chat=CHAT)["text"]
+    assert "Готово" in say(c, max_api, "/группа ИВТб-1301", 60, CHAT)["text"]
+    text = say(c, max_api, "@se1_bot сегодня", chat=CHAT)["text"]
+    assert "Право" in text and "Химия" in text
+    assert c.get("/api/chat", headers=owner).json()["items"][0]["link"] == LINK  # ссылку отдал MAX
+    bind(0, OTHER, LINK + "2")
+    assert LINK not in str(say(c, max_api, "/чат", 60, CHAT))
+    code = c.post("/api/receptions", json={"teacher": "Иванова А.И.", "subject": "Физика", "room": "1-109", "minutes": 60}, headers=owner).json()["code"]
+    c.post(f"/api/receptions/{code}/join", json={"work": "Лаба 7"}, headers=owner)
+    r = say(c, max_api, "/приём", chat=CHAT)
+    assert "В очереди 1" in r["text"] and "q_" + code in str(r) and "Тест" not in r["text"] and "Лаба" not in r["text"]
+    assert "Вы записаны" in say(c, max_api, "приём", 60)["text"]
+    event(c, {"update_type": "bot_removed", "chat_id": CHAT, "user": {"user_id": 1, "first_name": "A"}, "is_channel": False})
+    assert c.get("/api/chat", headers=owner).json()["items"]
+
+
+def test_code_binds_one_group_once(c, max_api):
+    owner = head(account(c, 60).json()["token"])
+    code = c.get("/api/chats/code?grp=1302", headers=owner)
+    assert code.status_code == 400
+    code = c.get("/api/chats/code?grp=ивтб1302", headers=owner).json()["code"]
+    assert OTHER in say(c, max_api, "/группа " + code, chat=CHAT)["text"]
+    max_api.info["link"] = LINK + "z"
+    assert "уже есть" in say(c, max_api, "/группа " + code, chat=CHAT - 1)["text"]
+
+
+def test_added_chat_waits_for_admin_or_finds_known_link(c, max_api):
+    def add(chat, uid):
+        event(c, {"update_type": "bot_added", "chat_id": chat, "user": {"user_id": uid, "first_name": "A"}, "is_channel": False})
+    owner = head(account(c, 60).json()["token"])
+    max_api.info.update(title="ИВТб-1301 общий", link=None)
+    add(CHAT, 77)
+    assert [(x["grp"], x["bot"]) for x in c.get("/api/chats", headers=owner).json()] == [("", True)]
+    add(CHAT - 5, 60)  # добавил администратор, шифр есть в названии
+    assert {x["grp"] for x in c.get("/api/chats", headers=owner).json()} == {"", GRP}
+    bind(0, OTHER, LINK)
+    max_api.info.update(title="Чат", link=LINK)
+    add(CHAT, 77)  # ссылка уже в списке: это тот же чат
+    rows = c.get("/api/chats", headers=owner).json()
+    assert [(x["grp"], x["bot"]) for x in rows if x["link"]] == [(OTHER, True)] and len(rows) == 2
+
+
+def test_subscribe(max_api, monkeypatch):
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://example.ru")
+    bot.subscribe(True)
+    assert [(m, p) for m, p, _ in max_api.sent] == [("GET", "/subscriptions"), ("POST", "/subscriptions"), ("PATCH", "/me/commands")]
+    assert max_api.sent[1][2]["json"]["url"] == "https://example.ru/api/bot/webhook"

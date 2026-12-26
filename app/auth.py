@@ -12,6 +12,7 @@ import os
 import secrets
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 from urllib.parse import unquote
 
 from fastapi import Depends, Header, HTTPException
@@ -21,6 +22,7 @@ from .db import get_db
 
 SESSION_TTL = 7 * 24 * 3600
 INIT_DATA_TTL = 3600
+TEST_CSV = Path(config.DB_PATH).with_name("test_accounts.csv")  # создаёт scripts/test_accounts.py
 
 
 def check_init_data(raw: str, bot_token: str, now: float | None = None) -> dict:
@@ -48,9 +50,10 @@ def accounts() -> list[dict]:
     """Читаем при каждом входе: после правки файла перезапуск не нужен."""
     env = {k: os.getenv(f"VYATSU_{k.upper()}", "") for k in ("login", "password", "name", "group", "subgroup")}
     rows = [env]
-    if config.ACCOUNTS_CSV.is_file():
-        with open(config.ACCOUNTS_CSV, encoding="utf-8-sig", newline="") as f:
-            rows += [{k: (v or "").strip() for k, v in row.items() if k} for row in csv.DictReader(f)]
+    for path in (config.ACCOUNTS_CSV, TEST_CSV):
+        if path.is_file():
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                rows += [{k: (v or "").strip() for k, v in row.items() if k} for row in csv.DictReader(f)]
     return [r for r in rows if r.get("login") and r.get("password")]
 
 

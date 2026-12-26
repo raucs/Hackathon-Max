@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, topics, univer
+from . import auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, schedule, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -27,13 +27,15 @@ async def lifespan(_: FastAPI):
     init()
     univer.init()
     files.init()
+    chats.init()
     db = connect()
     files.sweep(db)
     db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
+    hook = asyncio.create_task(bot.keep_subscribed()) if bot.enabled() else None
     yield
-    if job:
-        job.cancel()
+    for task in filter(None, (job, hook)):
+        task.cancel()
 
 
 async def watch_moodle():
@@ -47,6 +49,8 @@ async def watch_moodle():
 
 
 app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(chats.router)
+app.include_router(bot.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
 account_fails = auth.Limiter(10, 600)
 demo_logins = auth.Limiter(300, 3600)
@@ -56,7 +60,8 @@ DIRECTORY = json.loads((config.ROOT / "app" / "directory.json").read_text(encodi
 @app.middleware("http")
 async def guard(request: Request, call_next):
     length = request.headers.get("content-length", "")
-    if request.method in ("POST", "PATCH") and (not length.isdigit() or int(length) > MAX_BODY):
+    # событие от MAX может прийти без Content-Length, его размер проверяет сам обработчик
+    if request.url.path != bot.PATH and request.method in ("POST", "PATCH") and (not length.isdigit() or int(length) > MAX_BODY):
         return JSONResponse({"detail": "Слишком большой запрос"}, 413)
     response = await call_next(request)
     response.headers["Content-Security-Policy"] = CSP
@@ -144,6 +149,9 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
         login_fails.add(ip)
         account_fails.add(who)
         raise HTTPException(401, "Логин или пароль не подошли")
+    if found.get("test"):  # тестовая учётка открывает тестовую комнату и к профилю MAX не привязывается
+        with tx(db):
+            return {"token": auth.new_session(db, enter_room(db, test_room(db), found["test"]))}
     key, sub = found["login"].lower(), str(found.get("subgroup") or "0")
     with tx(db):
         row = db.execute("SELECT id, max_id FROM users WHERE account=?", (key,)).fetchone()
@@ -189,8 +197,7 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
     demo_logins.check(client_ip(request))
     demo_logins.add(client_ip(request))
     with tx(db):
-        db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
-        db.execute("DELETE FROM topics WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
+        drop_old_rooms(db)
         space = x.room if x.room.startswith("demo_") else ""
         if not space or not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
             # войти в готовую комнату можно по её ссылке, а новую при работающем боте открывает только код
@@ -199,13 +206,41 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
             space = "demo_" + secrets.token_urlsafe(9)  # всегда 12 знаков, на это опирается разбор ссылки
             seed_demo(db, space)
         pid = x.person or (demo.TEACHER if x.role == "teacher" else free_student(db, space))
-        if not univer.person(pid):
-            raise HTTPException(404, "Такого человека нет в демо")
-        row = db.execute("SELECT id, role FROM users WHERE space=? AND person=?", (space, pid)).fetchone()
-        uid = row["id"] if row else add_person(db, space, pid)
-        if pid.startswith("s") and not db.execute("SELECT 1 FROM shelf WHERE user_id=?", (uid,)).fetchone():
-            seed_notes(db, uid)
+        uid = enter_room(db, space, pid)
     return {"token": auth.new_session(db, uid)}
+
+
+def drop_old_rooms(db) -> None:
+    db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
+    for table in ("topics", "group_chats"):
+        db.execute(f"DELETE FROM {table} WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
+
+
+def enter_room(db, space: str, pid: str) -> int:
+    if not univer.person(pid):
+        raise HTTPException(404, "Такого человека нет в демо")
+    row = db.execute("SELECT id FROM users WHERE space=? AND person=?", (space, pid)).fetchone()
+    uid = row["id"] if row else add_person(db, space, pid)
+    if pid.startswith("s") and not db.execute("SELECT 1 FROM shelf WHERE user_id=?", (uid,)).fetchone():
+        seed_notes(db, uid)
+    return uid
+
+
+def test_room(db) -> str:
+    """Одна постоянная комната на все тестовые учётки. Имя случайное: по нему в комнату можно войти без пароля."""
+    drop_old_rooms(db)
+    db.execute("INSERT OR IGNORE INTO cache VALUES('test_room',?,?)", ("demo_" + secrets.token_urlsafe(9), now()))
+    space = db.execute("SELECT value FROM cache WHERE key='test_room'").fetchone()["value"]
+    if not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
+        seed_demo(db, space)
+    return space
+
+
+@app.post("/api/login/test")
+def login_test(u=Depends(chats.admin), db=Depends(get_db)):
+    """Администратор с телефона переходит в тестовую комнату без пароля. Его привязка к MAX не меняется."""
+    with tx(db):
+        return {"token": auth.new_session(db, enter_room(db, test_room(db), demo.TEACHER))}
 
 
 def free_student(db, space: str) -> str:
@@ -242,6 +277,9 @@ def seed_demo(db, space: str) -> None:
                    (fresh, work, secrets.token_hex(4), uid))
     db.execute("INSERT INTO notices(space,author_id,author,grp,text,created_at) VALUES(?,?,?,?,?,?)",
                (space, teacher, name, demo.GROUP, "Принесите на защиту отчёт и исходный код лабораторной.", now() - 1800))
+    # ссылка пустая: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
+    db.execute("INSERT INTO group_chats(space,grp,title,created_at) VALUES(?,?,?,?)",
+               (space, demo.GROUP, "Чат " + demo.GROUP.rsplit("-", 2)[0], now()))
 
 
 def seed_notes(db, uid: int) -> None:
@@ -271,7 +309,7 @@ class Profile(BaseModel):
 @app.get("/api/me")
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
-            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "account": bool(u["account"]),
+            "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "account": bool(u["account"]),
             "fixed": [k for k in ("name", "group") if (auth.account_of(u) or {}).get(k) and (k == "name" or u["role"] != "teacher")],
             "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,

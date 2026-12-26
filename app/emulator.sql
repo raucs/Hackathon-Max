@@ -6,11 +6,13 @@ CREATE TABLE students(id TEXT PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL
 CREATE TABLE teachers(id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE teaching(teacher_id TEXT NOT NULL REFERENCES teachers, grp TEXT NOT NULL REFERENCES groups,
   subject TEXT NOT NULL, PRIMARY KEY(grp, subject));
+CREATE TABLE admins(id TEXT PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL REFERENCES groups);
 
 INSERT INTO groups VALUES
   ('ИВТб-1301-06-00'),
   ('ИВТб-1302-06-00'),
   ('ИВТб-1303-06-00');
+INSERT INTO admins VALUES ('a1', 'Управляев Олег Тестович', 'ИВТб-1301-06-00');
 INSERT INTO students VALUES
   ('s101', 'Примеров Иван', 'ИВТб-1301-06-00', 1),
   ('s102', 'Тестова Мария', 'ИВТб-1301-06-00', 2),
