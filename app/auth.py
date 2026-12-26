@@ -141,6 +141,16 @@ def session(db, authorization: str) -> dict:
     return dict(row) if row else {"device": "", "via": "", "space": ""}
 
 
+def demo_guest(db, who: str):
+    """За кого этот профиль MAX сейчас вошёл в демо. Кто вернулся к себе или вышел, уже не гость."""
+    return db.execute("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.device=? AND s.expires_at>? AND u.space<>'real'"
+                      " ORDER BY s.expires_at DESC LIMIT 1", (device_mark(who), int(time.time()))).fetchone()
+
+
+def leave_demo(db, who: str) -> None:
+    db.execute("UPDATE sessions SET device='' WHERE device=?", (device_mark(who),))
+
+
 def busy(db, space: str, device: str = "") -> set[str]:
     """За кого в этой комнате уже вошли с других телефонов."""
     return {r["person"] for r in db.execute("SELECT DISTINCT u.person FROM sessions s JOIN users u ON u.id=s.user_id"

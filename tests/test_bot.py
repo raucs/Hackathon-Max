@@ -339,3 +339,48 @@ def test_public_passwords_have_limits(c, experts, monkeypatch):
     assert c.get("/api/me", headers=t).status_code == 401 and c.get("/api/me", headers=owner).status_code == 200
     assert not c.get("/api/config").json()["test"]
     auth.TEST_CSV.touch()
+
+
+def test_bot_shows_demo_queue_only_to_its_guest(c, max_api, experts):
+    enter = lambda login, **who: c.post("/api/login/account", json={"login": login, "password": experts[login], **who}).json()["token"]  # noqa: E731
+    db = connect()
+    db.execute("DELETE FROM users WHERE space<>'real'")
+    db.close()
+    choose = lambda uid: (say(c, max_api, "ивтб 1301", uid), say(c, max_api, "приёмы", uid))[1]  # noqa: E731
+    alone = choose(70)  # вошёл в демо только в браузере: бот его там не узнает и подсказывает, где смотреть
+    enter("student", device="d" * 32)
+    assert "Открытых приёмов сейчас нет" in alone["text"] and "вкладку «Приём»" in alone["text"] and "Программирование" not in alone["text"]
+    h = head(enter("student", init_data=init_data(71)))  # из MAX, группу боту не называл
+    me = c.get("/api/me", headers=h).json()
+    code = c.get("/api/receptions", headers=h).json()[0]["code"]
+    c.post(f"/api/receptions/{code}/join", json={}, headers=h)
+    r = say(c, max_api, "приёмы", 71)
+    assert r["text"].startswith("ДЕМО") and me["name"] in r["text"] and "В очереди 4" in r["text"] and "Вы записаны" in r["text"]
+    button = r["attachments"][0]["payload"]["buttons"][0][0]
+    assert button["payload"] == me["room"] + "q_" + code and "Демо" in button["text"]
+    # «Сменить» на том же телефоне: бот знает нового человека
+    t = head(c.post("/api/login/demo", json={"room": me["room"], "person": "t1"}, headers=h).json()["token"])
+    r = say(c, max_api, "приёмы", 71)
+    assert "Образцова" in r["text"] and "Вы записаны" not in r["text"]
+    # в общем чате демо нет, даже если спрашивает гость демо
+    bind(0)
+    db = connect()
+    db.execute("UPDATE group_chats SET chat_id=? WHERE space='real'", (CHAT,))
+    db.close()
+    r = say(c, max_api, "/приём", 71, chat=CHAT)
+    assert r is None or "ДЕМО" not in r["text"] and "demo_" not in str(r) and "Программирование" not in r["text"]
+    assert c.get("/api/me", headers=t).status_code == 200
+    # вернулся к себе: снова обычный ответ
+    by_max(c, 71)
+    assert "ДЕМО" not in str(say(c, max_api, "приёмы", 71))
+
+
+def test_bot_keeps_real_queue_first(c, max_api, experts):
+    account(c, 60)
+    before = say(c, max_api, "приёмы", 60)
+    assert "ДЕМО" not in before["text"] and "вкладку" not in before["text"]
+    c.post("/api/login/account", json={"login": "student", "password": experts["student"], "init_data": init_data(60)})
+    r = say(c, max_api, "приёмы", 60)
+    assert r["text"].index(GRP) == 0 and "ДЕМО" in r["text"]
+    rows = r["attachments"][0]["payload"]["buttons"]
+    assert len(rows) == 1 + len(before["attachments"][0]["payload"]["buttons"])  # меню не повторяется

@@ -274,13 +274,13 @@ def private(db, u, text: str) -> tuple[str, list]:
         return search(query) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
     if cmd == "group" and not rest:
         return ask_group(u)
-    if cmd in ("today", "tomorrow", "now", "queue", "chat") and (not rest or text.startswith("/")):
+    if cmd == "queue" and (not rest or text.startswith("/")):
+        return my_receptions(db, u)
+    if cmd in ("today", "tomorrow", "now", "chat") and (not rest or text.startswith("/")):
         if not u["grp"]:
             return ask_group(u)
         if cmd == "chat":
             return my_chat(db, u)
-        if cmd == "queue":
-            return receptions(db, u["grp"], u)
         return lessons(db, cmd, u["grp"], u)
     day = next((i for i, d in enumerate(DAYS) if text.lower().removeprefix("в ").removeprefix("во ")[:5] == d[:5]), None)
     if day is not None and " " not in text.lower().removeprefix("в ").removeprefix("во "):
@@ -479,12 +479,30 @@ def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
     return f"{grp}\n{head[0].upper() + head[1:]}\n\n" + ("\n\n".join(found) or ("Ваших пар нет." if teacher else "Пар нет.")), rows
 
 
-def receptions(db, grp: str, u) -> tuple[str, list]:
+def my_receptions(db, u) -> tuple[str, list]:
+    """Только для лички. Кто вошёл в демо из MAX, видит и очереди своей демо-комнаты, с пометкой."""
+    guest = auth.demo_guest(db, "max:" + str(u["max_id"]))
+    if not guest:
+        if not u["grp"]:
+            return ask_group(u)
+        text, rows = receptions(db, u["grp"], u)
+        if not u["account"] and auth.test_accounts():
+            text += "\n\nПриёмы из тестового входа здесь видны, если войти тестовым логином в приложении внутри MAX. Если вошли в браузере, смотрите там вкладку «Приём»."
+        return text, rows
+    text, rows = receptions(db, guest["grp"], guest, f"ДЕМО, люди вымышлены. Вы вошли как {guest['name']}.")
+    if u["account"] and u["grp"]:  # настоящие приёмы первыми, демо их не заменяет
+        real, real_rows = receptions(db, u["grp"], u)
+        return real + "\n\n" + text, real_rows[:-len(menu(True))] + rows
+    return text, rows
+
+
+def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     """Открытые приёмы группы. В общий чат имена и места в очереди не попадают."""
-    found = db.execute("SELECT * FROM receptions WHERE space='real' AND grp=? AND state<>'done' AND until_at>? ORDER BY until_at LIMIT 8",
-                       (grp, int(time.time()) - 3 * 3600)).fetchall()
+    space, title = u["space"] if demo else "real", demo or grp
+    found = db.execute("SELECT * FROM receptions WHERE space=? AND (grp=? OR host_id=?) AND state<>'done' AND until_at>? ORDER BY until_at LIMIT 8",
+                       (space, grp, u["id"] if demo else 0, int(time.time()) - 3 * 3600)).fetchall()
     if not found:
-        return f"{grp}\nОткрытых приёмов сейчас нет.", menu(u is not None)
+        return f"{title}\nОткрытых приёмов сейчас нет.", menu(u is not None)
     parts, rows = [], []
     for r in found:
         left = db.execute("SELECT * FROM entries WHERE reception_id=? AND state<>'done' ORDER BY state='now' DESC, pos, id", (r["id"],)).fetchall()
@@ -498,8 +516,8 @@ def receptions(db, grp: str, u) -> tuple[str, list]:
                                        if r["state"] == "live" else ", место решит жребий")
         parts.append(text)
         if config.BOT_NAME:
-            rows.append([app_button(f"Очередь: {r['subject']}"[:60], "q_" + r["code"])])
-    return f"{grp}\n\n" + "\n\n".join(parts), menu(u is not None, rows)
+            rows.append([app_button(f"{'Демо, очередь' if demo else 'Очередь'}: {r['subject']}"[:60], (space if demo else "") + "q_" + r["code"])])
+    return f"{title}\n\n" + "\n\n".join(parts), menu(u is not None, rows)
 
 
 def stems(text: str) -> list[str]:

@@ -151,6 +151,7 @@ def login_max(x: InitData, db=Depends(get_db)):
     db.execute("INSERT INTO users(max_id,name,created_at) VALUES(?,?,?) ON CONFLICT(max_id) DO NOTHING",
                (str(u["id"]), name, now()))
     uid = db.execute("SELECT id FROM users WHERE max_id=?", (str(u["id"]),)).fetchone()["id"]
+    auth.leave_demo(db, "max:" + str(u["id"]))
     return {"token": auth.new_session(db, uid)}
 
 
