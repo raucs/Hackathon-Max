@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, config, demo, extract, knowledge, llm, moodle, queue, schedule, topics
+from . import auth, config, demo, extract, knowledge, llm, moodle, queue, schedule, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -25,6 +25,7 @@ CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init()
+    univer.init()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
     yield
     if job:
@@ -94,6 +95,7 @@ class Account(BaseModel):
 class DemoLogin(BaseModel):
     room: str = Field("", max_length=40, pattern=r"^[A-Za-z0-9_-]*$")
     role: Literal["student", "teacher"] = "student"
+    person: str = Field("", max_length=10)
 
 
 @app.get("/api/config")
@@ -146,10 +148,20 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
                  int(sub) if sub.isdigit() else 0, now())).lastrowid
         else:
             uid = row["id"]
+        if found.get("role") == "teacher":
+            db.execute("UPDATE users SET person=? WHERE id=?", (univer.initials(found.get("name") or ""), uid))
         if max_id:  # в следующий раз MAX откроет сразу этот аккаунт
             db.execute("UPDATE users SET max_id=NULL WHERE max_id=? AND id<>?", (max_id, uid))
             db.execute("UPDATE users SET max_id=? WHERE id=?", (max_id, uid))
     return {"token": auth.new_session(db, uid)}
+
+
+@app.get("/api/demo/people")
+def demo_people():
+    """Вымышленные люди, за которых можно войти в демо."""
+    if not config.DEMO_MODE:
+        raise HTTPException(403, "Демо-режим выключен")
+    return univer.everyone()
 
 
 @app.post("/api/login/demo")
@@ -165,35 +177,50 @@ def login_demo(x: DemoLogin, request: Request, db=Depends(get_db)):
         if not space or not db.execute("SELECT 1 FROM users WHERE space=?", (space,)).fetchone():
             space = "demo_" + secrets.token_urlsafe(9)  # всегда 12 знаков, на это опирается разбор ссылки
             seed_demo(db, space)
-        if x.role == "teacher":
-            uid = db.execute("SELECT id FROM users WHERE space=? AND role='teacher'", (space,)).fetchone()["id"]
-        else:
-            n = db.execute("SELECT COUNT(*) c FROM users WHERE space=?", (space,)).fetchone()["c"]
-            if n > 60:
-                raise HTTPException(409, "В этой демо-комнате уже много людей, откройте новую")
-            uid = add_user(db, space, "Студент Демо" if n == len(demo.PEOPLE) + 1 else f"Гость {n - len(demo.PEOPLE)}", 1)
+        pid = x.person or (demo.TEACHER if x.role == "teacher" else free_student(db, space))
+        if not univer.person(pid):
+            raise HTTPException(404, "Такого человека нет в демо")
+        row = db.execute("SELECT id, role FROM users WHERE space=? AND person=?", (space, pid)).fetchone()
+        uid = row["id"] if row else add_person(db, space, pid)
+        if pid.startswith("s") and not db.execute("SELECT 1 FROM shelf WHERE user_id=?", (uid,)).fetchone():
             seed_notes(db, uid)
     return {"token": auth.new_session(db, uid)}
 
 
-def add_user(db, space, name, subgroup=0, role="student") -> int:
-    return db.execute("INSERT INTO users(space,name,role,grp,subgroup,created_at) VALUES(?,?,?,?,?,?)",
-                      (space, name, role, demo.GROUP, subgroup, now())).lastrowid
+def free_student(db, space: str) -> str:
+    """Каждому гостю комнаты свой студент: сначала те, кого в ней ещё нет, потом те, за кого никто не вошёл."""
+    here = {r["person"]: r["busy"] for r in db.execute(
+        "SELECT person, EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=u.id) busy FROM users u WHERE space=?", (space,))}
+    ids = [p["id"] for p in univer.students(demo.GROUP)]
+    found = [i for i in ids if i not in here] + [i for i in ids if not here.get(i, 1)]
+    if not found:
+        raise HTTPException(409, "В этой демо-комнате заняты все студенты, откройте новую")
+    return found[0]
+
+
+def add_person(db, space: str, pid: str) -> int:
+    p = univer.person(pid)
+    return db.execute("INSERT INTO users(space,name,role,grp,subgroup,person,created_at) VALUES(?,?,?,?,?,?,?)",
+                      (space, p["name"], p["role"], p["grp"], p["subgroup"], pid, now())).lastrowid
 
 
 def seed_demo(db, space: str) -> None:
-    teacher = add_user(db, space, demo.TEACHER, role="teacher")
-    people = [add_user(db, space, name, i % 2 + 1) for i, name in enumerate(demo.PEOPLE)]
+    teacher = add_person(db, space, demo.TEACHER)
+    name = univer.person(demo.TEACHER)["name"]
+    others = [x["id"] for x in univer.students(demo.GROUP) if x["id"] != demo.STUDENT]
+    people = [add_person(db, space, pid) for pid in others[:4]]
     subject, room = "Программирование", "1-109"
-    old = add_reception(db, space, teacher, True, demo.GROUP, 0, demo.TEACHER, subject, room, now() - 86400)
+    old = add_reception(db, space, teacher, True, demo.GROUP, 0, name, subject, room, now() - 86400)
     db.execute("UPDATE receptions SET state='done' WHERE id=?", (old,))
-    for uid in people[:2]:  # Аню приняли, Бориса не успели: сегодня он пойдёт первым
+    for uid in people[:2]:  # первого приняли, второго не успели: сегодня он пойдёт первым
         db.execute("INSERT INTO entries(reception_id,user_id,name,ticket,state) SELECT ?,id,name,?,? FROM users WHERE id=?",
                    (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
-    fresh = add_reception(db, space, teacher, True, demo.GROUP, 0, demo.TEACHER, subject, room, now() + 3 * 3600)
+    fresh = add_reception(db, space, teacher, True, demo.GROUP, 0, name, subject, room, now() + 3 * 3600)
     for uid, work in zip(people[1:], ("Лабораторная 3", "Лабораторная 4", "Лабораторная 3")):
         db.execute("INSERT INTO entries(reception_id,user_id,name,work,ticket) SELECT ?,id,name,?,? FROM users WHERE id=?",
                    (fresh, work, secrets.token_hex(4), uid))
+    db.execute("INSERT INTO notices(space,author_id,author,grp,text,created_at) VALUES(?,?,?,?,?,?)",
+               (space, teacher, name, demo.GROUP, "Принесите на защиту отчёт и исходный код лабораторной.", now() - 1800))
 
 
 def seed_notes(db, uid: int) -> None:
@@ -224,6 +251,7 @@ class Profile(BaseModel):
 def get_me(u=Depends(auth.current_user)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
             "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "account": bool(u["account"]),
+            "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
             "room_link": link("", u["space"]) if u["space"] != "real" else None,
             "group_link": link(f"g_{group_code(u['grp'])}_{u['subgroup']}", u["space"]) if u["grp"] else None}
@@ -256,6 +284,7 @@ def patch_me(x: Profile, u=Depends(auth.current_user), db=Depends(get_db)):
 
 class Code(BaseModel):
     code: str = Field(max_length=100)
+    name: str = Field(max_length=80)
 
 
 @app.post("/api/me/teacher")
@@ -264,7 +293,11 @@ def become_teacher(x: Code, request: Request, u=Depends(auth.current_user), db=D
     if not config.TEACHER_CODE or not secrets.compare_digest(x.code.encode(), config.TEACHER_CODE.encode()):
         login_fails.add(client_ip(request))
         raise HTTPException(403, "Код не подошёл")
-    db.execute("UPDATE users SET role='teacher' WHERE id=?", (u["id"],))
+    if u["space"] != "real":
+        raise HTTPException(409, "В демо преподавателя выбирают из списка")
+    if not univer.valid_name(x.name):
+        raise HTTPException(400, "Впишите фамилию и инициалы, как в расписании: Иванова А.И.")
+    db.execute("UPDATE users SET role='teacher', person=? WHERE id=?", (univer.initials(x.name), u["id"]))
     return {}
 
 
@@ -296,8 +329,11 @@ def get_schedule(day: date | None = None, u=Depends(auth.current_user), db=Depen
     except LookupError as e:
         raise HTTPException(503, str(e)) from e
     subs = json.loads(u["subs"])
+    s["lessons"] = univer.assign(u, s["lessons"])
+    teacher = u["role"] == "teacher"
     set_topics = topics.titles(db, u["space"], u["grp"])
-    s["lessons"] = [{**x, "mine": schedule.is_mine(x, u["subgroup"], subs),
+    s["lessons"] = [{**x, "mine": univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"], subs),
+                     "own": univer.owns(u, x),
                      "topic": set_topics.get((x["date"], x["start"], x["subject"], x["sub"]))} for x in s["lessons"]]
     s["moodle"] = moodle.enabled() and u["space"] == "real" and u["grp"] == config.MOODLE_GROUP
     s["subgroups"] = schedule.subgroup_sets(s["lessons"])
@@ -341,19 +377,104 @@ def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
     if not u["grp"]:
         raise HTTPException(409, "Сначала выберите группу")
     try:
-        lessons = schedule.for_group(u["grp"], x.day)["lessons"]
+        lessons = univer.assign(u, schedule.for_group(u["grp"], x.day)["lessons"])
     except LookupError as e:
         raise HTTPException(503, "Расписание сейчас недоступно, попробуйте позже") from e
     lesson = next((v for v in lessons if (v["date"], v["start"], v["subject"], v["sub"])
                    == (x.day.isoformat(), x.start, x.subject, x.sub)), None)
     if not lesson:
         raise HTTPException(404, "Такой пары нет в расписании")
+    if not univer.owns(u, lesson):
+        raise HTTPException(403, f"Эту пару ведёт {lesson['teacher'] or 'другой преподаватель'}, тему ставит он")
     title = " ".join(x.title.split())
     with tx(db):
         if title:
             topics.put(db, u["space"], u["grp"], lesson, title, "teacher", x.at_once)
         else:
             topics.remove(db, u["space"], u["grp"], lesson)
+    return {}
+
+
+# ---------- объявления ----------
+class Notice(BaseModel):
+    text: str = Field(min_length=3, max_length=500)
+    subgroup: int = Field(0, ge=0, le=9)
+    to: str = Field("", max_length=30)
+
+
+def recipients(db, u) -> list[dict]:
+    """Кому в группе можно написать лично: в демо вся группа, иначе те, кто уже открывал приложение."""
+    if u["space"] != "real":
+        return [{"id": x["id"], "name": x["name"], "subgroup": x["subgroup"]} for x in univer.students(u["grp"])]
+    return [{"id": f"user:{r['id']}", "name": r["name"], "subgroup": r["subgroup"]} for r in db.execute(
+        "SELECT id, name, subgroup FROM users WHERE space='real' AND grp=? AND role='student' ORDER BY name", (u["grp"],))]
+
+
+def own_group(u) -> None:
+    """Писать группе может только тот, кто ведёт в ней хотя бы одну пару в текущем расписании."""
+    if u["role"] != "teacher":
+        raise HTTPException(403, "Объявления пишет преподаватель")
+    if not u["grp"]:
+        raise HTTPException(409, "Сначала выберите группу")
+    try:
+        lessons = univer.assign(u, schedule.for_group(u["grp"])["lessons"])
+    except LookupError as e:
+        raise HTTPException(503, "Расписание сейчас недоступно, попробуйте позже") from e
+    if not any(univer.owns(u, x) for x in lessons):
+        raise HTTPException(403, f"В расписании группы {u['grp']} нет ваших пар")
+
+
+@app.get("/api/notices")
+def notices(u=Depends(auth.current_user), db=Depends(get_db)):
+    """Студенту непрочитанные объявления за две недели, преподавателю его собственные этой группе."""
+    if u["role"] == "teacher":
+        rows = db.execute("SELECT n.*, (SELECT COUNT(*) FROM notice_reads r WHERE r.notice_id=n.id) seen FROM notices n"
+                          " WHERE author_id=? AND grp=? ORDER BY id DESC LIMIT 20", (u["id"], u["grp"])).fetchall()
+    else:
+        me = [f"user:{u['id']}", u["person"] or "-"]
+        rows = db.execute("SELECT n.*, 0 seen FROM notices n WHERE space=? AND grp=? AND created_at>?"
+                          " AND (to_person IN (?,?) OR to_person='' AND (subgroup=0 OR ?=0 OR subgroup=?))"
+                          " AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.notice_id=n.id AND r.user_id=?)"
+                          " ORDER BY id DESC LIMIT 20",
+                          (u["space"], u["grp"], now() - 14 * 86400, *me, u["subgroup"], u["subgroup"], u["id"])).fetchall()
+    return [{k: r[k] for k in ("id", "author", "subgroup", "to_name", "text", "created_at", "seen")} for r in rows]
+
+
+@app.get("/api/notices/people")
+def notice_people(u=Depends(auth.current_user), db=Depends(get_db)):
+    own_group(u)
+    return recipients(db, u)
+
+
+@app.post("/api/notices")
+def add_notice(x: Notice, u=Depends(auth.current_user), db=Depends(get_db)):
+    own_group(u)
+    to = next((p for p in recipients(db, u) if p["id"] == x.to), None)
+    if x.to and not to:
+        raise HTTPException(404, "Такого студента в группе нет")
+    if len(x.text.strip()) < 3:
+        raise HTTPException(400, "Напишите текст объявления")
+    with tx(db):
+        if db.execute("SELECT COUNT(*) c FROM notices WHERE author_id=? AND created_at>?",
+                      (u["id"], now() - 86400)).fetchone()["c"] >= 50:
+            raise HTTPException(429, "Сегодня уже 50 объявлений, продолжите завтра")
+        db.execute("INSERT INTO notices(space,author_id,author,grp,subgroup,to_person,to_name,text,created_at)"
+                   " VALUES(?,?,?,?,?,?,?,?,?)", (u["space"], u["id"], u["name"], u["grp"], 0 if to else x.subgroup,
+                                                  x.to, to["name"] if to else "", x.text.strip(), now()))
+    return {}
+
+
+@app.post("/api/notices/{nid}/read")
+def read_notice(nid: int, u=Depends(auth.current_user), db=Depends(get_db)):
+    if nid not in [n["id"] for n in notices(u, db)] or u["role"] == "teacher":
+        raise HTTPException(404, "Объявление не найдено")
+    db.execute("INSERT OR IGNORE INTO notice_reads VALUES(?,?)", (nid, u["id"]))
+    return {}
+
+
+@app.delete("/api/notices/{nid}")
+def delete_notice(nid: int, u=Depends(auth.current_user), db=Depends(get_db)):
+    db.execute("DELETE FROM notices WHERE id=? AND author_id=?", (nid, u["id"]))
     return {}
 
 

@@ -160,3 +160,75 @@ def test_choices(c, plan, monkeypatch):
         section(0, "Общее"), section(1, "Тема 1. Ряды"), section(2, "Тема 2"), section(3, "Ряды"),
         section(4, "Скрытая", uservisible=False), section(5, "Лекция 3. Интеграл (12.01)")]))
     assert moodle.choices("Математика") == ["Ряды", "Интеграл"]
+
+
+def real(c, code_name=None):
+    from tests.test_api import head
+    h = head(c.post("/api/login/account", json={"login": "stud000001", "password": "local-test"}).json()["token"])
+    if code_name is not None:
+        r = c.post("/api/me/teacher", json={"code": "teach-1", "name": code_name}, headers=h)
+        return h, r.status_code
+    return h
+
+
+def test_teacher_owns_only_own_lessons(c, plan):
+    mine, other = lesson(), {**lesson(subject="Физика"), "teacher": "Левин М.Н."}
+    plan({**mine, "teacher": "Иванова А.И."}, other)
+    assert real(c, "Иванова")[1] == 400
+    h, code = real(c, "Иванова Анна  Ильинична")
+    assert code == 200 and c.get("/api/me", headers=h).json()["person"] == "Иванова А.И."
+    c.patch("/api/me", json={"name": "Левин М.Н."}, headers=h)  # имя для очереди прав не даёт
+    assert put(c, h, mine, "Ряды").status_code == 200
+    refused = put(c, h, other, "Ряды")
+    assert refused.status_code == 403 and "Левин М.Н." in refused.json()["detail"]
+    got = {x["subject"]: x for x in c.get("/api/schedule", headers=h).json()["lessons"]}
+    assert got["Математика"]["own"] and not got["Физика"]["mine"]
+    put(c, h, mine, "")
+    plan(other)
+    assert c.post("/api/notices", json={"text": "Всем привет"}, headers=h).status_code == 403
+    c.delete("/api/me", headers=h)
+
+
+def test_demo_teacher_from_emulator(c, plan):
+    student = demo(c)
+    room = c.get("/api/me", headers=student).json()["room"]
+    enter = lambda pid: {"Authorization": "Bearer " + c.post(  # noqa: E731
+        "/api/login/demo", json={"room": room, "person": pid}).json()["token"]}
+    x = lesson()
+    plan({**x, "teacher": "Настоящий П.П."})
+    assert put(c, enter("t2"), x, "Предел").status_code == 403
+    assert put(c, enter("t1"), x, "Предел").status_code == 200
+    seen = c.get("/api/schedule", headers=student).json()["lessons"][0]
+    assert seen["teacher"] == "Образцова А.И." and seen["topic"]["title"] == "Предел"
+    assert c.post("/api/login/demo", json={"room": room, "person": "s999"}).status_code == 404
+
+
+def test_each_guest_is_a_new_student(c):
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    names = [c.get("/api/me", headers=demo(c, room)).json()["name"] for _ in range(7)]
+    assert len(set(names)) == 7
+    assert c.post("/api/login/demo", json={"room": room}).status_code == 409
+
+
+def test_notices(c, plan):
+    first, teacher = pair(c)
+    room = c.get("/api/me", headers=first).json()["room"]
+    second = {"Authorization": "Bearer " + c.post("/api/login/demo", json={"room": room, "person": "s102"}).json()["token"]}
+    plan(lesson())
+    texts = lambda who: [n["text"] for n in c.get("/api/notices", headers=who).json()]  # noqa: E731
+    assert len(texts(first)) == 1  # объявление из заготовки
+    say = lambda who, **x: c.post("/api/notices", headers=who, json=x).status_code  # noqa: E731
+    assert say(first, text="Всем привет") == 403
+    assert say(teacher, text="Второй подгруппе", subgroup=2) == 200
+    assert say(teacher, text="Лично", to="s101") == 200
+    assert say(teacher, text="Чужой группе", to="s201") == 404
+    assert "Второй подгруппе" in texts(second) and "Второй подгруппе" not in texts(first)
+    assert "Лично" in texts(first) and "Лично" not in texts(second)
+    private = next(n["id"] for n in c.get("/api/notices", headers=first).json() if n["text"] == "Лично")
+    assert c.post(f"/api/notices/{private}/read", json={}, headers=second).status_code == 404
+    assert c.post(f"/api/notices/{private}/read", json={}, headers=first).status_code == 200
+    assert "Лично" not in texts(first)
+    assert next(n for n in c.get("/api/notices", headers=teacher).json() if n["id"] == private)["seen"] == 1
+    c.delete(f"/api/notices/{private}", headers=first)
+    assert private in [n["id"] for n in c.get("/api/notices", headers=teacher).json()]
+    assert texts(demo(c)) == texts(demo(c)) and "Лично" not in texts(demo(c))

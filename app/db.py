@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL DEFAULT 'real', max_id TEXT UNIQUE, account TEXT UNIQUE,
   name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','teacher')),
   grp TEXT NOT NULL DEFAULT '', subgroup INTEGER NOT NULL DEFAULT 0,
-  subs TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
+  subs TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL,
+  person TEXT NOT NULL DEFAULT '');  -- в демо номер из эмулятора, у преподавателя имя как в расписании
 CREATE INDEX IF NOT EXISTS users_space ON users(space);
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -64,6 +65,15 @@ CREATE TABLE IF NOT EXISTS topic_copies(
   topic_id INTEGER NOT NULL REFERENCES topics ON DELETE CASCADE,
   material_id INTEGER REFERENCES materials ON DELETE SET NULL, PRIMARY KEY(user_id, topic_id));
 CREATE INDEX IF NOT EXISTS topic_copies_material ON topic_copies(material_id);
+-- Объявления преподавателя. to_person: одному студенту, 'user:5' или номер из эмулятора
+CREATE TABLE IF NOT EXISTS notices(
+  id INTEGER PRIMARY KEY, space TEXT NOT NULL, author_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  author TEXT NOT NULL, grp TEXT NOT NULL, subgroup INTEGER NOT NULL DEFAULT 0, to_person TEXT NOT NULL DEFAULT '',
+  to_name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS notices_grp ON notices(space, grp, created_at);
+CREATE TABLE IF NOT EXISTS notice_reads(
+  notice_id INTEGER NOT NULL REFERENCES notices ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY(notice_id, user_id));
 CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
 """
 
@@ -80,6 +90,8 @@ def init() -> None:
     db = connect()
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
+    if "person" not in {r["name"] for r in db.execute("PRAGMA table_info(users)")}:  # база первой версии
+        db.execute("ALTER TABLE users ADD COLUMN person TEXT NOT NULL DEFAULT ''")
     db.close()
 
 

@@ -52,7 +52,7 @@ async function api(method, path, body) {
 }
 const get = path => api('GET', path), post = (path, body) => api('POST', path, body);
 
-function signOut() { token = null; me = null; store.set('token', null); store.set('other', null); }
+function signOut() { token = null; me = null; store.set('token', null); }
 async function signIn(path, body) {
   const r = await post('/login/' + path, body);
   token = r.token; store.set('token', token);
@@ -148,8 +148,8 @@ function chrome(run) {
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
   demo.hidden = !me?.demo;
-  if (me?.demo) demo.replaceChildren(h('span', {}, 'Демо, люди вымышлены'),
-    h('button', { type: 'button', onclick: act(switchRole) }, me.role === 'teacher' ? 'Я студент' : 'Я преподаватель'));
+  if (me?.demo) demo.replaceChildren(h('span', {}, `Демо: ${me.name}`),
+    h('button', { type: 'button', onclick: act(pickPerson) }, 'Сменить'));
 }
 function draw(run, data) {
   root.replaceChildren(...[run.screen.view(data, run.args)].flat(9).filter(Boolean));
@@ -175,13 +175,17 @@ async function poll(run) {
 const refresh = async () => { const y = scrollY; await show(); scrollTo(0, y); };
 const backBtn = (text = 'Назад') => h('button', { type: 'button', class: 'back', onclick: back }, '← ' + text);
 
-async function switchRole() {
-  const role = me.role === 'teacher' ? 'student' : 'teacher', other = store.get('other'), was = token;
-  if (other) { token = other; store.set('token', token); me = await get('/me'); } else {
-    await signIn('demo', { role, room: me.room });
-  }
-  store.set('other', was);
-  return refresh();
+/** В демо можно стать любым человеком из тестовой базы, комната остаётся той же. */
+async function pickPerson() {
+  const { teachers, students } = await get('/demo/people');
+  const row = (p, note) => h('button', { type: 'button', class: 'item', 'aria-current': String(p.id === me.person), onclick: act(async () => {
+    d.close(); picked = known = null;
+    await signIn('demo', { person: p.id, room: me.room });
+    await go('today', {}, true);
+  }) }, h('span', { class: 'grow' }, p.name, h('span', { class: 'soft small block' }, note)));
+  const d = sheet('За кого войти', h('p', { class: 'small soft' }, 'Тестовая база: люди вымышлены, группы и предметы настоящие.'),
+    h('div', { class: 'scroll people' }, h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
+      [...new Set(students.map(x => x.grp))].map(g => [h('h2', {}, g), h('div', { class: 'list' }, students.filter(x => x.grp === g).map(x => row(x, `${x.subgroup} подгруппа`)))])));
 }
 
 // ---------- вход ----------
@@ -253,9 +257,9 @@ screens.profile = {
         : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
       h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
         h('label', {}, 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
-      u.role === 'teacher' ? h('p', {}, 'Роль: преподаватель') : cfg.teacher && btn('Я преподаватель', () => {
-        const code = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'Код преподавателя' });
-        const d = sheet('Код преподавателя', code, btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value }); d.close(); await refresh(); }), 'main'));
+      u.role === 'teacher' ? h('p', {}, u.demo ? 'Преподаватель' : `Преподаватель, в расписании: ${u.person}`) : cfg.teacher && !u.demo && btn('Я преподаватель', () => {
+        const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
+        const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
       }),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
@@ -271,15 +275,15 @@ const subPicker = (value, onPick) => h('div', { class: 'stack tight' }, h('span'
 // ---------- расписание ----------
 let wholeGroup = false;
 screens.today = {
-  tab: 'today',
+  tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
-    const [s, live, g] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')), get('/receptions'), get('/graph')]);
-    return { s, live, gaps: g.nodes.filter(n => n.level === 'gap') };
+    const [s, live, g, notes] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')), get('/receptions'), get('/graph'), get('/notices')]);
+    return { s, live, notes, gaps: g.nodes.filter(n => n.level === 'gap') };
   },
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
-    const { s, live, gaps } = data;
+    const { s, live, gaps, notes } = data, teacher = me.role === 'teacher';
     const inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
     const show = s.lessons.filter(x => wholeGroup || x.mine);
@@ -298,16 +302,23 @@ screens.today = {
         lessons.length ? h('div', { class: 'lessons' }, lessons.map(x => lesson(x, d === s.today, s.moodle))) : h('p', {}, 'Пар нет')];
     });
     return [
-      h('header', { class: 'top' }, h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
+      h('header', { class: 'top' }, me.groups.length > 1
+        ? h('h1', { class: 'grow' }, h('select', { class: 'pick', 'aria-label': 'Группа', onchange: act(async e => { await api('PATCH', '/me', { grp: e.target.value }); me = await get('/me'); await refresh(); }) },
+          me.groups.map(g => h('option', { value: g, selected: g === s.group }, g.split('-').slice(0, 2).join('-')))))
+        : h('h1', { class: 'grow' }, s.group.split('-').slice(0, 2).join('-')),
         btn('Поделиться', act(() => shareLink(`Расписание ${s.group}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link)), 'quiet'),
         btn('Профиль', () => go('profile'), 'quiet')),
       live.length > 0 && h('section', {}, live.map(r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
         h('span', { class: 'grow' }, h('strong', {}, `${r.teacher} принимает до ${clock(r.until_at)}`), h('span', { class: 'small' }, `${r.subject}, ${r.room}`)),
         h('span', { class: 'small' }, r.joined ? 'вы записаны' : `в очереди ${r.waiting}`)))),
+      !teacher && notes.length > 0 && h('section', { class: 'list' }, notes.map(n => h('div', { class: 'item' },
+        h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), h('p', { class: 'soft small' }, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`)),
+        h('button', { type: 'button', class: 'icon yes', onclick: act(async () => { await post(`/notices/${n.id}/read`); await refresh(); }) }, 'Понятно')))),
+      teacher && btn('Написать группе', () => go('notices'), 'wide'),
       gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, h('span', {}, 'Повторить: '), gaps.map(g => g.title).join(', ')),
       strip,
-      h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
-        Object.keys(s.subgroups).length > 0 && btn('Настроить', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
+      h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
+        !teacher && Object.keys(s.subgroups).length > 0 && btn('Настроить', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
       list,
       h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${new Date(s.updated_at * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' })}`),
     ];
@@ -355,7 +366,7 @@ async function lessonSheet(x, moodle) {
   const box = sheet(x.subject,
     h('p', {}, [x.kind, `${x.start}–${x.end}`, x.teacher].filter(Boolean).join(', ')),
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
-    me.role === 'teacher' ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), x.topic.title),
+    x.own ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), x.topic.title),
     mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
       mine.some(m => !m.empty) && btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
       : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.'),
@@ -372,6 +383,28 @@ function subjectSubs(sets) {
       h('option', { value: v, selected: String(me.subs[subject] ?? '') === String(v) }, t))))));
   d.addEventListener('close', refresh);
 }
+
+// ---------- объявления ----------
+const when = ts => new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+screens.notices = {
+  load: async () => ({ people: await get('/notices/people'), sent: await get('/notices') }),
+  view({ people, sent }) {
+    const text = h('textarea', { maxlength: 500, minlength: 3, required: true, class: 'short' });
+    const subs = [...new Set(people.map(p => p.subgroup).filter(Boolean))].sort();
+    const to = h('select', {}, h('option', { value: '' }, 'Вся группа'), subs.map(n => h('option', { value: 'sub' + n }, `Подгруппа ${n}`)),
+      people.length > 0 && h('optgroup', { label: 'Лично' }, people.map(p => h('option', { value: p.id }, p.name))));
+    return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Объявления'), h('p', { class: 'soft' }, me.grp),
+      h('form', { class: 'stack', onsubmit: act(async () => {
+        const sub = /^sub(\d)$/.exec(to.value);
+        await post('/notices', { text: text.value, subgroup: sub ? +sub[1] : 0, to: sub ? '' : to.value });
+        await refresh(); toast('Отправлено');
+      }) }, h('label', {}, 'Кому', to), h('label', {}, 'Текст', text),
+      h('p', { class: 'small soft' }, 'Студенты увидят его в приложении на экране «Сегодня». Уведомление на телефон не приходит.'), h('button', { class: 'btn main' }, 'Отправить')),
+      sent.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, sent.map(n => h('div', { class: 'item' },
+        h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), h('p', { class: 'soft small' }, `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${when(n.created_at)}, прочитали: ${n.seen}`)),
+        h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить'))))]);
+  },
+};
 
 // ---------- граф ----------
 const nodeTag = n => n.empty ? h('span', { class: 'tag l-none' }, 'нет конспекта') : tag(n.level);

@@ -22,6 +22,9 @@ def fresh_limits():
         x.hits.clear()
 
 
+SECOND = "Вариантов Глеб"  # в прошлый раз его не успели принять
+
+
 def head(token):
     return {"Authorization": "Bearer " + token}
 
@@ -111,14 +114,14 @@ def test_honest_queue(c):
     r = c.post(url + "/draw/number", json={"number": "7"}, headers=teacher).json()
     assert c.post(url + "/draw/number", json={"number": "8"}, headers=teacher).status_code == 409
     assert queue.commitment(r["secret"]) == commit
-    assert r["entries"][0]["name"] == "Борис Демо" and r["entries"][0]["state"] == "now"  # не приняли в прошлый раз
+    assert r["entries"][0]["name"] == SECOND and r["entries"][0]["state"] == "now"  # не приняли в прошлый раз
     again = queue.draw(r["entries"], r["secret"], r["number"])
     assert [e["drawn_pos"] for e in again] == [1, 2, 3, 4]
     late = demo(c, room)
     assert c.post(url + "/join", json={}, headers=late).json()["entries"][-1]["me"]
     assert c.post(url + "/finished", json={}, headers=late).status_code == 409
     r = c.post(url + "/skip", json={}, headers=teacher).json()
-    assert r["entries"][-1]["name"] == "Борис Демо"
+    assert r["entries"][-1]["name"] == SECOND
     for _ in range(5):
         r = c.post(url + "/finished", json={}, headers=teacher).json()
     assert all(e["state"] == "done" for e in r["entries"])
@@ -154,7 +157,7 @@ def test_page_and_policy(c):
     assert "ВятГУру" in r.text and "https://st.max.ru" in r.headers["content-security-policy"]
     d = c.get("/api/directory").json()
     assert len(d["faculties"]) > 15 and all(h["source"].startswith("https://") for h in d["help"])
-    assert c.post("/api/me/teacher", json={"code": "bad"}, headers=demo(c)).status_code == 403
+    assert c.post("/api/me/teacher", json={"code": "bad", "name": "Иванова А.И."}, headers=demo(c)).status_code == 403
 
 
 def test_delete_me(c):
