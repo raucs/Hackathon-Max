@@ -800,10 +800,17 @@ def edit_material(mid: int, x: NewMaterial, jobs: BackgroundTasks, u=Depends(aut
 
 @app.delete("/api/materials/{mid}")
 def delete_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
-    if one_material(db, u["id"], mid)["owner_id"] == u["id"]:
-        db.execute("DELETE FROM materials WHERE id=?", (mid,))
-    else:
+    """Убирает из своего графа. Из базы материал уходит, когда его не осталось ни у кого."""
+    with tx(db):
+        mine = one_material(db, u["id"], mid)["owner_id"] == u["id"]
         db.execute("DELETE FROM shelf WHERE user_id=? AND material_id=?", (u["id"], mid))
+        db.execute("DELETE FROM link_marks WHERE user_id=? AND ? IN (a, b)", (u["id"], mid))
+        for table in ("topic_copies", "moodle_copies"):
+            db.execute(f"UPDATE {table} SET material_id=NULL WHERE user_id=? AND material_id=?", (u["id"], mid))
+        if not db.execute("SELECT 1 FROM shelf WHERE material_id=?", (mid,)).fetchone():
+            db.execute("DELETE FROM materials WHERE id=?", (mid,))
+        elif mine:  # те, кто взял раньше, продолжают учиться, а разосланная ссылка больше не открывается
+            db.execute("UPDATE materials SET code=?, versions='[]' WHERE id=?", (secrets.token_urlsafe(12), mid))
     return {}
 
 

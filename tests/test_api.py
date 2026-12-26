@@ -346,3 +346,25 @@ def test_export_markdown(c):
 def test_export_name():
     assert files.note_name("../a\\b:*?\"<>|\n#[x]") == "a b x.md" and files.note_name("???") == "Конспект.md"
     assert files.note_text("Т", "П", "# Тема\n\nтекст") == "# Т\n\nПредмет: П\n\n# Тема\n\nтекст\n"
+
+
+def test_author_deletes_but_readers_keep(c):
+    """Автор убирает конспект у себя, у взявших он остаётся, прежняя ссылка больше не открывается."""
+    author = demo(c)
+    guest = demo(c, c.get("/api/me", headers=author).json()["room"])
+    note = {"subject": "Физика", "title": "Импульс", "body": "Импульс это произведение массы тела на его скорость."}
+    mid = c.post("/api/materials", json=note, headers=author).json()["id"]
+    url = f"/api/materials/{mid}"
+    code = c.get(url, headers=author).json()["link"].split("m_", 1)[1]
+    c.post("/api/shared/" + code, json={}, headers=guest)
+    c.patch(url, json={**note, "body": note["body"] + " Измеряется в кг·м/с."}, headers=author)
+    assert c.delete(url, headers=author).status_code == 200
+    assert c.get(url, headers=author).status_code == 404 and c.patch(url, json=note, headers=author).status_code == 404
+    assert c.post(f"/api/ai/materials/{mid}/restore", headers=author).status_code == 404
+    left = c.get(url, headers=guest).json()
+    assert left["mine"] is False and "кг·м/с" in left["body"]
+    assert c.get("/api/shared/" + code, headers=guest).status_code == 404
+    c.delete(url, headers=guest)  # больше не нужен никому
+    db = connect()
+    assert not db.execute("SELECT 1 FROM materials WHERE id=?", (mid,)).fetchone()
+    db.close()

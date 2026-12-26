@@ -65,7 +65,7 @@ def request(db, u, background: bool = False):
 
 
 def own(db, u, mid: int):
-    m = db.execute("SELECT * FROM materials WHERE id=? AND owner_id=?", (mid, u["id"])).fetchone()
+    m = db.execute("SELECT m.* FROM materials m JOIN shelf s ON s.material_id=m.id AND s.user_id=m.owner_id WHERE m.id=? AND m.owner_id=?", (mid, u["id"])).fetchone()
     if not m:
         raise HTTPException(404, "Нейросети можно отправить только свой конспект")
     if not m["body"]:
