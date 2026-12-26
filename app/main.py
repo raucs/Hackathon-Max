@@ -758,12 +758,12 @@ def upload(files: list[UploadFile], subject: str = Form(min_length=1, max_length
             if material_id is None:
                 added.append(add_material(db, u["id"], subject, title, kind, body))
                 continue
-            have = one_material(db, u["id"], material_id)["body"]
+            m = one_material(db, u["id"], material_id)
+            have = m["body"]
             if len(have) + len(body) + 2 > extract.MAX_TEXT:
                 errors.append({"name": f.filename, "error": "Вместе с уже записанным получается слишком длинный текст"})
                 continue
-            db.execute("UPDATE materials SET body=?, ai_questions='[]' WHERE id=?",
-                       (f"{have}\n\n{body}".strip(), material_id))
+            ai.replace_body(db, m, f"{have}\n\n{body}".strip())
             added = [material_id]
     return {"added": added, "errors": errors}
 
@@ -790,10 +790,12 @@ def export_material(mid: int, uid: int, until: int, sign: str, db=Depends(get_db
 
 @app.patch("/api/materials/{mid}")
 def edit_material(mid: int, x: NewMaterial, jobs: BackgroundTasks, u=Depends(auth.current_user), db=Depends(get_db)):
-    if one_material(db, u["id"], mid)["owner_id"] != u["id"]:
-        raise HTTPException(403, "Менять материал может только автор")
-    db.execute("UPDATE materials SET subject=?, title=?, body=?, ai_questions='[]' WHERE id=?",
-               (x.subject, x.title, x.body, mid))
+    with tx(db):
+        m = one_material(db, u["id"], mid)
+        if m["owner_id"] != u["id"]:
+            raise HTTPException(403, "Менять материал может только автор")
+        ai.replace_body(db, m, x.body)
+        db.execute("UPDATE materials SET subject=?, title=?, ai_questions='[]' WHERE id=?", (x.subject, x.title, mid))
     ai.later(jobs, u, [mid])
     return {}
 

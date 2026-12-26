@@ -817,7 +817,8 @@ screens.material = {
         near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
       h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
       ai.forMaterial(m),
-      h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m)],
+      h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m),
+        m.versions > 0 && btn('Вернуть прежний текст', () => ask('Вернуть прежний текст?', 'Он заменит нынешний. Вернуть нынешний после этого не получится.', 'Вернуть', async () => { await post(`/ai/materials/${m.id}/restore`); await refresh(); toast('Прежний текст вернулся'); }), 'quiet')],
         btn(m.mine ? 'Удалить' : 'Убрать из графа', () => ask('Удалить материал?', m.mine ? 'У тех, кто его уже взял, он останется. По старой ссылке его больше не открыть.' : 'У автора он останется.', 'Удалить', async () => { await api('DELETE', '/materials/' + m.id); go('graph', {}, true); }), 'quiet danger'))];
   },
 };
@@ -839,7 +840,7 @@ screens.edit = {
   view(m) {
     const subject = h('input', { value: m.subject, required: true, maxlength: 120 }), title = h('input', { value: m.title, required: true, maxlength: 120 });
     const body = h('textarea', { value: m.body, required: true, minlength: 40, class: 'tall' });
-    return h('form', { class: 'stack', onsubmit: act(async () => { await api('PATCH', '/materials/' + m.id, { subject: subject.value, title: title.value, body: body.value }); toast('Сохранено'); back(); }) },
+    return h('form', { class: 'stack', onsubmit: act(async () => { await api('PATCH', '/materials/' + m.id, { subject: subject.value, title: title.value, body: body.value }); toast(m.body && body.value !== m.body ? 'Сохранено, прежний текст можно вернуть' : 'Сохранено'); back(); }) },
       backBtn(), h('h1', {}, 'Изменить'), h('label', {}, 'Предмет', subject), h('label', {}, 'Тема', title), h('label', {}, 'Текст', body), h('button', { class: 'btn main' }, 'Сохранить'));
   },
 };

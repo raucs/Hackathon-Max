@@ -51,9 +51,8 @@ export function aiUi({ h, btn, act, get, post, sheet, toast, refresh, render, st
   });
 
   /** Кнопки под конспектом. Чужой материал нейросети не отправляем. */
-  const forMaterial = m => m.mine && m.body && (on() || m.versions > 0) && [h('h2', {}, 'Нейросеть'),
-    h('div', { class: 'row wrap' }, on() && btn('Привести в порядок', tidy(m)), on() && btn('Тест с новыми вопросами', questions(m)),
-      m.versions > 0 && btn('Вернуть прежний текст', act(async () => { await post(`/ai/materials/${m.id}/restore`); await refresh(); toast('Прежний текст вернулся'); }), 'quiet'))];
+  const forMaterial = m => m.mine && m.body && on() && [h('h2', {}, 'Нейросеть'),
+    h('div', { class: 'row wrap' }, btn('Привести в порядок', tidy(m)), btn('Тест с новыми вопросами', questions(m)))];
 
   const forProfile = () => on() && btn(me().ai === 'yes' ? 'Запретить отправку нейросети' : 'Разрешить нейросеть', act(async () => {
     if (me().ai !== 'yes') await allow();

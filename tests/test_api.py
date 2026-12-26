@@ -368,3 +368,27 @@ def test_author_deletes_but_readers_keep(c):
     db = connect()
     assert not db.execute("SELECT 1 FROM materials WHERE id=?", (mid,)).fetchone()
     db.close()
+
+
+def test_edited_text_can_be_returned(c):
+    u = demo(c)
+    texts = [f"Импульс это произведение массы тела на его скорость. Правка номер {i}." for i in range(8)]
+    note = {"subject": "Физика", "title": "Импульс"}
+    url = f"/api/materials/{c.post('/api/materials', json={**note, 'body': texts[0]}, headers=u).json()['id']}"
+    back = url.replace("/api/", "/api/ai/") + "/restore"
+    seen = lambda: (lambda m: (m["title"], m["body"], m["versions"]))(c.get(url, headers=u).json())  # noqa: E731
+    c.patch(url, json={**note, "title": "Импульс тела", "body": texts[0]}, headers=u)
+    assert seen() == ("Импульс тела", texts[0], 0)  # сменилось только название
+    c.patch(url, json={**note, "body": texts[1]}, headers=u)
+    c.post("/api/materials/upload", data={"subject": "Физика", "material_id": url.rsplit("/", 1)[1]},
+           files={"files": ("доп.txt", ("Закон сохранения импульса. " * 3).encode())}, headers=u)
+    assert "Закон сохранения" in seen()[1] and seen()[2] == 2
+    assert c.post(back, headers=u).status_code == 200 and seen()[1:] == (texts[1], 1)
+    c.post(back, headers=u)
+    assert seen()[1:] == (texts[0], 0) and c.post(back, headers=u).status_code == 409
+    for text in texts[1:]:  # хранится самый первый текст и четыре последних
+        c.patch(url, json={**note, "body": text}, headers=u)
+    assert seen()[2] == 5
+    for _ in range(5):
+        c.post(back, headers=u)
+    assert seen()[1] == texts[0]

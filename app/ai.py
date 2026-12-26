@@ -73,6 +73,15 @@ def own(db, u, mid: int):
     return m
 
 
+def replace_body(db, m, body: str) -> None:
+    """Новый текст конспекта, а прежний откладывается, чтобы его можно было вернуть. Вызывать внутри tx."""
+    if body == m["body"]:
+        return
+    old = [*json.loads(m["versions"]), *([m["body"]] if m["body"] else [])]
+    old = old[:1] + old[1:][-4:]  # самый первый текст студента храним всегда
+    db.execute("UPDATE materials SET body=?, versions=?, ai_questions='[]' WHERE id=?", (body, json.dumps(old, ensure_ascii=False), m["id"]))
+
+
 def save_questions(db, m, found: list[dict]) -> None:
     # пока модель думала, текст могли изменить: цитаты от прежнего текста не годятся
     db.execute("UPDATE materials SET ai_questions=? WHERE id=? AND body=?", (json.dumps(found, ensure_ascii=False), m["id"], m["body"]))
@@ -152,10 +161,7 @@ def tidy(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
 @router.post("/materials/{mid}/apply")
 def apply(mid: int, x: Body, jobs: BackgroundTasks, u=Depends(auth.current_user), db=Depends(get_db)):
     with tx(db):
-        m = own(db, u, mid)
-        old = [*json.loads(m["versions"]), m["body"]]
-        old = old[:1] + old[1:][-4:]  # самый первый текст студента храним всегда
-        db.execute("UPDATE materials SET body=?, versions=?, ai_questions='[]' WHERE id=?", (x.body, json.dumps(old, ensure_ascii=False), mid))
+        replace_body(db, own(db, u, mid), x.body)
     later(jobs, u, [mid])
     return {}
 

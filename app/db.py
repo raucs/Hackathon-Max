@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS materials(
   id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
   code TEXT NOT NULL UNIQUE, subject TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL,
   body TEXT NOT NULL, ai_questions TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL,
-  versions TEXT NOT NULL DEFAULT '[]');  -- прежние тексты, чтобы вернуть своё после правки нейросетью
+  versions TEXT NOT NULL DEFAULT '[]');  -- прежние тексты, чтобы вернуть своё после правки
 -- Счётчик запросов к нейросети. Без внешнего ключа: удаление профиля не должно обнулять общий лимит
 CREATE TABLE IF NOT EXISTS ai_use(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, demo INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ai_use_at ON ai_use(at);
