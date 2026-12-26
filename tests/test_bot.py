@@ -198,7 +198,8 @@ def test_private_answers(c, max_api):
     assert LINK in str(say(c, max_api, "чат"))
 
 
-def test_group_chat(c, max_api):
+def test_group_chat(c, max_api, monkeypatch):
+    monkeypatch.setattr(main, "defences", lambda u: [{"subject": "Физика", "teachers": ["Иванова А.И."]}])
     owner = head(account(c, 60).json()["token"])
     assert say(c, max_api, "всем привет", chat=CHAT) is None
     assert say(c, max_api, "/чужая", chat=CHAT) is None

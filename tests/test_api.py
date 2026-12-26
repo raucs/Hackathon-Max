@@ -238,14 +238,32 @@ def test_delete_me(c):
 
 def test_reception_only_for_labs_and_practice(c, monkeypatch):
     """Записываются на защиту практик и лабораторных, на лекцию нельзя."""
-    lesson = lambda subject, kind: {"subject": subject, "kind": kind, "teacher": "", "sub": 0}  # noqa: E731
+    lesson = lambda subject, kind: {"subject": subject, "kind": kind, "teacher": "Петров П.П.", "sub": 0}  # noqa: E731
     plan = [lesson("Физика", "Лекция"), lesson("История", "Лекция"), lesson("Физика", "Практическое занятие"), lesson("Сети", "Лабораторная работа")]
     monkeypatch.setattr(split, "semester", lambda grp: (plan, True))
     monkeypatch.setattr(split, "defended", REAL_DEFENDED)
-    u = demo(c)
-    new = lambda subject: c.post("/api/receptions", headers=u, json={"teacher": "Петров П.П.", "subject": subject, "room": "1-1", "minutes": 60}).status_code  # noqa: E731
-    assert c.get("/api/receptions/subjects", headers=u).json() == ["Сети", "Физика"]
-    assert [new(x) for x in ("История", "Выдуманный", "Физика", "Сети")] == [409, 409, 200, 200]
+    room = c.get("/api/me", headers=demo(c)).json()["room"]
+    who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
+    new = lambda u, subject, name="Петров П.П.": c.post("/api/receptions", headers=u, json={"teacher": name, "subject": subject, "room": "1-1", "minutes": 60})  # noqa: E731
+    elder, teacher, student = who("s102"), who("t1"), who("s101")
+    assert [x["subject"] for x in c.get("/api/receptions/subjects", headers=elder).json()] == ["Сети", "Физика"]
+    for u in (elder, teacher):
+        assert [new(u, x).status_code for x in ("История", "Выдуманный", "Физика", "Сети")] == [409, 409, 200, 200]
+    # обычный студент очередь не открывает, староста не может вписать чужое имя, а при недоступном расписании ждёт преподавателя
+    assert new(student, "Физика").status_code == 403 and c.get("/api/receptions/subjects", headers=student).status_code == 403
+    assert new(elder, "Физика", "Мельников М.М.").status_code == 409
+    code = new(elder, "Физика").json()["code"]
+    assert c.get("/api/receptions/" + code, headers=student).json()["by_teacher"] is False
+    assert c.post(f"/api/receptions/{code}/join", json={}, headers=student).status_code == 200
+    monkeypatch.setattr(split, "defended", lambda grp: None)
+    assert new(elder, "Физика").status_code == 503 and new(teacher, "Физика").status_code == 200
+    # очередь, которую студент открыл до этого правила, закрывается при запуске, остальные остаются
+    db = connect()
+    db.execute("UPDATE receptions SET host_id=(SELECT id FROM users WHERE space=? AND person='s101') WHERE code=?", (room, code))
+    main.close_foreign_queues(db)
+    db.close()
+    left = c.get("/api/receptions", headers=student).json()
+    assert code not in [r["code"] for r in left] and any(r["by_teacher"] for r in left) and any(not r["by_teacher"] for r in left)
 
 
 def test_demo_is_filled(c):

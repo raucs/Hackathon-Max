@@ -36,6 +36,7 @@ async def lifespan(_: FastAPI):
     rating.init()
     db = connect()
     files.sweep(db)
+    close_foreign_queues(db)
     db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
     asyncio.get_running_loop().run_in_executor(None, split.warm, [config.MOODLE_GROUP, *univer.groups()])
@@ -944,28 +945,55 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
              "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
 
 
-@app.get("/api/receptions/subjects")
-def reception_subjects(u=Depends(auth.current_user)):
-    """Из чего выбирать предмет приёма. Преподавателю сначала его собственные. null: расписание недоступно, предмет вписывают."""
+def opener(u=Depends(auth.current_user)):
+    """Приём открывает сам преподаватель или староста группы. Остальные только записываются."""
+    if u["role"] != "teacher" and not split.is_elder(u):
+        raise HTTPException(403, "Приём открывает преподаватель или староста группы")
+    return u
+
+
+def defences(u) -> list[dict] | None:
+    """Предметы с практиками и лабораторными и кто их ведёт. None: расписание недоступно."""
     found = split.defended(u["grp"]) if u["grp"] else None
-    if found and u["role"] == "teacher":
-        lessons = univer.assign(u, split.semester(u["grp"])[0])
+    if found is None:
+        return None
+    lessons = [x for x in univer.assign(u, split.semester(u["grp"])[0]) if split.is_defended(x)]
+    if u["role"] == "teacher":
         found = [s for s in found if any(x["subject"] == s and univer.owns(u, x) for x in lessons)] or found
-    return found
+    return [{"subject": s, "teachers": sorted({x["teacher"] for x in lessons if x["subject"] == s and x["teacher"]})} for s in found]
+
+
+def close_foreign_queues(db) -> None:
+    """Очереди, которые раньше мог открыть любой студент от имени преподавателя, закрываем при запуске."""
+    for r in db.execute("SELECT r.id, u.* FROM receptions r JOIN users u ON u.id=r.host_id WHERE r.state<>'done' AND r.by_teacher=0").fetchall():
+        if not split.is_elder(r):
+            db.execute("UPDATE receptions SET state='done' WHERE id=?", (r[0],))
+
+
+@app.get("/api/receptions/subjects")
+def reception_subjects(u=Depends(opener)):
+    """Из чего выбирать предмет и преподавателя. null: расписание недоступно, преподаватель вписывает предмет сам."""
+    return defences(u)
 
 
 @app.post("/api/receptions")
-def create_reception(x: NewReception, u=Depends(auth.current_user), db=Depends(get_db)):
+def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
     grp = x.grp or u["grp"]
     if u["role"] == "teacher":  # назваться другим преподавателем нельзя
         x.teacher = u["name"] if u["space"] != "real" else u["person"]
     if not grp:
         raise HTTPException(409, "Сначала выберите группу")
     if u["role"] != "teacher" and grp != u["grp"]:
-        raise HTTPException(403, "Студент открывает приём только для своей группы")
+        raise HTTPException(403, "Староста открывает приём только для своей группы")
     allowed = split.defended(grp)
     if allowed is not None and x.subject.strip() not in allowed:
         raise HTTPException(409, "Записываются только на защиту практик и лабораторных, а по этому предмету их нет в расписании группы")
+    if u["role"] != "teacher":  # имя преподавателя староста выбирает из расписания, вписать любое нельзя
+        known = defences(u)
+        if known is None:
+            raise HTTPException(503, "Расписание сейчас недоступно, поэтому приём может открыть только преподаватель")
+        if not any(d["subject"] == x.subject.strip() and x.teacher.strip() in d["teachers"] for d in known):
+            raise HTTPException(409, "По расписанию этот преподаватель не ведёт у группы практики или лабораторные по этому предмету")
     with tx(db):
         active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
                             (u["id"], now())).fetchone()["c"]
