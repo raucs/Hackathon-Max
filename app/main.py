@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -35,9 +35,12 @@ async def lifespan(_: FastAPI):
     chats.init()
     split.init()
     rating.init()
+    alerts.init()
     db = connect()
     files.sweep(db)
     close_foreign_queues(db)
+    for r in db.execute("SELECT DISTINCT space FROM users WHERE space<>'real'").fetchall():
+        seed_chats(db, r["space"])
     db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
     asyncio.get_running_loop().run_in_executor(None, split.warm, [config.MOODLE_GROUP, *univer.groups()])
@@ -61,6 +64,7 @@ app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_ur
 app.include_router(chats.router)
 app.include_router(split.router)
 app.include_router(rating.router)
+app.include_router(alerts.router)
 app.include_router(bot.router)
 app.include_router(ai.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
@@ -305,9 +309,15 @@ def seed_demo(db, space: str) -> None:
                    (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
     seed_queue(db, space)
     seed_notices(db, space)
-    # ссылка пустая: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
-    db.execute("INSERT INTO group_chats(space,grp,title,created_at) VALUES(?,?,?,?)",
-               (space, demo.GROUP, "Чат " + demo.GROUP.rsplit("-", 2)[0], now()))
+    # ссылки пустые: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
+    seed_chats(db, space)
+
+
+def seed_chats(db, space: str) -> None:
+    """По чату на каждую группу демо. Уже заведённые не трогаем: при запуске так же дополняются старые комнаты."""
+    for grp in univer.groups():
+        if not db.execute("SELECT 1 FROM group_chats WHERE space=? AND grp=?", (space, grp)).fetchone():
+            db.execute("INSERT INTO group_chats(space,grp,title,created_at) VALUES(?,?,?,?)", (space, grp, "Чат " + grp.rsplit("-", 2)[0], now()))
 
 
 def seed_notices(db, space: str) -> None:

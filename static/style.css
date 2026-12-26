@@ -134,6 +134,14 @@ details>div{padding-bottom:18px}
 .alert .count b{display:block;font-size:1.625rem;font-weight:800;line-height:1}
 .alert:active{background:#F2E000}
 .alert+.alert{border-top:1px solid #d9ca00}
+.alert.call,.alert.call:active{background:#E8F0FA}.alert.call.down,.alert.call.down:active{background:#FBE9E7}.alert.call.up,.alert.call.up:active{background:#E4F4EA}
+.alert.call+.alert.call{border-top:0;margin-top:-6px}
+.alert.call svg{flex:none;color:var(--blue)}.alert.call.down svg{color:var(--red)}.alert.call.up svg{color:var(--green)}
+.alert.call .icon{color:var(--ink)}
+.readies{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ready{min-height:52px;padding:8px 12px;border-radius:10px;text-align:left;font-weight:600;line-height:1.25;background:#E4F4EA}
+.ready.down{background:#FBE9E7}
+.ready[aria-pressed=true]{outline:2px solid var(--blue)}
 .rail{display:grid;gap:14px;margin-top:0}
 .rail:empty{display:none}
 .rail>*,.today>*{min-width:0}

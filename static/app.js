@@ -4,6 +4,7 @@ import { drawWeb } from './web.js';
 import { chatsUi } from './chats.js';
 import { splitUi } from './split.js';
 import { ratingUi } from './rating.js';
+import { alertsUi } from './alerts.js';
 import { aiUi } from './ai.js';
 
 // ---------- основа ----------
@@ -117,8 +118,8 @@ function sheet(title, ...body) {
   d.showModal();
   return d;
 }
-function ask(title, text, yes, fn) {
-  const d = sheet(title, h('p', {}, text), btn(yes, act(async () => { await fn(); d.close(); }), 'danger'));
+function ask(title, text, yes, fn, look = 'danger') {
+  const d = sheet(title, h('p', {}, text), btn(yes, act(async () => { await fn(); d.close(); }), look));
 }
 async function shareLink(text, path) {
   const url = new URL(path, location.origin).href;
@@ -151,7 +152,7 @@ function go(name, args = {}, replace = false) {
 const back = () => history.state?.depth ? history.back() : go('today', {}, true);
 window.addEventListener('popstate', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); show(); });
 
-const OFFICE = ['chats', 'directory', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
+const OFFICE = ['chats', 'broadcast', 'directory', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
 async function show() {
   if (me?.office && !OFFICE.includes(history.state?.name)) history.replaceState({ name: 'chats', args: {}, depth: history.state?.depth || 0 }, '');
   const st = history.state || { name: 'today', args: {} };
@@ -191,7 +192,7 @@ function chrome(run) {
   nav.hidden = !me || ['welcome', 'link'].includes(run.name);
   nav.classList.toggle('deep', !tab); // на телефоне вложенные экраны без нижней панели
   $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.office ? 'Администратор' : me?.grp || '')));
-  nav.querySelectorAll('[data-tab]').forEach(b => { b.hidden = b.dataset.tab !== 'directory' && ['chats', 'profile'].includes(b.dataset.tab) !== !!me?.office; });
+  nav.querySelectorAll('[data-tab]').forEach(b => { b.hidden = b.dataset.tab !== 'directory' && ['chats', 'broadcast', 'profile'].includes(b.dataset.tab) !== !!me?.office; });
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
   demo.hidden = !me?.demo;
@@ -347,7 +348,7 @@ screens.profile = {
     const save = async body => { await api('PATCH', '/me', body); await refresh(); };
     const name = h('input', { value: u.name, maxlength: 80, required: true });
     return h('div', { class: 'stack' }, u.grp && !u.office && backBtn(), h('h1', {}, u.grp || u.office ? 'Профиль' : 'Выберите группу'),
-      u.office ? h('p', {}, 'Администратор: ведёт список чатов групп.') : u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
+      u.office ? h('p', {}, 'Администратор: ведёт список чатов и пишет всем группам.') : u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
         subPicker(u.subgroup, v => save({ subgroup: v })),
         !u.fixed.includes('group') && btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
         : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
@@ -361,7 +362,7 @@ screens.profile = {
       !u.demo && u.office && btn('Я ещё и студент, выбрать группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); })); }),
       u.grp && !u.office && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
       u.grp && !u.office && u.role === 'student' && btn('Рейтинг по тестам', () => go('rating')),
-      u.admin && !u.office && btn('Чаты групп', () => go('chats')),
+      u.admin && !u.office && [btn('Чаты групп', () => go('chats')), btn('Сообщение всем группам', () => go('broadcast'))],
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
       !u.demo && max.inMax && testBtn(),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
@@ -384,6 +385,8 @@ screens.split = split.screen;
 const rating = ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, tabs, plural });
 rating.onQuiz(() => startQuiz({}));
 screens.rating = rating.screen;
+const alerts = alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refresh, backBtn, when: ts => when(ts), me: () => me });
+screens.broadcast = alerts.screen;
 const ai = aiUi({ h, btn, act, get, post, sheet, toast, refresh, render: (...a) => render(...a), startQuiz: x => startQuiz(x), cfg: () => cfg, me: () => me });
 
 // ---------- расписание ----------
@@ -396,17 +399,17 @@ screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
-    const [s, live, g, notes, groupChat] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')).catch(e => {
+    const [s, live, g, notes, groupChat, calls] = await Promise.all([get('/schedule' + (day ? '?day=' + day : '')).catch(e => {
       if (e.status !== 503 && e.status !== 404) throw e;
       return { missing: e.message, wrong: e.status === 404 }; // без расписания остальное на экране работает
-    }), get('/receptions'), get('/graph'), get('/notices'), get('/chat')]);
+    }), get('/receptions'), get('/graph'), get('/notices'), get('/chat'), get('/alerts')]);
     const d = await directory();
     if (!s.missing && s.today >= s.from && s.today <= s.to) nearby = s.lessons;
-    return { s, live, notes, groupChat, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
+    return { s, live, notes, groupChat, calls, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
   },
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
-    const { s, live, gaps, notes, groupChat, d: dirs } = data, teacher = me.role === 'teacher';
+    const { s, live, gaps, notes, groupChat, calls, d: dirs } = data, teacher = me.role === 'teacher';
     const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
     return [
       h('section', { class: 'hero' }, h('header', { class: 'top' }, me.groups.length > 1
@@ -416,9 +419,9 @@ screens.today = {
         round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
         round('user', 'Профиль', () => go('profile'))),
       s.missing ? h('div', { class: 'next' }, h('span', { class: 'what' }, 'Расписания пока нет')) : upcoming(s, dirs)),
-      h('div', { class: 'today' }, h('div', { class: 'rail' }, live.length > 0 && h('section', {}, live.map(liveRow)), chat.button(groupChat),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', {}, live.map(liveRow)), chat.button(groupChat),
         !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
-        !teacher && notes.length > unread.length && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
+        !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
         teacher && btn([icon('write'), 'Написать группе'], () => go('notices'), 'wide'),
         gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
       h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args))),
@@ -573,10 +576,10 @@ const noticeRow = (n, note, button) => h('div', { class: 'item' }, h('div', { cl
 const inbox = list => list.map(n => noticeRow(n, `${n.author}, ${when(n.created_at)}${n.to_name ? ', лично вам' : ''}`,
   !n.read && h('button', { type: 'button', class: 'icon yes', onclick: act(async () => { await post(`/notices/${n.id}/read`); await refresh(); }) }, 'Понятно')));
 screens.notices = {
-  load: async () => ({ people: me.role === 'teacher' ? await get('/notices/people') : null, list: await get('/notices') }),
-  view({ people, list }) {
+  load: async () => ({ people: me.role === 'teacher' ? await get('/notices/people') : null, list: await get('/notices'), calls: await get('/alerts') }),
+  view({ people, list, calls }) {
     const head = [backBtn(), h('h1', {}, 'Объявления'), h('p', { class: 'soft' }, me.grp)];
-    if (!people) return h('div', { class: 'stack' }, head, list.length ? h('div', { class: 'list' }, inbox(list)) : h('p', {}, 'Пока ничего не писали.'));
+    if (!people) return h('div', { class: 'stack' }, head, list.length ? h('div', { class: 'list' }, inbox(list)) : h('p', {}, 'Преподаватели пока ничего не писали.'), alerts.past(calls));
     const text = h('textarea', { maxlength: 500, minlength: 3, required: true, class: 'short' });
     const files = h('input', { type: 'file', multiple: true });
     const subs = [...new Set(people.map(p => p.subgroup).filter(Boolean))].sort();
@@ -595,7 +598,7 @@ screens.notices = {
       h('p', { class: 'small soft' }, 'Студенты увидят объявление на экране «Сегодня». Уведомление на телефон не приходит.'), h('button', { class: 'btn main' }, 'Отправить')),
       list.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, list.map(n => noticeRow(n,
         `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${when(n.created_at)}, прочитали: ${n.seen}`,
-        h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', n.files.length ? 'Студенты перестанут видеть его и файлы.' : 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить'))))]);
+        h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', n.files.length ? 'Студенты перестанут видеть его и файлы.' : 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить'))))], alerts.past(calls));
   },
 };
 
@@ -1042,8 +1045,8 @@ screens.directory = {
 const tel = p => { const n = p.replace(/\D/g, '').replace(/^8?8332/, ''); return '8332' + n; };
 
 // ---------- запуск ----------
-$('#nav').append(h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), 'ВятГУру'), ...[['today', 'Сегодня'], ['graph', 'Граф'], ['receptions', 'Приём'], ['chats', 'Чаты'], ['directory', 'Справка'], ['profile', 'Профиль']].map(([tab, text]) =>
-  h('button', { type: 'button', 'data-tab': tab, onclick: () => go(tab, {}, true) }, icon({ chats: 'receptions', profile: 'user' }[tab] || tab), text)),
+$('#nav').append(h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), 'ВятГУру'), ...[['today', 'Сегодня'], ['graph', 'Граф'], ['receptions', 'Приём'], ['chats', 'Чаты'], ['broadcast', 'Всем'], ['directory', 'Справка'], ['profile', 'Профиль']].map(([tab, text]) =>
+  h('button', { type: 'button', 'data-tab': tab, onclick: () => go(tab, {}, true) }, icon({ chats: 'receptions', broadcast: 'bell', profile: 'user' }[tab] || tab), text)),
 h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profile') }));
 
 (async () => {
