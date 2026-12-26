@@ -3,7 +3,7 @@
 // всё написано заново на Cytoscape.js (лицензия MIT, файл cytoscape-LICENSE.txt).
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const FONT = 'Onest, system-ui, sans-serif', PACK = 8, FOUND = 40;
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const calm = matchMedia('(prefers-reduced-motion: reduce)'), touch = matchMedia('(pointer: coarse)');
 const LINE = '#D5D9DF', DOT = '#565C66', PALE = '#A3A9B3', BLUE = '#0050B2';
 
 /** Папки и лекции одним деревом. Месяцы только там, где дата известна, остальные лекции по порядку. */
@@ -25,9 +25,10 @@ function grow(nodes, { terms, subject }) {
       add(id, parent, `${MONTHS[m.slice(5) - 1]} ${m.slice(0, 4)}`, { folder: 'group', subject: s });
       dated.filter(n => n.day.startsWith(m)).forEach(n => leaf(n, id));
     }
-    if (rest.length <= PACK + 2) return rest.forEach(n => leaf(n, parent));
-    for (let i = 0; i < rest.length; i += PACK) {
-      const part = rest.slice(i, i + PACK), id = `g:${s}|${i}`;
+    if (rest.length <= PACK) return rest.forEach(n => leaf(n, parent));
+    const size = Math.ceil(rest.length / Math.ceil(rest.length / PACK)); // группы ровные, без хвоста из одной лекции
+    for (let i = 0; i < rest.length; i += size) {
+      const part = rest.slice(i, i + size), id = `g:${s}|${i}`;
       add(id, parent, part.length > 1 ? `Лекции ${i + 1}–${i + part.length}` : `Лекция ${i + 1}`, { folder: 'group', subject: s });
       part.forEach(n => leaf(n, id));
     }
@@ -57,19 +58,20 @@ function grow(nodes, { terms, subject }) {
 }
 
 const pen = document.createElement('canvas').getContext('2d');
-/** Подпись в несколько строк и место, которое она займёт. */
+/** Подпись в несколько строк и место, которое она займёт. Полностью название видно у темы под курсором. */
 function caption(n) {
-  const loud = n.folder, size = n.folder === 'root' ? 13 : loud ? 11 : 12, room = loud ? 124 : 112, lines = [''];
+  const loud = n.folder, size = n.folder === 'root' ? 13 : loud ? 11 : 12, room = loud ? 124 : 116, max = loud ? 4 : 2;
   pen.font = `${loud ? 600 : 500} ${size}px ${FONT}`;
+  const wide = t => pen.measureText(t).width, lines = [''];
   for (const w of (loud ? n.title.toUpperCase() : n.title).split(' ')) {
-    if (lines.at(-1) && pen.measureText(lines.at(-1) + ' ' + w).width > room) lines.push(w);
+    if (lines.at(-1) && wide(lines.at(-1) + ' ' + w) > room) lines.push(w);
     else lines[lines.length - 1] = (lines.at(-1) + ' ' + w).trim();
   }
-  const max = loud ? 4 : 3;
-  if (lines.length > max) { lines.length = max; lines[max - 1] += '…'; }
+  n.full = lines.join('\n');
+  if (lines.length > max) { lines.length = max; lines[max - 1] = lines[max - 1].replace(/[\s.,:;–-]+$/, '') + '…'; }
   n.r = { root: 8, term: 7, subject: 6.5, part: 6, group: 5 }[n.folder] || 5;
   n.size = size; n.text = lines.join('\n');
-  n.w = Math.max(...lines.map(t => pen.measureText(t).width)) + 6; n.h = lines.length * size * 1.2 + 3;
+  n.w = Math.max(...lines.map(wide)) + 6; n.h = lines.length * size * 1.2 + 3;
 }
 
 const saved = new Map(); // состояние каждой карты: раскрытое, места, закреплённое. Обновление экрана его не сбрасывает
@@ -84,7 +86,7 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
   if (first) saved.set(key, { open: new Set(['root', ...(small ? [...all.values()].filter(n => n.folder).map(n => n.id) : [])]), extra: new Set(), hidden: new Set(), pins: new Map(), at: new Map(), layout });
   const st = saved.get(key);
   const lecture = id => (id == null ? null : 'm' + id);
-  let pick = selected == null ? null : lecture(selected), cy = null, map = null, gone = false;
+  let pick = selected == null ? null : lecture(selected), cy = null, map = null, gone = false, over = null, leaving = 0, wheel = null, settle = 0;
   if (pick && all.has(pick)) for (let p = all.get(pick).parent; p; p = all.get(p).parent) st.open.add(p); // тема, к которой пришли, видна сразу
 
   /** Что сейчас на экране. Вместе с найденным показываем путь к нему. */
@@ -105,45 +107,48 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
 
   // ---------- раскладки ----------
   const W = () => box.clientWidth, H = () => box.clientHeight;
-  /** Лучи от центра: пружины к родителю, расталкивание, затем подписи раздвигаются, чтобы не накрывать друг друга. */
+  /**
+   * Лучи от центра. У каждой ветки свой сектор: раскрытая получает больше места и отъезжает от центра, пока не перестанет
+   * задевать соседей. Раскладка зависит только от раскрытого, поэтому картинка не запутывается со временем.
+   */
   function rays(list) {
-    const shown = new Map(list.map(n => [n.id, n])), kids = n => n.kids.filter(k => shown.has(k.id));
-    const tall = Math.max(0.75, Math.min(1.4, (H() - inset().top - inset().bottom) / Math.max(1, W() - inset().right))); // лучи тянутся по форме экрана
-    const sx = 1 / tall, sy = tall, pos = new Map(), fixed = new Set(['root', ...st.pins.keys()]);
-    for (const n of list) {
-      const was = st.pins.get(n.id) || st.at.get(n.id), p = pos.get(n.parent);
-      if (was) { pos.set(n.id, { ...was }); continue; }
-      if (!p) { pos.set(n.id, { x: 0, y: 0 }); continue; }
-      const own = kids(shown.get(n.parent)), i = own.indexOf(n), far = 80 + own.length * 5, up = pos.get(shown.get(n.parent).parent);
-      const a = up ? Math.atan2(p.y - up.y, p.x - up.x) + (i - (own.length - 1) / 2) * Math.min(0.75, 4.4 / own.length) : -Math.PI / 2 + (i + (tall > 1 && own.length > 2 && own.length % 2 === 0 ? 0.5 : 0)) / own.length * Math.PI * 2; // на высоком экране лучи уходят по диагонали
-      pos.set(n.id, { x: p.x + Math.cos(a) * far * (up ? 1 : sx * 1.3), y: p.y + Math.sin(a) * far * (up ? 1 : sy * 1.3) });
-    }
-    const spread = n => { const k = kids(n).length; return k ? 34 + Math.sqrt(k) * 36 : 0; };
-    const push = (n, x, y) => { if (!fixed.has(n.id)) { const p = pos.get(n.id); p.x += x; p.y += y; } };
-    const rounds = list.length > 160 ? 120 : 240;
-    for (let t = 0; t < rounds + 60; t++) {
-      const heat = Math.max(0, 1 - t / rounds);
-      if (heat) for (const n of list) {
-        const up = shown.get(n.parent);
-        if (!up) continue;
-        const a = pos.get(up.id), b = pos.get(n.id), k = [sx, sy];
-        const dx = (b.x - a.x) / k[0] || 0.1, dy = (b.y - a.y) / k[1] || 0.1, d = Math.hypot(dx, dy);
-        const need = (up.id === 'root' ? (W() < 700 ? 104 : 118) : W() < 700 ? 66 : 76) + spread(n), f = (need - d) / d * 0.16;
-        push(n, dx * f * k[0], dy * f * k[1]);
-        if (!fixed.has(up.id)) push(up, -dx * f * 0.12, -dy * f * 0.12);
+    const shown = new Set(list.map(n => n.id)), kids = n => n.kids.filter(k => shown.has(k.id));
+    const tall = Math.sqrt(Math.max(0.6, Math.min(1.5, (H() - inset().top - inset().bottom) / Math.max(1, W() - inset().right)))), kx = 1 / tall, ky = tall; // лучи тянутся по форме экрана
+    const box = n => [-n.w / 2, -n.r, n.w / 2, n.r + n.h];
+    const clash = (a, b, x, y, gap) => a.some(p => b.some(q => p[0] + x < q[2] + gap && p[2] + x > q[0] - gap && p[1] + y < q[3] + gap && p[3] + y > q[1] - gap));
+    /** Ветка вокруг своего узла: места детей и занятые прямоугольники, всё относительно узла. */
+    function branch(n, out) {
+      const own = kids(n), at = new Map([[n.id, { x: 0, y: 0 }]]);
+      let taken = [box(n)];
+      if (!own.length) return { at, taken };
+      const top = out == null, weight = k => { const c = kids(k).length; return c ? (top ? 1.6 + c * 0.32 : 1.6 + c * 0.2) : 1; };
+      const total = own.reduce((sum, k) => sum + weight(k), 0), arc = top ? Math.PI * 2 : Math.min(Math.PI * 2 - 0.9, total * 0.62);
+      let from = top ? 0 : out - arc / 2;
+      const angles = own.map(k => { const w = arc * weight(k) / total, a = from + w / 2; from += w; return a; });
+      if (top) { // раскрытая ветка остаётся там, где на неё нажали
+        const even = i => -Math.PI / 2 + (i + (own.length % 2 ? 0 : 0.5)) / own.length * Math.PI * 2, i = Math.max(0, own.findIndex(k => kids(k).length)), turn = even(i) - angles[i];
+        angles.forEach((_, j) => { angles[j] += turn; });
       }
-      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-        const n = list[i], m = list[j], a = pos.get(n.id), b = pos.get(m.id);
-        let dx = b.x - a.x, dy = b.y - a.y;
-        if (!dx && !dy) dx = 0.5;
-        if (heat) { const d2 = dx * dx + dy * dy + 40; if (d2 < 90000) { const f = (n.parent === 'root' && m.parent === 'root' ? 60000 : 2400) * heat / d2 / Math.sqrt(d2); push(n, -dx * f * sx, -dy * f * sy); push(m, dx * f * sx, dy * f * sy); } } // предметы держатся дальше друг от друга, чем лекции
-        // точка вместе с подписью занимает прямоугольник
-        const ox = (n.w + m.w) / 2 + 8 - Math.abs(dx), top = Math.max(a.y - n.r, b.y - m.r), low = Math.min(a.y + n.r + n.h, b.y + m.r + m.h), oy = low - top + 9;
-        if (ox <= 0 || oy <= 0) continue;
-        const s = heat ? 0.25 : 0.5;
-        if (ox < oy) { const d = Math.sign(dx || 1) * ox * s; push(n, -d, 0); push(m, d, 0); } else { const d = Math.sign(dy || 1) * oy * s; push(n, 0, -d); push(m, 0, d); }
+      const parts = own.map((k, i) => ({ k, a: angles[i], big: kids(k).length > 0, ...branch(k, angles[i]) }));
+      const spot = (p, d) => [Math.cos(p.a) * d * kx, Math.sin(p.a) * d * ky];
+      // сначала свёрнутые, все на одном расстоянии, самом близком, при котором подписи не задевают друг друга
+      const plain = parts.filter(p => !p.big);
+      let ring = top ? 96 : 62;
+      for (; ring < 900; ring += 6) {
+        const boxes = [...taken];
+        if (plain.every(p => { const [x, y] = spot(p, ring); if (clash(p.taken, boxes, x, y, 5)) return false; boxes.push(...p.taken.map(b => [b[0] + x, b[1] + y, b[2] + x, b[3] + y])); return true; })) { taken = boxes; break; }
       }
+      for (const p of plain) { const [x, y] = spot(p, ring); at.set(p.k.id, { x, y }); }
+      for (const p of parts.filter(p => p.big)) {
+        let d = ring, x, y;
+        do { d += 10; [x, y] = spot(p, d); } while (d < 4000 && clash(p.taken, taken, x, y, 14));
+        for (const [id, q] of p.at) at.set(id, { x: q.x + x, y: q.y + y });
+        taken.push(...p.taken.map(b => [b[0] + x, b[1] + y, b[2] + x, b[3] + y]));
+      }
+      return { at, taken };
     }
+    const pos = branch(all.get('root'), null).at;
+    for (const [id, p] of st.pins) if (pos.has(id)) pos.set(id, { ...p });
     return pos;
   }
   /** Дерево слева направо: столбец на каждый уровень. */
@@ -181,7 +186,8 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
     const i = inset(), w = W() - i.right - 20, h = Math.max(120, H() - i.top - i.bottom - 12);
     const zoom = Math.max(least, Math.min(W() < 700 ? 1.15 : 1.35, w / (x1 - x0), h / (y1 - y0)));
     const pan = { x: 10 + w / 2 - (x0 + x1) / 2 * zoom, y: i.top + 6 + h / 2 - (y0 + y1) / 2 * zoom };
-    cy.stop();
+    cy.stop(); wheel = null;
+    if (ids.length >= cy.nodes().length) cy.minZoom(Math.max(0.08, Math.min(zoom, 0.6) * 0.6)); // дальше отдалять незачем
     if (quick || calm.matches) cy.viewport({ zoom, pan }); else cy.animate({ zoom, pan }, { duration: 380, easing: 'ease-out-cubic' });
   }
   const now = () => new Map(cy.nodes().map(n => [n.id(), st.at.get(n.id()) || n.position()]));
@@ -197,9 +203,18 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
     return out.join(' ');
   };
   const gaps = n => n.lecture ? n.lecture.level === 'gap' : n.kids.some(gaps);
-  function links(shown) {
-    return data.links.filter(l => l.kind !== 'course').map(l => ({ l, a: 'm' + l.a, b: 'm' + l.b })).filter(e => shown.has(e.a) && shown.has(e.b));
+  /** Найденные связи узла среди того, что видно. Тема внутри свёрнутой ветки представлена этой веткой. */
+  function ties(id) {
+    const mine = new Set(leaves(all.get(id)).map(m => m.id)), found = new Map();
+    const face = m => { let n = all.get('m' + m); while (n && cy.getElementById(n.id).empty()) n = all.get(n.parent); return n?.id; };
+    for (const l of data.links) {
+      if (l.kind === 'course' || mine.has(l.a) === mine.has(l.b)) continue;
+      const other = face(mine.has(l.a) ? l.b : l.a);
+      if (other && other !== 'root' && other !== id && !inside(other, id) && !inside(id, other)) found.set(other, (found.get(other) || 0) + 1);
+    }
+    return [...found].sort((a, b) => b[1] - a[1]).slice(0, all.get(id).folder ? 5 : 12);
   }
+  const inside = (id, up) => { for (let n = all.get(id); n; n = all.get(n.parent)) if (n.id === up) return true; return false; };
   /** Приводит картинку к состоянию. focus: какую ветку показать крупно. */
   function sync({ quick = false, focus = null, again = false, still = false } = {}) {
     if (!cy) return;
@@ -215,11 +230,12 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
       cy.nodes().filter(n => !shown.has(n.id())).remove();
       for (const n of added) {
         const from = cy.getElementById(n.parent || '');
-        cy.add({ group: 'nodes', data: { id: n.id }, position: { ...(quick || from.empty() ? pos.get(n.id) : from.position()) } });
+        // пальцем двигают весь граф, мышью можно двигать и узел
+        cy.add({ group: 'nodes', data: { id: n.id }, grabbable: !touch.matches, pannable: touch.matches, position: { ...(quick || from.empty() ? pos.get(n.id) : from.position()) } });
       }
       cy.edges().remove();
       for (const n of list) if (n.parent && shown.has(n.parent)) cy.add({ group: 'edges', data: { id: 'e' + n.id, source: n.parent, target: n.id }, classes: 'branch' });
-      for (const e of links(shown)) cy.add({ group: 'edges', data: { id: `l${e.a}-${e.b}`, source: e.a, target: e.b }, classes: 'link' });
+      if (small) for (const l of data.links) if (l.kind !== 'course' && shown.has('m' + l.a) && shown.has('m' + l.b)) cy.add({ group: 'edges', data: { id: `l${l.a}-${l.b}`, source: 'm' + l.a, target: 'm' + l.b }, classes: 'link' });
     });
     dress();
     cy.nodes().forEach(n => {
@@ -227,23 +243,35 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
       if (quick || calm.matches) n.position({ ...pos.get(n.id()) }); else n.animate({ position: { ...pos.get(n.id()) } }, { duration: 380, easing: 'ease-out-cubic' });
     });
     if (!still) {
-      if (focus && shown.has(focus)) frame([focus, ...all.get(focus).kids.map(k => k.id).filter(id => shown.has(id))], pos, quick, 0.55);
+      if (focus && shown.has(focus)) frame(W() >= 700 && list.length <= 30 ? [...shown] : [focus, ...all.get(focus).kids.map(k => k.id).filter(id => shown.has(id))], pos, quick, 0.55);
       else frame([...shown], pos, quick);
     }
     state();
   }
+  /** Подсветка: узел под курсором или выбранная тема, её связи и путь к центру. Остальное бледнеет. */
   function dress() {
+    const lit = over || (pick && all.get(pick)?.lecture ? pick : null);
     cy.batch(() => {
+      cy.edges('.hot').remove();
       cy.nodes().forEach(n => { n.classes(kind(all.get(n.id()))); });
-      const near = new Set();
-      cy.edges('.link').forEach(e => { const hot = e.source().id() === pick || e.target().id() === pick; e.toggleClass('hot', hot); if (hot) { near.add(e.source().id()); near.add(e.target().id()); } });
-      cy.nodes().forEach(n => { n.toggleClass('near', near.has(n.id()) && n.id() !== pick); });
+      cy.edges().removeClass('dim path');
+      if (!lit || lit === 'root' || cy.getElementById(lit).empty()) return;
+      const near = new Set(), own = new Set();
+      for (const [id, count] of ties(lit)) { near.add(id); cy.add({ group: 'edges', data: { id: 'h' + id, source: lit, target: id, count }, classes: 'hot' }); }
+      for (let n = all.get(lit); n; n = all.get(n.parent)) own.add(n.id);
+      cy.nodes().forEach(n => {
+        const id = n.id();
+        if (id === lit) n.addClass('lit'); else if (near.has(id)) n.addClass('near'); else if (!own.has(id) && all.get(id).parent !== lit) n.addClass('dim');
+      });
+      cy.edges('.branch').forEach(e => { e.addClass(own.has(e.target().id()) || e.source().id() === lit ? 'path' : 'dim'); });
+      cy.edges('.link').addClass('dim');
     });
   }
   function state() {
     const n = pick && all.get(pick);
-    onState({ picked: !!n, folder: !!n?.folder, opened: !!n && (n.folder ? st.open.has(n.id) : false), can: !!n && (n.folder ? n.kids.length > 0 : linked(n).length > 0), pinned: st.pins.has(pick), hidden: st.hidden.size, layout: st.layout });
+    onState({ picked: !!n, folder: !!n?.folder, opened: !!n && (n.folder ? st.open.has(n.id) : false), can: !!n && (n.folder ? closed(n) : linked(n).length > 0), shut: n ? !n.folder || st.open.has(n.id) : st.open.size > 1, pinned: st.pins.has(pick), hidden: st.hidden.size, layout: st.layout });
   }
+  const closed = n => n.folder && n.kids.length > 0 && (!st.open.has(n.id) || n.kids.some(k => k.folder && !st.open.has(k.id)));
   const linked = n => n.lecture ? data.links.filter(l => l.kind !== 'course' && (l.a === n.lecture.id || l.b === n.lecture.id)).map(l => 'm' + (l.a === n.lecture.id ? l.b : l.a)).filter(id => all.has(id)) : [];
   function choose(id) {
     pick = id;
@@ -252,10 +280,34 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
     onSelect(!n ? null : n.lecture || { folder: n.folder, title: n.title, subject: n.subject || '', own: leaves(n) });
   }
   const leaves = n => (n.lecture ? [n.lecture] : n.kids.flatMap(leaves));
+  const shut = n => { st.open.delete(n.id); st.extra.delete(n.id); n.kids.forEach(shut); };
   function toggle(id, open = !st.open.has(id)) {
-    if (id === 'root' && !open) { st.open = new Set(['root']); st.extra.clear(); return sync({ again: true }); }
-    if (open) st.open.add(id); else { const shut = n => { st.open.delete(n.id); st.extra.delete(n.id); n.kids.forEach(shut); }; shut(all.get(id)); }
+    if (open) {
+      // открыта одна ветка на каждом уровне, несколько сразу открывает кнопка «Развернуть»
+      if (!small && id !== 'root') { st.extra.clear(); all.get(all.get(id).parent).kids.forEach(k => k.id !== id && shut(k)); }
+      st.open.add(id);
+    } else { shut(all.get(id)); if (id === 'root') st.open.add('root'); }
     sync({ focus: open ? id : null });
+  }
+
+  /** Палец попадает не точно: берём ближайший узел, чья точка или подпись не дальше 24 пикселей (зона не меньше 48). */
+  function nearest({ x, y }) {
+    const z = cy.zoom();
+    let best = null, dist = 24;
+    cy.nodes().forEach(v => {
+      const n = all.get(v.id()), p = v.renderedPosition(), half = n.w / 2 * z;
+      const d = Math.min(Math.hypot(p.x - x, p.y - y), Math.hypot(Math.max(0, Math.abs(p.x - x) - half), Math.max(0, p.y - y, y - p.y - (n.r + n.h) * z)) + 4);
+      if (d < dist) { best = v.id(); dist = d; }
+    });
+    return best;
+  }
+  /** Граф нельзя утащить совсем: если на экране его почти не осталось, он возвращается к краю. */
+  function bringBack() {
+    if (!cy || cy.destroyed() || cy.animated() || wheel) return;
+    const b = cy.nodes().boundingBox({ includeLabels: false }), z = cy.zoom(), p = cy.pan(), i = inset(), m = 70;
+    const x1 = b.x1 * z + p.x, x2 = b.x2 * z + p.x, y1 = b.y1 * z + p.y, y2 = b.y2 * z + p.y, right = W() - i.right, low = H() - i.bottom;
+    const dx = x2 < m ? m - x2 : x1 > right - m ? right - m - x1 : 0, dy = y2 < i.top + m ? i.top + m - y2 : y1 > low - m ? low - m - y1 : 0;
+    if (dx || dy) cy.animate({ panBy: { x: dx, y: dy } }, { duration: 220 });
   }
 
   // ---------- мини-карта ----------
@@ -277,7 +329,7 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
   }
 
   const style = [
-    { selector: 'node', style: { width: n => all.get(n.id()).r * 2, height: n => all.get(n.id()).r * 2, 'background-color': DOT, label: n => all.get(n.id()).text, 'text-wrap': 'wrap', 'text-max-width': 400,
+    { selector: 'node', style: { width: n => all.get(n.id()).r * 2, height: n => all.get(n.id()).r * 2, 'background-color': DOT, label: n => all.get(n.id()).text, 'transition-property': 'opacity', 'transition-duration': '0.15s', 'text-wrap': 'wrap', 'text-max-width': 400,
       'font-family': FONT, 'font-size': n => all.get(n.id()).size, 'font-weight': 500, color: '#2B313B', 'text-valign': 'bottom', 'text-margin-y': 3, 'line-height': 1.15, 'min-zoomed-font-size': 5.5,
       'text-background-color': '#fff', 'text-background-opacity': 0.8, 'text-background-padding': 1, 'overlay-opacity': 0 } },
     { selector: '.root, .term, .part, .subject', style: { 'font-weight': 600, 'background-color': '#3C424C' } },
@@ -290,11 +342,15 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
     { selector: '.strong', style: { 'background-color': '#16804A', width: 15, height: 15 } },
     { selector: '.live', style: { 'underlay-color': '#FFED00', 'underlay-opacity': 1, 'underlay-padding': 6, 'underlay-shape': 'ellipse' } },
     { selector: '.pin', style: { shape: 'diamond', width: 15, height: 15 } },
-    { selector: '.near', style: { color: BLUE } },
     { selector: '.pick', style: { 'background-color': BLUE, color: BLUE, 'font-weight': 700, 'underlay-color': BLUE, 'underlay-opacity': 0.18, 'underlay-padding': 8, 'underlay-shape': 'ellipse', 'z-index': 9 } },
     { selector: 'edge', style: { width: 1, 'line-color': LINE, 'curve-style': 'straight', 'overlay-opacity': 0, events: 'no' } },
-    { selector: '.link', style: { 'line-style': 'dashed', 'line-dash-pattern': [4, 4], 'line-color': '#9DB4D6' } },
-    { selector: '.hot', style: { 'line-style': 'solid', 'line-color': BLUE, width: 1.6, 'z-index': 8 } },
+    { selector: '.leaf', style: { 'min-zoomed-font-size': 6.5 } }, // издалека видны только предметы и группы
+    { selector: '.link', style: { 'line-color': '#9DB4D6', opacity: 0.35 } },
+    { selector: '.dim', style: { opacity: 0.13 } },
+    { selector: 'edge.path', style: { 'line-color': '#8A93A1', width: 1.4 } },
+    { selector: 'edge.hot', style: { 'line-color': BLUE, width: e => Math.min(4, 1.2 + (e.data('count') || 1) * 0.4), opacity: 0.75, 'z-index': 8 } },
+    { selector: 'node.near', style: { color: BLUE, 'min-zoomed-font-size': 0, 'z-index': 9 } },
+    { selector: 'node.lit', style: { label: n => all.get(n.id()).full, color: BLUE, 'font-weight': 700, 'min-zoomed-font-size': 0, 'text-background-opacity': 0.95, 'z-index': 10 } },
   ];
 
   async function start() {
@@ -303,11 +359,15 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
     if (gone || !box.isConnected) return;
     for (const n of all.values()) caption(n); // шрифт загружен, места под подписи считаем точно
     live?.destroy();
-    live = cy = cytoscape({ container: box.firstChild, style, minZoom: 0.12, maxZoom: 3, boxSelectionEnabled: false, autounselectify: true, layout: { name: 'preset' } });
+    live = cy = cytoscape({ container: box.firstChild, style, minZoom: 0.1, maxZoom: 2.6, touchTapThreshold: 14, desktopTapThreshold: 6, boxSelectionEnabled: false, autounselectify: true, layout: { name: 'preset' } });
     map = box.lastChild;
     let last = null, busy = 0;
-    cy.on('tap', 'node', e => { const id = e.target.id(), n = all.get(id); choose(id); if (n.folder && id !== 'root') toggle(id); else if (id === 'root') sync({ again: false }); });
-    cy.on('tap', e => { if (e.target === cy) choose(null); });
+    const tap = id => { over = null; choose(id); if (all.get(id).folder && id !== 'root') toggle(id); else if (id === 'root') sync(); };
+    cy.on('tap', e => { const id = e.target === cy ? nearest(e.renderedPosition) : e.target.isNode() ? e.target.id() : null; if (id) tap(id); else choose(null); });
+    // наведение мышью; на телефоне то же самое делает нажатие на тему
+    cy.on('mouseover', 'node', e => { clearTimeout(leaving); if (!last && over !== e.target.id()) { over = e.target.id(); dress(); } });
+    cy.on('mouseout', 'node', () => { clearTimeout(leaving); leaving = setTimeout(() => { if (over && cy && !cy.destroyed()) { over = null; dress(); } }, 70); });
+    cy.on('free', 'node', () => { last = null; });
     cy.on('grab', 'node', e => { last = { ...e.target.position() }; });
     // за узлом едет вся его ветка
     cy.on('drag', 'node', e => {
@@ -317,6 +377,26 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
       st.at.set(e.target.id(), { ...p }); if (st.pins.has(e.target.id())) st.pins.set(e.target.id(), { ...p }); move(all.get(e.target.id()));
     });
     cy.on('viewport position add remove', () => { busy ||= requestAnimationFrame(() => { busy = 0; if (!gone && cy && !cy.destroyed()) { overview(); st.view = { zoom: cy.zoom(), pan: { ...cy.pan() } }; } }); });
+    // колесо: плавно к нужному масштабу, точка под курсором остаётся на месте
+    box.addEventListener('wheel', ev => {
+      if (!cy || ev.target === map) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const r = box.getBoundingClientRect(), step = Math.max(-140, Math.min(140, ev.deltaY * (ev.deltaMode ? 24 : 1))) * (ev.ctrlKey ? 0.008 : 0.0022);
+      const run = !wheel, limit = z => Math.max(cy.minZoom(), Math.min(cy.maxZoom(), z));
+      wheel = { zoom: limit((wheel?.zoom || cy.zoom()) * Math.exp(-step)), at: { x: ev.clientX - r.left, y: ev.clientY - r.top } };
+      if (!run) return;
+      cy.stop();
+      const go = () => {
+        if (!wheel || cy.destroyed()) return;
+        const z = cy.zoom(), left = Math.log(wheel.zoom / z);
+        cy.zoom({ level: Math.abs(left) < 0.004 ? wheel.zoom : z * Math.exp(left * 0.28), renderedPosition: wheel.at });
+        if (Math.abs(left) < 0.004) wheel = null; else requestAnimationFrame(go);
+      };
+      go();
+    }, { passive: false, capture: true });
+    // жест на графе не достаётся ни странице, ни MAX
+    for (const type of ['touchstart', 'touchmove']) box.firstChild.addEventListener(type, ev => { if (ev.cancelable) ev.preventDefault(); }, { passive: false });
+    cy.on('viewport', () => { clearTimeout(settle); settle = setTimeout(bringBack, 220); });
     const drag = ev => { if (ev.buttons || ev.type === 'pointerdown') { const r = map.getBoundingClientRect(); map.go?.(ev.clientX - r.left, ev.clientY - r.top); } };
     map.addEventListener('pointerdown', ev => { map.setPointerCapture(ev.pointerId); drag(ev); });
     map.addEventListener('pointermove', drag);
@@ -347,6 +427,8 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
       if (!cy) { pick = n; return; }
       if (n && all.has(n) && cy.getElementById(n).empty()) { pick = n; st.extra.add(n); st.hidden.delete(n); sync({ focus: all.get(n).parent }); } else { pick = n; dress(); state(); }
       const v = n && cy.getElementById(n);
+      const mates = v?.nonempty() && W() < 700 ? ties(n).map(t => t[0]) : [], seen = id => { const p = cy.getElementById(id).renderedPosition(); return p.x > 0 && p.x < W() && p.y > inset().top && p.y < H() - inset().bottom; };
+      if (mates.some(id => !seen(id))) return frame([n, ...mates], now(), false, 0.4); // на телефоне отъезжаем, чтобы связи было видно
       if (v?.nonempty()) { // тему не должна закрывать панель
         const p = v.renderedPosition(), i = inset(), dx = Math.max(50 - p.x, 0) + Math.min(W() - i.right - 50 - p.x, 0), dy = Math.max(i.top + 30 - p.y, 0) + Math.min(H() - i.bottom - 50 - p.y, 0);
         if (dx || dy) cy.animate({ panBy: { x: dx, y: dy } }, { duration: 200 });
@@ -361,13 +443,16 @@ export function drawWeb(box, data, { key, terms = [], subject = '', selected = n
     expand() {
       const n = all.get(pick);
       if (!n) return;
-      if (n.folder) return toggle(pick, true);
+      if (n.folder) { // первая кнопка открывает ветку, повторная всё, что в ней ещё закрыто
+        if (st.open.has(n.id)) n.kids.forEach(k => k.folder && st.open.add(k.id)); else st.open.add(n.id);
+        return sync();
+      }
       linked(n).forEach(id => { st.extra.add(id); st.hidden.delete(id); });
       sync();
     },
     collapse() {
       const n = all.get(pick);
-      if (!n) return;
+      if (!n) return toggle('root', false); // ничего не выбрано: сворачиваем всё
       if (n.folder) return toggle(pick, false);
       const before = st.extra.size;
       linked(n).forEach(id => st.extra.delete(id));

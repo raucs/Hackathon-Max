@@ -339,7 +339,7 @@ dialog h2{margin:0;font-size:1.375rem}
 .webtools>*{pointer-events:auto}
 .webtools .groups{display:flex;gap:6px}
 .webtools .groups>div{display:flex;background:#fff;border:1px solid var(--line);border-radius:10px}
-.webtools .groups button{width:min(35px,(100vw - 42px)/10);height:42px;padding:0;display:grid;place-items:center;border-radius:10px;color:var(--soft)}
+.webtools .groups button{width:50px;height:42px;padding:0;display:grid;place-items:center;border-radius:10px;color:var(--soft)}
 .webtools .groups .ic{width:20px;height:20px}
 .webtools .groups [aria-pressed=true]{color:var(--blue);background:var(--fill)}
 .webtools .groups button:disabled{opacity:.35}
@@ -349,8 +349,13 @@ dialog h2{margin:0;font-size:1.375rem}
 .webtools [hidden]{display:none}
 .webtools .link{background:#fff;padding:4px 8px;border-radius:8px}
 .dot.l-dark{color:#565C66}
-@media(max-width:999px){.map.lines .panel{max-height:40%;gap:9px}}
+@media(max-width:999px){.web .mini{display:none}.map.lines .panel{max-height:40%;gap:9px}}
 .lines .dot.l-ok{background:currentColor;border-radius:3px}
 .dot.pale{background:#A3A9B3}
 @media(min-width:1000px){.webtools{inset:72px 380px auto 0;padding:0 28px}.webtools .groups button{width:42px}.web .mini{right:396px;bottom:16px;width:150px;height:104px}}
 @media(max-width:350px){.maptop select{max-width:31vw}.maptop{gap:6px}}
+
+html,body{overscroll-behavior-y:none}
+main[data-screen=graph]{overscroll-behavior:none}
+.web,.web *{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.item.row{gap:12px;min-height:50px}.item.row:disabled{opacity:.4}

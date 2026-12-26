@@ -11,6 +11,23 @@ export async function boot() {
     setTimeout(done, 4000);
     document.head.append(s);
   });
+  try { window.WebApp?.disableVerticalSwipes?.(); } catch { /* в документации метода нет, поэтому есть и keepOpen */ }
+  keepOpen();
+}
+
+/**
+ * MAX закрывает мини-приложение, если тянуть его вниз. Когда прокручивать вверх уже нечего, такой жест только мешает,
+ * поэтому гасим его. Прокрутка списков, касания и движения вбок остаются как были.
+ */
+function keepOpen() {
+  let from = null;
+  const canScroll = el => { for (; el && el !== document.documentElement; el = el.parentElement) if (el.scrollTop > 0) return true; return scrollY > 0; };
+  document.addEventListener('touchstart', e => { from = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!from || e.touches.length !== 1 || !e.cancelable) return;
+    const dx = e.touches[0].clientX - from[0], dy = e.touches[0].clientY - from[1];
+    if (dy > 4 && dy > Math.abs(dx) && !canScroll(e.target)) e.preventDefault();
+  }, { passive: false });
 }
 
 const app = () => (inMax && window.WebApp) || null;

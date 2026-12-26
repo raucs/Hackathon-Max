@@ -28,7 +28,7 @@ const PATH = {
   fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01', words: 'M4 7h10M4 12h16M4 17h7', repeat: 'M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.300L4 15M4 20v-5h5', bell: 'M6 10a6 6 0 0 1 12 0c0 5 2 6.500 2 6.500H4S6 15 6 10zM10 20h4',
   rays: 'M12 12L5 5M12 12l7-6M12 12l7 7M12 12l-7 5M12 12V3.500M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z', tree: 'M5 12h5M10 5v14M10 5h5M10 12h5M10 19h5M17 5h2M17 12h2M17 19h2', grid: 'M6 6h.01M12 6h.01M18 6h.01M6 12h.01M12 12h.01M18 12h.01M6 18h.01M12 18h.01M18 18h.01',
   center: 'M12 3v5M12 16v5M3 12h5M16 12h5M13.500 12a1.500 1.500 0 1 1-3 0 1.500 1.500 0 0 1 3 0z', expand: 'M14 10l6-6M15 4h5v5M10 14l-6 6M9 20H4v-5', collapse: 'M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5', hide: 'M4 4l16 16M9.500 5.500A10 10 0 0 1 12 5c5 0 8 4 9.500 7a15 15 0 0 1-3 4M6.500 7.500A14 14 0 0 0 2.500 12c1.500 3 4.500 7 9.500 7a9 9 0 0 0 4-1',
-  pin: 'M7 11V8a5 5 0 0 1 10 0v3M5.500 11h13v9h-13z', find: 'M16 10.500a5.500 5.500 0 1 1-11 0 5.500 5.500 0 0 1 11 0zM15 15l5 5',
+  more: 'M5.6 12a.6.6 0 1 1-1.2 0 .6.6 0 0 1 1.2 0zM12.6 12a.6.6 0 1 1-1.2 0 .6.6 0 0 1 1.2 0zM19.6 12a.6.6 0 1 1-1.2 0 .6.6 0 0 1 1.2 0z', pin: 'M7 11V8a5 5 0 0 1 10 0v3M5.500 11h13v9h-13z', find: 'M16 10.500a5.500 5.500 0 1 1-11 0 5.500 5.500 0 0 1 11 0zM15 15l5 5',
   close: 'M6 6l12 12M18 6L6 18', check: 'M5 12.500l4.500 4.500L19 7.500', file: 'M7 3h7l5 5v13H7zM14 3v5h5', write: 'M4 20l1-4L16.500 4.500l3 3L8 19zM14 7l3 3',
 };
 const icon = name => {
@@ -564,7 +564,7 @@ screens.notices = {
 // ---------- граф ----------
 const nodeTag = n => n.empty ? h('span', { class: 'tag l-none' }, 'нет конспекта') : tag(n.level);
 let picked = null, pickedFor, known = null, asList = false, scope = '', findTopic = '';
-let withConcepts = store.get('concepts') === '1', webDown = false, seeking = false;
+let withConcepts = store.get('concepts') === '1', webDown = false, seeking = false, webView = null;
 screens.graph = {
   tab: 'graph', poll: 5000, // тема, которую поставили на паре, появляется сама
   load: () => get('/graph'),
@@ -609,21 +609,34 @@ screens.graph = {
     /** Панель над графом: раскладки, вид, действия с выбранным узлом, фильтр. */
     function webTools() {
       const tool = (name, label, onclick, props = {}) => h('button', { type: 'button', 'aria-label': label, title: label, onclick, ...props }, icon(name));
-      const kinds = [['rays', 'Лучами от центра'], ['tree', 'Деревом'], ['grid', 'Сеткой']].map(([name, label]) => [name, tool(name, label, () => view.layout(name))]);
-      const act1 = { expand: tool('expand', 'Развернуть соседей', () => view.expand()), collapse: tool('collapse', 'Свернуть соседей', () => view.collapse()), hide: tool('hide', 'Скрыть узел', () => view.hide()), pin: tool('pin', 'Закрепить на месте', () => view.pin()) };
-      const again = h('button', { type: 'button', class: 'link', hidden: true, onclick: () => view.unhide() });
+      const kinds = [['rays', 'Лучами от центра'], ['tree', 'Деревом'], ['grid', 'Сеткой']].map(([name, label]) => [name, tool(name, label, () => webView.layout(name))]);
+      const act1 = { expand: tool('expand', 'Развернуть соседей', () => webView.expand()), collapse: tool('collapse', 'Свернуть', () => webView.collapse()), hide: tool('hide', 'Скрыть узел', () => webView.hide()), pin: tool('pin', 'Закрепить на месте', () => webView.pin()) };
+      const again = h('button', { type: 'button', class: 'link', hidden: true, onclick: () => webView.unhide() });
       const none = h('span', { class: 'soft small', role: 'status' });
-      const find = h('input', { type: 'search', placeholder: 'Фильтр по лекциям', 'aria-label': 'Фильтр по лекциям', value: findTopic, oninput: e => { findTopic = e.target.value; const n = view.filter(findTopic); none.textContent = findTopic.trim() && !n ? 'Ничего не нашлось' : ''; } });
+      const find = h('input', { type: 'search', placeholder: 'Фильтр по лекциям', 'aria-label': 'Фильтр по лекциям', value: findTopic, oninput: e => { findTopic = e.target.value; const n = webView.filter(findTopic); none.textContent = findTopic.trim() && !n ? 'Ничего не нашлось' : ''; } });
       const line = h('div', { class: 'seek', hidden: !seeking && !wide.matches }, find, none);
-      const seek = tool('find', 'Фильтр', () => { seeking = !seeking; line.hidden = !seeking; seek.setAttribute('aria-pressed', String(seeking)); if (seeking) find.focus(); else if (findTopic) { findTopic = find.value = none.textContent = ''; view.filter(''); } }, { 'aria-pressed': String(seeking) });
-      const el = h('div', { class: 'webtools' }, h('div', { class: 'groups' }, h('div', {}, kinds.map(k => k[1])), h('div', {}, tool('fit', 'Вписать в экран', () => view.reset()), tool('center', 'В центр', () => view.center()), !wide.matches && seek), h('div', {}, Object.values(act1))), line, again);
+      const seek = tool('find', 'Фильтр', () => { seeking = !seeking; line.hidden = !seeking; seek.setAttribute('aria-pressed', String(seeking)); if (seeking) find.focus(); else if (findTopic) { findTopic = find.value = none.textContent = ''; webView.filter(''); } }, { 'aria-pressed': String(seeking) });
+      const fit = tool('fit', 'Вписать в экран', () => webView.reset());
+      // на телефоне только нужное каждый раз, остальное с подписями в «Ещё»
+      const more = () => {
+        const item = (name, label, run, off = false, on = false) => h('button', { type: 'button', class: 'item row', disabled: off, 'aria-pressed': String(on), onclick: () => { d.close(); run(); } }, icon(name), h('span', { class: 'grow' }, label), on && icon('check'));
+        const d = sheet('Граф', h('div', { class: 'list' }, kinds.map(([name, b]) => item(name, b.title, () => webView.layout(name), false, name === last.layout)),
+          item('center', 'Выбранное в центр', () => webView.center()), item('expand', 'Развернуть соседей', () => webView.expand(), !last.can),
+          item('hide', 'Скрыть узел', () => webView.hide(), !last.picked), item('pin', last.pinned ? 'Открепить' : 'Закрепить на месте', () => webView.pin(), !last.picked)));
+      };
+      let last = {};
+      const el = h('div', { class: 'webtools' }, h('div', { class: 'groups' }, wide.matches
+        ? [h('div', {}, kinds.map(k => k[1])), h('div', {}, fit, tool('center', 'В центр', () => webView.center())), h('div', {}, Object.values(act1))]
+        : h('div', {}, fit, act1.collapse, seek, tool('more', 'Ещё', more))), line, again);
       return { el, show(s) {
+        last = s;
         for (const [name, b] of kinds) b.setAttribute('aria-pressed', String(name === s.layout));
-        act1.expand.disabled = !s.can || s.opened; act1.collapse.disabled = !s.can || (s.folder && !s.opened); act1.hide.disabled = act1.pin.disabled = !s.picked;
+        act1.expand.disabled = !s.can; act1.collapse.disabled = !s.shut; act1.hide.disabled = act1.pin.disabled = !s.picked;
         act1.pin.setAttribute('aria-pressed', String(s.pinned));
         again.hidden = !s.hidden; again.textContent = `Вернуть скрытое, ${s.hidden}`;
       } };
     }
+    if (web) webView = view;
     const row = (n, open) => h('button', { type: 'button', class: 'item', onclick: () => open(n.id) }, h('span', { class: 'grow' }, n.title), nodeTag(n));
     const fold = (s, own, open) => h('details', { class: 'fold', css: tint(s) }, h('summary', {}, h('i', { class: 'swatch' }), h('span', { class: 'grow' }, s), h('span', { class: 'soft' }, String(own.length))), h('div', { class: 'list' }, own.map(n => row(n, open))));
     const bySubject = (list, view) => [...new Set(list.map(n => n.subject))].map(s => view(s, list.filter(n => n.subject === s)));
