@@ -12,21 +12,25 @@ export function placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, we
     d.stale && h('p', { class: 'small late' }, 'Сайт ВятГУ сейчас не отвечает, это сохранённая копия.')];
   /** Пара, которая идёт или будет следующей. В другой день первая. */
   const nearest = d => { const i = d.day === d.today ? d.slots.findIndex(s => mins(s.end) > mskMinutes()) : 0; return i < 0 ? d.slots.length - 1 : i; };
+  const taken = (r, from, to) => [...new Set(r.busy.slice(from, to + 1).filter(Boolean))].join('; ');
   const until = (r, i, slots) => { const n = r.busy.findIndex((x, j) => j > i && x); return n < 0 ? 'до конца дня' : `до ${slots[n].start}`; };
 
   function rooms(d, args) {
     const open = more => go('places', { ...args, building: d.building, day: d.day, ...more }, true);
     const at = Number.isInteger(args.slot) && args.slot >= 0 && args.slot < d.slots.length ? args.slot : nearest(d), slot = d.slots[at];
-    const free = slot ? d.rooms.filter(r => !r.busy[at]) : [], busy = slot ? d.rooms.filter(r => r.busy[at]) : [];
+    const end = Number.isInteger(args.last) && args.last > at && args.last < d.slots.length ? args.last : at, several = end > at; // нужна на несколько пар подряд
+    const free = slot ? d.rooms.filter(r => !taken(r, at, end)) : [], busy = slot ? d.rooms.filter(r => taken(r, at, end)) : [];
     return [
       h('label', {}, 'Корпус', h('select', { onchange: e => { last.building = e.target.value; open({ building: e.target.value }); } },
         d.buildings.map(b => h('option', { value: b, selected: b === d.building }, `Корпус ${b}${d.address[b] ? `, ${d.address[b]}` : ''}`)))),
-      strip(d, day => open({ day, slot: undefined })),
+      strip(d, day => open({ day, slot: undefined, last: undefined })),
       !slot ? h('p', {}, 'На этот день таблицы занятости нет, поэтому сказать, что свободно, нельзя.') : [
-        h('label', {}, 'Пара', h('select', { onchange: e => open({ slot: +e.target.value }) }, d.slots.map((s, i) => h('option', { value: i, selected: i === at }, `${s.start}–${s.end}`)))),
-        h('section', {}, h('h2', {}, `Свободны: ${free.length}`),
-          free.length ? h('div', { class: 'list' }, free.map(r => h('div', { class: 'item' }, h('b', { class: 'grow' }, r.name), h('span', { class: 'tag l-strong' }, until(r, at, d.slots))))) : h('p', {}, 'На эту пару свободных аудиторий в корпусе нет.')),
-        busy.length > 0 && h('details', {}, h('summary', {}, `Заняты: ${busy.length}`), h('div', { class: 'list' }, busy.map(r => h('div', { class: 'item' }, h('b', {}, r.name), h('span', { class: 'grow small soft' }, r.busy[at]))))),
+        h('div', { class: 'span' },
+          h('label', {}, 'С пары', h('select', { onchange: e => open({ slot: +e.target.value, last: several ? Math.max(end, +e.target.value) : undefined }) }, d.slots.map((s, i) => h('option', { value: i, selected: i === at }, `${s.start}–${s.end}`)))),
+          h('label', {}, 'По пару', h('select', { onchange: e => open({ slot: at, last: +e.target.value }) }, d.slots.slice(at).map((s, i) => h('option', { value: at + i, selected: at + i === end }, `${s.start}–${s.end}`))))),
+        h('section', {}, h('h2', {}, `${several ? `Свободны ${slot.start}–${d.slots[end].end}` : 'Свободны'}: ${free.length}`),
+          free.length ? h('div', { class: 'list' }, free.map(r => h('div', { class: 'item' }, h('b', { class: 'grow' }, r.name), h('span', { class: 'tag l-strong' }, until(r, end, d.slots))))) : h('p', {}, several ? 'На все эти пары подряд свободной аудитории в корпусе нет.' : 'На эту пару свободных аудиторий в корпусе нет.')),
+        busy.length > 0 && h('details', {}, h('summary', {}, `Заняты: ${busy.length}`), h('div', { class: 'list' }, busy.map(r => h('div', { class: 'item' }, h('b', {}, r.name), h('span', { class: 'grow small soft' }, taken(r, at, end)))))),
         h('p', { class: 'small soft' }, 'Свободна значит, что в расписании ВятГУ на это время ничего не стоит. Собрания, ремонт и закрытую дверь расписание не показывает. Спортзалов и кабинетов, которых нет в таблице вуза, здесь тоже нет.')],
       source(d)];
   }
@@ -85,6 +89,5 @@ export function placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, we
       d.missing ? [h('p', {}, `${d.missing}. Сохранённой копии нет, поэтому свободное показать не можем.`), btn('Повторить', () => go('places', args, true), 'main')]
         : d.teacher ? teacher(d.teacher, args) : d.rooms ? rooms(d.rooms, args) : search()),
   };
-  const entry = () => h('div', { class: 'row wrap' }, btn('Свободные аудитории', () => go('places', { tab: 'rooms' })), btn('Пары преподавателя', () => go('places', { tab: 'teachers' })));
-  return { screen, entry };
+  return { screen };
 }

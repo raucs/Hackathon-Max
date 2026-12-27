@@ -126,7 +126,7 @@ def section_title(section: dict) -> str:
     for line in [_plain(section.get("name", "")), *_plain(section.get("summary", "")).split("\n")]:
         line = re.sub(r"^\W*(?:[А-ЯЁ]{1,3}\s?\d+(?:\.\d+)+(?!\w)\.?|Л\s?\d+(?!\w)\.?|(?i:модуль)\s*№?\s*\d+[\d.]*|\d+(?:(?:\.\d+)+\.?|[.)])(?=\s))\s*", "", line)
         line = re.sub(_DATE, " ", line, flags=re.I)
-        line = re.sub(r"(?i)^[\s\W]*(?:(?:(?:видео)?лекция|тема|раздел|неделя|занятие|глава|topic|section|week)(?!\w)\s*(?:№\s*)?[\d.]*)+", "", line)
+        line = re.sub(r"(?i)^[\s\W]*(?:(?:(?:видео)?лекция|лекции(?=\s*(?:№\s*)?\d)|тема|раздел|неделя|занятие|глава|topic|section|week)(?!\w)\s*(?:№\s*)?[\d.]*(?:\s*[-–—,]\s*\d+(?![\w-]))*)+", "", line)
         line = " ".join(re.sub(r"\(\s*\)", " ", line).split()).strip(" -–—.,:;")
         if len(re.findall(r"[^\W\d_]", line)) >= 3:
             return line[:120]
@@ -191,7 +191,7 @@ def course_topics(sections: list[dict]) -> list[tuple[str, str]]:
             name = re.sub(r"(?i)\.(?:pdf|pptx?|docx?|odt|odp|djvu|zip|rar|mp4)$", "", _plain(m.get("name", "")).strip())
             if m.get("modname") not in _READABLE or not m.get("uservisible", True):
                 continue
-            if re.match(r"(?i)\W*(?:лекция|тема)\b", name) or _LECTURES.search(_plain(s.get("name", ""))):
+            if re.match(r"(?i)\W*(?:лекция|лекции\s*(?:№\s*)?\d|тема)\b", name) or _LECTURES.search(_plain(s.get("name", ""))):
                 found = section_title({"name": name})
                 if found and not _SERVICE.match(found):
                     out.setdefault(found.lower(), (f"m{m['id']}", found))

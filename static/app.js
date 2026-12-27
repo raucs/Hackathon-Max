@@ -27,6 +27,7 @@ function h(tag, props, ...kids) {
 const PATH = {
   today: 'M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 10h16M8 3v4M16 3v4M8 14h3', graph: 'M9 6.500a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM20 9a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM13.500 18a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM8.900 7.100l6.200 1.400M7.300 8.900l2.900 6.700M16.200 11.100l-3.900 4.900',
   receptions: 'M12 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM3 20c0-4 2.500-6 6-6s6 2 6 6M15.500 5.200a3 3 0 0 1 0 5.600M17.500 14.300c2.300.7 3.500 2.700 3.500 5.700', directory: 'M5 5.500A1.500 1.500 0 0 1 6.500 4H19v16H6.500A1.500 1.500 0 0 1 5 18.500zM5 17.500h14M9 8h6M9 11.500h4',
+  places: 'M5 21V4h10v17M15 9h4v12M3 21h18M11.500 12.500v1.500',
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21c.6-4.200 3.600-6 8-6s7.400 1.800 8 6', share: 'M12 15V4M8 7.500L12 3.500l4 4M6 11H5v9h14v-9h-1', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
   fit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01', words: 'M4 7h10M4 12h16M4 17h7', repeat: 'M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.300L4 15M4 20v-5h5', bell: 'M6 10a6 6 0 0 1 12 0c0 5 2 6.500 2 6.500H4S6 15 6 10zM10 20h4',
   rays: 'M12 12L5 5M12 12l7-6M12 12l7 7M12 12l-7 5M12 12V3.500M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0z', tree: 'M5 12h5M10 5v14M10 5h5M10 12h5M10 19h5M17 5h2M17 12h2M17 19h2', grid: 'M6 6h.01M12 6h.01M18 6h.01M6 12h.01M12 12h.01M18 12h.01M6 18h.01M12 18h.01M18 18h.01',
@@ -155,6 +156,9 @@ async function shareLink(text, path) {
   else if (r !== 'failed' && r !== 'cancelled') toast('Готово, ссылка отправлена');
   if (r === 'failed') sheet('Скопируйте ссылку', h('input', { value: url, readonly: true, 'aria-label': 'Ссылка', onfocus: e => e.target.select() }));
 }
+
+/** Бот по чатам сам не пишет, это запрещено без договора с MAX. Поэтому сообщение в чат отправляет сам человек. */
+const toChat = text => h('button', { type: 'button', class: 'icon yes', onclick: act(() => shareLink((me.demo ? 'Демо ВятГУру, не настоящее сообщение: ' : '') + text, me.app_link)) }, 'В чат MAX');
 
 // ---------- даты ----------
 const MONTH = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
@@ -446,7 +450,7 @@ screens.split = split.screen;
 const rating = ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, tabs, plural });
 rating.onQuiz(() => startQuiz({}));
 screens.rating = rating.screen;
-const alerts = alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refresh, backBtn, when: ts => when(ts), me: () => me });
+const alerts = alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refresh, backBtn, when: ts => when(ts), toChat: text => toChat(text), me: () => me });
 screens.broadcast = alerts.screen;
 const places = placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, week: d => WEEK[parse(d).getDay()], mins, mskMinutes, when: ts => when(ts) });
 screens.places = places.screen;
@@ -697,10 +701,10 @@ screens.notices = {
         await refresh(); toast('Отправлено');
       }) }, h('label', {}, 'Кому', to), h('label', {}, 'Текст', text),
       h('label', {}, 'Файлы', files, h('small', {}, `До 5 файлов, каждый до ${me.demo ? 2 : 20} МБ. Скачать их смогут только получатели.`)),
-      h('p', { class: 'small soft' }, 'Студенты увидят объявление на экране «Сегодня». Уведомление на телефон не приходит.'), h('button', { class: 'btn main' }, 'Отправить')),
+      h('p', { class: 'small soft' }, 'Студенты увидят объявление на экране «Сегодня». Уведомление на телефон не приходит. В чат группы его можно отправить кнопкой «В чат MAX», она появится у отправленного.'), h('button', { class: 'btn main' }, 'Отправить')),
       list.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, list.map(n => noticeRow(n,
         `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${when(n.created_at)}, прочитали: ${n.seen}`,
-        h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', n.files.length ? 'Студенты перестанут видеть его и файлы.' : 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить'))))], alerts.past(calls));
+        h('div', { class: 'acts' }, !n.to_name && toChat(`${n.text}\n${n.author}`), h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', n.files.length ? 'Студенты перестанут видеть его и файлы.' : 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить')))))], alerts.past(calls));
   },
 };
 
@@ -1164,7 +1168,14 @@ async function verify(r) {
     h('ol', { class: 'small' }, sorted.map(e => h('li', {}, e.name, h('code', { class: 'hash' }, `${e.ticket} → ${e.hash.slice(0, 16)}…`)))));
 }
 
-// ---------- справочник ----------
+// ---------- сервисы и справочник ----------
+/** Каталог сервисов на экране «Справка». Новый сервис добавляется одной строкой: who решает, кому он виден. */
+const SERVICES = [
+  { name: 'Свободные аудитории', about: 'На пару или на несколько подряд', icon: 'places', open: () => go('places', { tab: 'rooms' }) },
+  { name: 'Пары преподавателя', about: 'Когда и в какой аудитории', icon: 'user', open: () => go('places', { tab: 'teachers' }) },
+  { name: 'Приём и очередь', about: 'Защита лабораторных и практик', icon: 'receptions', who: () => !me.office, open: () => go('receptions') },
+  { name: 'Рейтинг по тестам', about: 'Баллы за проверку себя', icon: 'repeat', who: studies, open: () => go('rating') },
+];
 screens.directory = {
   tab: 'directory',
   load: directory,
@@ -1209,7 +1220,7 @@ screens.directory = {
       out.replaceChildren(...(found.length ? [h('p', { class: 'small soft' }, 'Записи подобрала нейросеть, сами данные из справочника.'), ...found] : [nothing()]));
       out.querySelector('details')?.setAttribute('open', '');
     }) }, search, smart);
-    return [h('h1', {}, 'Справка'), places.entry(), askForm, out,
+    return [h('h1', {}, 'Сервисы и справка'), h('div', { class: 'services' }, SERVICES.filter(x => !x.who || x.who()).map(x => h('button', { type: 'button', class: 'service', onclick: x.open }, icon(x.icon), h('b', {}, x.name), h('span', { class: 'small soft' }, x.about)))), askForm, out,
       h('p', { class: 'small soft' }, `Данные с сайта ВятГУ на ${human(d.checked)}: `, ext('контакты', d.sources.contacts), ', ', ext('бланки', d.sources.forms), '. Перед визитом позвоните: кабинеты меняются.')];
   },
 };

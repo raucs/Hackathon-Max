@@ -471,6 +471,7 @@ def get_me(u=Depends(auth.current_user), authorization: str = Header(""), db=Dep
             "groups": univer.groups_of(u), "subjects": univer.subjects_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
             "shared": u["space"] != "real" and u["space"] == shared_room(db), "reset": may_reset(db, u, authorization),
+            "app_link": link("", u["space"]),
             "room_link": link("", u["space"]) if u["space"] != "real" else None,
             "group_link": link(f"g_{group_code(u['grp'])}_{u['subgroup']}", u["space"]) if u["grp"] else None}
 

@@ -1,4 +1,4 @@
-// Граф «от центра»: учёба, предметы, месяцы или номера лекций, сами лекции. Ветки раскрываются по нажатию.
+// Граф «от центра»: учёба, предметы, месяцы или общие темы, сами лекции. Ветки раскрываются по нажатию.
 // Поведение повторяет Juggl, открытый плагин для Obsidian. Его код под GPL-3.0, поэтому здесь ни строки из него:
 // всё написано заново на Cytoscape.js (лицензия MIT, файл cytoscape-LICENSE.txt).
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
@@ -6,8 +6,33 @@ const FONT = 'Onest, system-ui, sans-serif', PACK = 8, FOUND = 40;
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), touch = matchMedia('(pointer: coarse)');
 const LINE = '#D5D9DF', DOT = '#565C66', PALE = '#A3A9B3', BLUE = '#0050B2';
 
-/** Папки и лекции одним деревом. Месяцы только там, где дата известна, остальные лекции по порядку. */
-function grow(nodes, { terms, subject }) {
+/**
+ * Делит лекции курса на группы по общей теме. Порядок курса сохраняется, граница проходит там, где она рвёт меньше связей.
+ * Имя группы: понятие, общее для половины её лекций или больше, а если такого нет, первая лекция.
+ */
+function themes(row, links) {
+  const at = new Map(row.map((n, i) => [n.id, i])), near = links.filter(l => at.has(l.a) && at.has(l.b) && l.kind !== 'course').map(l => ({ from: Math.min(at.get(l.a), at.get(l.b)), to: Math.max(at.get(l.a), at.get(l.b)), why: l.why }));
+  const inside = (i, j) => near.filter(l => l.from >= i && l.to < j), want = Math.ceil(row.length / Math.ceil(row.length / PACK));
+  const best = [{ score: 0, from: 0 }];
+  for (let j = 1; j <= row.length; j++) for (let i = Math.max(0, j - PACK); i <= j - Math.min(3, row.length); i++) {
+    if (!best[i]) continue;
+    const score = best[i].score + inside(i, j).length - Math.abs(j - i - want) * 0.5;
+    if (!best[j] || score > best[j].score) best[j] = { score, from: i };
+  }
+  const out = [], used = new Set();
+  for (let j = row.length; j > 0; j = best[j].from) out.unshift([best[j].from, j]);
+  return out.map(([i, j]) => {
+    const count = new Map();
+    for (const l of inside(i, j)) for (const w of l.why) count.set(w, (count.get(w) || new Set()).add(l.from).add(l.to));
+    const [word, about] = [...count].filter(([w]) => !used.has(w)).sort((a, b) => b[1].size - a[1].size)[0] || [];
+    const common = about?.size > 2 && about.size * 2 >= j - i; // понятие должно быть хотя бы у половины группы
+    if (common) used.add(word);
+    return { own: row.slice(i, j), title: common ? word[0].toUpperCase() + word.slice(1) : `${row[i].title} и ещё ${j - i - 1}` };
+  });
+}
+
+/** Папки и лекции одним деревом. Месяцы только там, где дата известна, остальные лекции по общим темам. */
+function grow(nodes, links, { terms, subject }) {
   const all = new Map(), order = [];
   const add = (id, parent, title, more = {}) => {
     const n = { id, parent, title, kids: [], ...more };
@@ -26,11 +51,10 @@ function grow(nodes, { terms, subject }) {
       dated.filter(n => n.day.startsWith(m)).forEach(n => leaf(n, id));
     }
     if (rest.length <= PACK) return rest.forEach(n => leaf(n, parent));
-    const size = Math.ceil(rest.length / Math.ceil(rest.length / PACK)); // группы ровные, без хвоста из одной лекции
-    for (let i = 0; i < rest.length; i += size) {
-      const part = rest.slice(i, i + size), id = `g:${s}|${i}`;
-      add(id, parent, part.length > 1 ? `Лекции ${i + 1}–${i + part.length}` : `Лекция ${i + 1}`, { folder: 'group', subject: s });
-      part.forEach(n => leaf(n, id));
+    for (const { own, title } of themes(rest, links)) {
+      const id = `g:${s}|${own[0].id}`;
+      add(id, parent, title, { folder: 'group', subject: s });
+      own.forEach(n => leaf(n, id));
     }
   };
   if (subject) { lectures(subject, nodes, 'root'); return all; }
@@ -79,7 +103,7 @@ let engine = null, live = null;
 export const loadEngine = () => (engine ||= import('./cytoscape.js').then(m => m.default).catch(e => { engine = null; throw e; }));
 
 export function drawWeb(box, data, { key, terms = [], subject = '', selected = null, filter = '', layout = 'rays', onSelect, onState, onError, inset }) {
-  const all = grow(data.nodes, { terms, subject });
+  const all = grow(data.nodes, data.links, { terms, subject });
   for (const n of all.values()) caption(n);
   const small = data.nodes.length <= 26;
   const first = !saved.has(key);

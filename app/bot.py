@@ -30,9 +30,10 @@ router = APIRouter()
 PATH = "/api/bot/webhook"
 EVENTS = ["bot_started", "message_created", "message_callback", "bot_added", "bot_removed"]
 COMMANDS = [("today", "Пары сегодня"), ("tomorrow", "Пары завтра"), ("now", "Что идёт сейчас"), ("queue", "Открытые приёмы"),
+            ("notices", "Объявления преподавателей"),
             ("chat", "Чат моей группы"), ("find", "Поиск по справочнику"), ("group", "Выбрать группу"), ("help", "Что умеет бот")]
 WORDS = {"today": "сегодня расписание пары", "tomorrow": "завтра", "now": "сейчас", "queue": "приём прием приёмы приемы очередь",
-         "chat": "чат", "find": "найти справка поиск", "group": "группа привязать", "unlink": "отвязать",
+         "notices": "объявления объявление", "chat": "чат", "find": "найти справка поиск", "group": "группа привязать", "unlink": "отвязать",
          "help": "помощь start начать старт привет меню"}
 ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
@@ -286,7 +287,7 @@ def person(db, user: dict):
 
 def hello(u) -> tuple[str, list]:
     text = ("Это ВятГУру, студенческий проект для ВятГУ.\n\nЯ отвечаю на кнопки и сообщения:\n"
-            "• сегодня, завтра, сейчас или день недели: пары\n• приёмы: кто принимает и какая очередь\n• чат: ссылка на чат вашей группы\n"
+            "• сегодня, завтра, сейчас или день недели: пары\n• приёмы: кто принимает и какая очередь\n• объявления: что писали преподаватели\n• чат: ссылка на чат вашей группы\n"
             "• любой вопрос: ищу в справочнике, например «как взять академ» или «где корпус 5»\n\n"
             "Сам я ничего не присылаю. Конспекты, граф и тесты в приложении.")
     if not u["grp"]:
@@ -307,6 +308,8 @@ def private(db, u, text: str, think=None) -> tuple[str, list]:
         return ask_group(u)
     if cmd == "queue" and (not rest or text.startswith("/")):
         return my_receptions(db, u)
+    if cmd == "notices" and (not rest or text.startswith("/")):
+        return notices(db, u["grp"], u)
     if cmd in ("today", "tomorrow", "now", "chat") and (not rest or text.startswith("/")):
         if not u["grp"]:
             return ask_group(u)
@@ -451,10 +454,12 @@ def public(db, chat_id: int, user: dict, text: str, called: bool = False, think=
         return "Этот чат пока не привязан к группе. Администратор ВятГУру пишет здесь: /группа ИВТб-1301", []
     if cmd == "queue":
         return receptions(db, row["grp"], None)
+    if cmd == "notices":
+        return notices(db, row["grp"], None)
     if cmd in ("today", "tomorrow", "now"):
         return lessons(db, cmd, row["grp"], None, row["subgroup"])
     words = f"\n\nИли спросите словами: «@{config.BOT_NAME} как взять академ», «какие пары в пятницу», «где корпус 5»." if config.BOT_NAME else ""
-    return f"Чат группы {row['grp']}. Команды: /сегодня, /завтра, /сейчас, /приём, /найти.{words}", menu(False)
+    return f"Чат группы {row['grp']}. Команды: /сегодня, /завтра, /сейчас, /приём, /объявления, /найти.{words}", menu(False)
 
 
 def bind(db, row, user: dict, value: str) -> tuple[str, list]:
@@ -578,6 +583,22 @@ def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     return f"{title}\n\n" + "\n\n".join(parts), menu(u is not None, rows)
 
 
+def notices(db, grp: str, u) -> tuple[str, list]:
+    """Последние объявления преподавателей всей группе. Личные и файлы только в приложении. Отвечаем на вопрос, сами не рассылаем."""
+    if u is not None and not grp:
+        return ask_group(u)
+    if u is not None and not chats.confirmed(u):  # группу мог выбрать кто угодно
+        return "Объявления группы вижу только у студентов с учёткой ВятГУ. Привяжите её в приложении.", menu(True)
+    found = db.execute("SELECT n.*, (SELECT COUNT(*) FROM notice_files f WHERE f.notice_id=n.id) files FROM notices n WHERE space='real' AND grp=?"
+                       " AND to_person='' AND created_at>? ORDER BY id DESC LIMIT 3", (grp, int(time.time()) - 14 * 86400)).fetchall()
+    parts = []
+    for r in found:
+        about = [r["author"], time.strftime("%d.%m в %H:%M", time.gmtime(r["created_at"] + 3 * 3600)), f"подгруппа {r['subgroup']}" if r["subgroup"] else "",
+                 f"файлов в приложении: {r['files']}" if r["files"] else ""]
+        parts.append(r["text"] + "\n" + ", ".join(filter(None, about)))
+    return f"{grp}\n" + ("Объявления преподавателей:\n\n" + "\n\n".join(parts) if parts else "За две недели объявлений не было."), menu(u is not None)
+
+
 def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None:
     """Вопрос словами о том, что бот и так умеет: пары, приёмы. u=None: ответ для общего чата."""
     private_chat = u is not None
@@ -601,6 +622,8 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
         return my_chat(db, u)
     if what == "queue":
         return my_receptions(db, u) if private_chat else receptions(db, grp, None)
+    if what == "notices":
+        return notices(db, grp, u)
     if what == "after":
         what = (schedule.today().weekday() + 2) % 7
     return lessons(db, what, grp, u, subgroup)
