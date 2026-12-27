@@ -28,6 +28,7 @@ export function placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, we
         h('div', { class: 'span' },
           h('label', {}, 'С пары', h('select', { onchange: e => open({ slot: +e.target.value, last: several ? Math.max(end, +e.target.value) : undefined }) }, d.slots.map((s, i) => h('option', { value: i, selected: i === at }, `${s.start}–${s.end}`)))),
           h('label', {}, 'По пару', h('select', { onchange: e => open({ slot: at, last: +e.target.value }) }, d.slots.slice(at).map((s, i) => h('option', { value: at + i, selected: at + i === end }, `${s.start}–${s.end}`))))),
+        d.day === d.today && mins(d.slots[d.slots.length - 1].end) <= mskMinutes() && h('p', { class: 'soft' }, 'Пары на сегодня закончились. Чтобы узнать про другой день, выберите его выше.'),
         h('section', {}, h('h2', {}, `${several ? `Свободны ${slot.start}–${d.slots[end].end}` : 'Свободны'}: ${free.length}`),
           free.length ? h('div', { class: 'list' }, free.map(r => h('div', { class: 'item' }, h('b', { class: 'grow' }, r.name), h('span', { class: 'tag l-strong' }, until(r, end, d.slots))))) : h('p', {}, several ? 'На все эти пары подряд свободной аудитории в корпусе нет.' : 'На эту пару свободных аудиторий в корпусе нет.')),
         busy.length > 0 && h('details', {}, h('summary', {}, `Заняты: ${busy.length}`), h('div', { class: 'list' }, busy.map(r => h('div', { class: 'item' }, h('b', {}, r.name), h('span', { class: 'grow small soft' }, taken(r, at, end)))))),

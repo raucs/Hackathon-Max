@@ -31,6 +31,10 @@ export function alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refres
         } }, label);
         return b;
       });
+      text.addEventListener('input', () => { // стёрли готовый текст и пишут своё: это уже не «Moodle не работает»
+        if (text.value.trim()) return;
+        chosen = null; ready.forEach(x => x.setAttribute('aria-pressed', 'false'));
+      });
       const send = act(async () => {
         const body = { text: text.value.trim(), about: chosen?.about || '', state: chosen?.state || 'info' };
         ask('Отправить всем группам?', `«${body.text}» увидят все студенты и преподаватели${me().demo ? ' вашей демо-комнаты' : ''}.`, 'Отправить всем', async () => {

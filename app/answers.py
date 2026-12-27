@@ -5,8 +5,9 @@
 """
 import json
 import re
+from datetime import date, timedelta
 
-from . import config
+from . import config, schedule
 
 DIRECTORY = json.loads((config.ROOT / "app" / "directory.json").read_text(encoding="utf-8"))
 PLACES = {b["n"]: b for b in DIRECTORY["buildings"]}
@@ -23,7 +24,7 @@ TOPICS = [(re.compile(ask), help_, forms) for ask, help_, forms in (
     (r"справк\w* .*доход", (), ("Заявление о предоставлении справки о доходах",)),
     (r"справк\w* .*оплат", (), ("Заявление на выдачу справки, подтверждающей оплату",)),
     (r"(потер|утер|украл|дубликат|восстанов)\w* .*(студенческ|студак|студик|зачетк|зачетн)", ("Потерял студенческий",), ()),
-    (r"парол|логин|не (могу|получается) (войти|зайти)|учетн\w* запис", ("Забыл логин",), ()),
+    (r"^(?!.*(wi-?fi|вай-? ?фай)).*(парол|логин)|не (могу|получается) (войти|зайти)|учетн\w* запис", ("Забыл логин",), ()),
     (r"соц\w* стип|стип\w* .*малоимущ", ("Социальная стипендия",), ()),
     (r"повышен\w* .*стип|пгас|стип\w* .*повышен", ("Повышенная академическая",), ()),
     (r"стипенд|стипух|степух", ("Социальная стипендия", "Повышенная академическая"), ()),
@@ -44,6 +45,7 @@ NOISE = set("как где что кто мне мой моя можно нуж�
             " группа группе группу институт институте факультет факультете хочу буду быть если вятгу университет универ вуз находится найти сделать получить взять подскажи подскажите скажи скажите пожалуйста".split())
 ORDER = "перв втор трет четверт пят шест седьм восьм девят десят".split()
 DAYS = "понедельник вторник сред[ауеы] четверг пятниц суббот воскресен".split()
+MONTHS = "янв фев мар апр ма[йя] июн июл авг сен окт ноя дек".split()
 
 
 ABOUT = ("Я ВятГУру, помощник студентов ВятГУ в MAX. Показываю пары и темы занятий, говорю, кто принимает защиты и какая очередь, "
@@ -57,15 +59,40 @@ SMALL_TALK = {
     "mood": "Всё хорошо, спасибо! Чем помочь с учёбой?",
     "bye": "До встречи! Удачи на парах.",
 }
-TALK = {*SMALL_TALK, "app", "mygroup"}  # на это можно ответить и без группы
+TALK = {*SMALL_TALK, "app", "mygroup", "rooms", "bells", "danger", "outage"}  # на это можно ответить и без группы
 
 
 def plain(text: str) -> str:
     return " ".join(text.lower().replace("ё", "е").split())
 
 
-def intent(question: str) -> str | int | None:
-    """О чём из умений самого бота спросили: команда, номер дня недели, after (послезавтра). None: вопрос к справочнику."""
+def exact_day(q: str) -> date | str | None:
+    """Число из вопроса: «28 декабря», «28.12», «вчера», «в среду на следующей неделе». Неделя целиком: week, thisweek, nextweek. nodate: такого числа нет."""
+    today = schedule.today()
+    m = re.search(r"\b(\d{1,2})(?:-?го)? (" + "|".join(MONTHS) + r")", q)
+    month = next(i for i, x in enumerate(MONTHS, 1) if re.fullmatch(x, m[2])) if m else 0
+    m = m or re.search(r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?![\d])", q)
+    if m:
+        near = []
+        for year in (today.year - 1, today.year, today.year + 1):  # год не пишут, берём ближайший
+            try:
+                near.append(date(year, month or int(m[2]), int(m[1])))
+            except ValueError:
+                pass
+        return min(near, key=lambda d: abs(d - today)) if near else "nodate"
+    if "вчера" in q:
+        return today - timedelta(days=2 if "позавчера" in q else 1)
+    monday = today + timedelta(days=7 - today.weekday())
+    if re.search(r"следующ\w* недел", q):
+        day = next((i for i, d in enumerate(DAYS) if re.search(r"\b" + d, q)), None)
+        return "nextweek" if day is None else monday + timedelta(days=day)
+    if re.search(r"\bнедел", q) and not any(re.search(r"\b" + d, q) for d in DAYS):
+        return "thisweek" if re.search(r"эт\w* недел", q) else "week"
+    return None
+
+
+def intent(question: str) -> str | int | date | None:
+    """О чём из умений самого бота спросили: команда, день недели, число, неделя, after (послезавтра). None: вопрос к справочнику."""
     q = plain(question).strip(" ?!.")
     if re.fullmatch(r"(большое )?(спасибо|спс|благодарю)( большое)?", q):
         return "thanks"
@@ -81,19 +108,32 @@ def intent(question: str) -> str | int | None:
         return "bye"
     if re.search(r"^(привет|здравствуй|добрый (день|вечер)|хай\b)|что (ты )?(умеешь|можешь)|как (тобой|ботом) пользоваться", q):
         return "help"
+    if re.fullmatch(r"(помоги|помогите|команды|help)( мне)?( пожалуйста)?", q):
+        return "help"
+    if re.search(r"беспилот|бпла|(воздушн|ракетн)\w* (тревог|опасност)", q):
+        return "danger"
+    system, down = r"(moodle|мудл|кабинет|сайт)\w*", r"(не (работа|открыва|груз|доступ)\w*|упал\w*|лежит|работает ли)"
+    if re.search(rf"\b{system} .*{down}|{down} .*\b{system}", q):
+        return "outage"
+    if re.search(r"свобод\w* .*(аудитор|кабинет)|(аудитор|кабинет)\w* .*свобод", q):
+        return "rooms"
+    if re.search(r"\bзвонк(и|ов|ам)\b|сколько (длится|идет) пара$|(во сколько|когда) (начина|заканчива|конча)\w* (\d|" + "|".join(ORDER) + r")\w*(-?я)? пара$", q):
+        return "bells"
     if re.search(r"конспект|пройти тест|граф\w* (тем|конспект|знани)", q):
         return "app"
-    if re.search(r"^(какие |покажи |есть )?(ли |новые |последние )*объявлени[яе]( группы| преподавател\w*)?$|что (писал|написал)\w* преподавател", q):
+    if re.search(r"^(какие |покажи |есть )?(ли |новые |последние )*объявлени[яе]( группы| преподавател\w*)?$|что (писал|написал)\w* преподавател|^(что|какие|есть) (нового|новости)$|что (нам )?задали|домашн\w* (задани|работ)|\bдз\b", q):
         return "notices"
     if re.search(r"ссылк\w* на чат|чат\w* (моей |нашей )?группы", q):
         return "chat"
-    if re.search(r"\bочеред|кто .*принимает|открыт\w* прием|прием\w* .*открыт|(сда|защи|запис)\w* .*(лаб|практич)", q):
+    if re.search(r"\bочеред|кто .*принимает|открыт\w* прием|прием\w* .*открыт|(сда|защи|запис)\w* .*(лаб|практич)|запис\w* .*защит", q):
         return "queue"
     if re.search(r"экзамен|сесси|зачет|ошибк|вопрос|деканат|работает", q):
         return None
     lesson = re.search(r"\bпар[аыуе]?\b|\bпарах\b|расписани|заняти|\bлекци|\bпрактик", q)
     if not lesson and not re.search(r"^(а )?(что|во сколько|к скольки|ко скольки|куда|когда|есть ли)\b.*(завтра|сегодня|сейчас)", q):
         return None
+    if exact := exact_day(q):
+        return exact
     if "послезавтра" in q:
         return "after"
     if "завтра" in q:
@@ -104,17 +144,25 @@ def intent(question: str) -> str | int | None:
     return "now" if re.search(r"сейчас|следующ|ближайш|идет", q) else "today"
 
 
-def about_teacher(question: str) -> tuple[list[str], str | int] | None:
+def about_teacher(question: str) -> tuple[list[str], str | int | date] | None:
     """Фамилия и день из вопроса о занятости преподавателя. None: вопрос о другом."""
     q = plain(question).replace(".", " ").strip(" ?!")
     if not re.search(r"преподават|препод\b|препода\b|занятост", q) or not re.search(r"занят|расписани|\bпар[аыу]?\b|\bгде\b|когда|свобод", q):
         return None
     if re.search(r"аудитор|кабинет|корпус|\bпо\b|\bкак\b", q):
         return None
-    when = "after" if "послезавтра" in q else "tomorrow" if "завтра" in q else next((i for i, d in enumerate(DAYS) if re.search(r"\b" + d, q)), "today")
-    skip = r"преподават\w*|препод\w*|занят\w*|расписани\w*|свобод\w*|пар[аыу]?|найти|напиши|покажи|скажи|подскажи|узнать|мне|какая|какие|какое|сколько|где|когда|будет|есть|ли|у|на|в|во|сейчас|сегодня|завтра|послезавтра|пожалуйста|это|день|и|недел\w*|" + "|".join(d + r"\w*" for d in DAYS)
+    exact = exact_day(plain(question))
+    when = exact if isinstance(exact, date) else "after" if "послезавтра" in q else "tomorrow" if "завтра" in q else next((i for i, d in enumerate(DAYS) if re.search(r"\b" + d, q)), "today")
+    skip = r"преподават\w*|препод\w*|занят\w*|расписани\w*|свобод\w*|пар[аыу]?|найти|напиши|покажи|скажи|подскажи|узнать|мне|какая|какие|какое|сколько|где|когда|будет|есть|ли|у|на|в|во|сейчас|сегодня|завтра|послезавтра|пожалуйста|это|этой|день|и|недел\w*|следующ\w*|вчера|позавчера|" + "|".join(d + r"\w*" for d in [*DAYS, *MONTHS])
     words = [w for w in re.findall(r"[а-я-]+", q) if not re.fullmatch(skip, w)]
     return (words, when) if words and len(words[0]) + len(words) > 2 and len(words) <= 3 else None
+
+
+def where_is(question: str) -> list[str] | None:
+    """«Где сейчас Наумович»: слово может оказаться фамилией. Есть ли такой преподаватель, решает таблица занятости."""
+    q = plain(question).replace(".", " ").strip(" ?!")
+    m = re.fullmatch(r"где (?:сейчас |сегодня |найти |искать )*([а-я-]{4,}(?: [а-я]){0,2})(?: сейчас| сегодня)?", q)
+    return m[1].split() if m and not by_rule(q) else None
 
 
 # ---------- карточки: текст и кнопки со ссылками ----------
@@ -167,8 +215,8 @@ def by_rule(q: str) -> list[tuple[str, list]]:
     n = int(number[1] or number[2]) if number else next((i for i, w in enumerate(ORDER, 1) if re.search(rf"\b{w}\w* корпус", q)), 0)
     if n in PLACES:
         return [building_card(PLACES[n])]
-    if re.search(r"\bректор", q):
-        x = DIRECTORY["rector"]
+    x = DIRECTORY["rector"]
+    if re.search(rf"\bректор|\b{plain(x['name']).split()[0]}", q):
         return [(f"{x['post']}: {x['name']}", [link("Страница на сайте ВятГУ", x["source"])])]
     words = set(re.findall(r"\w+", q))
     last = {w[:len(w) - n] for w in words if len(w) > 4 for n in range(3)}  # «Репкин», «Репкина», «Репкину»
@@ -195,7 +243,7 @@ def stems(text: str) -> list[str]:
 
 def by_words(q: str) -> list[tuple[str, list]]:
     """Сколько слов вопроса встретилось в записи, вопрос и название весят больше описания."""
-    if re.match(r"(когда|сколько)\b", q):  # дат и цен в справочнике нет, похожее слово только запутает
+    if re.match(r"(когда|сколько)\b", q) or "оплат" in q:  # дат, цен и порядка оплаты в справочнике нет, похожее слово только запутает
         return []
     want, d = stems(q), DIRECTORY
     cards = [(x["q"], f"{x['where']} {x['how']}", help_card, x) for x in d["help"]]
@@ -223,9 +271,9 @@ def by_model(picked: dict | None) -> list[tuple[str, list]]:
 def answer(question: str, model=None) -> tuple[str, list]:
     """Текст и кнопки. model(вопрос) выбирает номера записей, её зовём, только если тему не узнали сами."""
     q, note = plain(question), "Данные с сайта ВятГУ, перед визитом позвоните."
-    if stems(q) and all(w.startswith(("декан", "дирекц")) for w in stems(q)):
-        return "Деканат какого факультета? Напишите, например: деканат ФАВТ.", []
     found = by_rule(q)
+    if not found and re.search(r"\b(декан|дирекци)", q) and len(stems(q)) < 3:  # «кто декан», «как позвонить в деканат»
+        return "Деканат какого факультета? Напишите, например: деканат ФАВТ.", []
     if not found and model:
         found = by_model(model(question))
         if found:

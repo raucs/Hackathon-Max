@@ -211,7 +211,8 @@ async function show() {
     chrome(run);
     shownScreen = ''; root.dataset.screen = 'error';
     root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message),
-      btn('Повторить', show, 'main'), !me?.office && btn('Выбрать группу', () => go('profile')), btn('На главную', () => go('today', {}, true), 'quiet')));
+      ![403, 404].includes(e.status) && btn('Повторить', show, 'main'), !me?.office && /выберите.* групп/i.test(e.message) && btn('Выбрать группу', () => go('profile')), // отказ повтором не исправить
+      btn('На главную', () => go('today', {}, true), 'quiet')));
     if (!e.status || e.status >= 500) timer = setTimeout(() => { if (run === current) show(); }, 10000); // связь вернётся, экран откроется сам
     return;
   }
@@ -541,7 +542,7 @@ function upcoming(s, dirs) {
   const b = /^\d+-/.test(x.room) && dirs.buildings.find(v => v.n === +x.room.split('-')[0]);
   return h('button', { type: 'button', class: 'next' + (on ? ' on' : ''), onclick: act(() => lessonSheet(x, s.moodle)) },
     h('span', { class: 'when' }, at), h('span', { class: 'what' + (x.subject.length > 26 ? ' long' : ''), lang: 'ru' }, x.subject), x.room && h('span', { class: 'plate' }, x.room),
-    h('span', { class: 'who' }, [x.topic && `Тема: ${x.topic.title}`, x.topic ? x.kind.toLowerCase() : x.kind, me.role !== 'teacher' && x.teacher, everywhere() && x.groups.map(shortGroup).join(', '), b && b.address].filter(Boolean).join(', ')),
+    h('span', { class: 'who' }, [x.topic && `Тема: ${x.topic.title}`, x.topic ? x.kind.toLowerCase() : x.kind, me.role !== 'teacher' && x.teacher, everywhere() && x.groups.map(shortGroup).join(', '), b && b.address.replace(/(ул|д)\. /g, '$1.\u00a0')].filter(Boolean).join(', ')),
     on && h('span', { class: 'bar' }, h('i', { css: { width: (t - mins(x.start)) / (mins(x.end) - mins(x.start)) * 100 + '%' } })));
 }
 const pause = (a, b) => { const n = mins(b.start) - mins(a.end); return n >= 60 && h('p', { class: 'break' }, `Окно ${inMinutes(n)}`); };

@@ -22,7 +22,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
-from . import ai, answers, auth, chats, config, llm, places, queue, schedule, split as labs, topics, univer
+from . import ai, alerts, answers, auth, chats, config, llm, places, queue, schedule, split as labs, topics, univer
 from .db import connect
 
 log = logging.getLogger("bot")
@@ -37,6 +37,7 @@ WORDS = {"today": "сегодня расписание пары", "tomorrow": "�
          "help": "помощь start начать старт привет меню"}
 ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+WEEKS = ("week", "thisweek", "nextweek")
 AHEAD = {"today": 0, "now": 0, "tomorrow": 1, "after": 2}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 flood = auth.Limiter(30, 60)
@@ -313,10 +314,12 @@ def private(db, u, text: str, think=None) -> tuple[str, list]:
     if cmd in ("today", "tomorrow", "now", "chat") and (not rest or text.startswith("/")):
         if not u["grp"]:
             return ask_group(u)
+        if cmd == "today" and rest:
+            return service(db, asked_day(rest), u, u["grp"])
         if cmd == "chat":
             return my_chat(db, u)
         return lessons(db, cmd, u["grp"], u)
-    if found := busy_teacher(text):
+    if found := busy_teacher(text) or subject_teacher(u["grp"], text):
         return found, menu(True)
     day = next((i for i, d in enumerate(DAYS) if text.lower().removeprefix("в ").removeprefix("во ")[:5] == d[:5]), None)
     if day is not None and " " not in text.lower().removeprefix("в ").removeprefix("во "):
@@ -335,6 +338,12 @@ def private(db, u, text: str, think=None) -> tuple[str, list]:
     if what is not None and not u["grp"] and what not in answers.TALK and what not in ("help", "queue"):
         return ask_group(u)
     return service(db, what, u, u["grp"]) or ask(db, u, u["max_id"], text, think=think)
+
+
+def asked_day(rest: str) -> str | int | date:
+    """«/пары завтра», «/расписание 28.12»: день стоит после команды."""
+    what = answers.intent("пары " + rest)
+    return "today" if what is None or what in answers.TALK or what in ("help", "queue", "chat", "notices") else what
 
 
 def ask_group(u) -> tuple[str, list]:
@@ -442,7 +451,7 @@ def public(db, chat_id: int, user: dict, text: str, called: bool = False, think=
     if cmd == "find" and (not called or not rest or text.lower().startswith(("/", "найти", "поиск"))):
         return ask(db, None, user["user_id"], rest, chat_id, think) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
     if called and not text.startswith("/") and (cmd is None or rest):  # вопрос обычными словами
-        if found := busy_teacher(text):
+        if found := busy_teacher(text) or subject_teacher(row["grp"], text):
             return found, []
         what = answers.intent(text)
         if what is None or what in answers.TALK or row["grp"] and what not in ("help", "chat"):
@@ -456,6 +465,8 @@ def public(db, chat_id: int, user: dict, text: str, called: bool = False, think=
         return receptions(db, row["grp"], None)
     if cmd == "notices":
         return notices(db, row["grp"], None)
+    if cmd == "today" and rest:
+        return service(db, asked_day(rest), None, row["grp"], row["subgroup"])
     if cmd in ("today", "tomorrow", "now"):
         return lessons(db, cmd, row["grp"], None, row["subgroup"])
     words = f"\n\nИли спросите словами: «@{config.BOT_NAME} как взять академ», «какие пары в пятницу», «где корпус 5»." if config.BOT_NAME else ""
@@ -490,20 +501,51 @@ def title_of(d: date) -> str:
     return f"{DAYS[d.weekday()]}, {d.day} {MONTHS[d.month - 1]}"
 
 
-def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
-    """what: today, tomorrow, now или номер дня недели. u=None: ответ для общего чата."""
-    today, rows = schedule.today(), menu(u is not None)
-    day = today + timedelta(days=1 if what == "tomorrow" else 0 if isinstance(what, str) else (what - today.weekday()) % 7)
+def my_period(db, grp: str, u, subgroup: int, d: date) -> tuple[dict, list[dict]]:
+    """Две недели расписания вокруг дня и пары, которые касаются спросившего."""
     subs = json.loads(u["subs"]) if u else {}
+    s = schedule.for_group(grp, d)
+    try:
+        s["lessons"] = labs.apply(db, "real", grp, s["lessons"])
+    except LookupError:  # деление требует расписания за семестр, без него показываем как у вуза
+        pass
     teacher = u is not None and u["role"] == "teacher"
+    return s, [x for x in s["lessons"] if (univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"] if u else subgroup, subs))]
 
-    def period(d: date) -> tuple[dict, list[dict]]:
-        s = schedule.for_group(grp, d)
-        try:
-            s["lessons"] = labs.apply(db, "real", grp, s["lessons"])
-        except LookupError:  # деление требует расписания за семестр, без него показываем как у вуза
-            pass
-        return s, [x for x in s["lessons"] if (univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"] if u else subgroup, subs))]
+
+def week(db, what: str, grp: str, u, subgroup: int) -> str:
+    """Пары на неделю, по строке на пару. week: семь дней с сегодняшнего."""
+    today = schedule.today()
+    first = today + timedelta(days=7 - today.weekday() if what == "nextweek" else 0)
+    days = [first + timedelta(days=i) for i in range(7 - today.weekday() if what == "thisweek" else 7)]
+    s, mine, parts, known = None, [], [], False
+    for d in days:
+        if not s or not s["from"] <= d.isoformat() <= s["to"]:
+            try:
+                s, mine = my_period(db, grp, u, subgroup, d)
+            except LookupError as e:
+                return str(e.args[0] if e.args else "Расписание сейчас недоступно")
+        if not s["from"] <= d.isoformat() <= s["to"]:
+            continue
+        known = True
+        found = [f"{x['start']}  " + ", ".join(filter(None, (x["subject"], x["kind"].lower(), x["room"], f"подгруппа {x['sub']}" if x["sub"] else "")))
+                 for x in mine if x["date"] == d.isoformat()]
+        if found:
+            parts.append(title_of(d).capitalize() + "\n" + "\n".join(found))
+    head = f"{grp}\n{days[0].day} {MONTHS[days[0].month - 1]} – {days[-1].day} {MONTHS[days[-1].month - 1]}\n\n"
+    return head + ("\n\n".join(parts) or ("Пар нет." if known else "Расписания на эти дни на сайте ВятГУ пока нет."))
+
+
+def lessons(db, what, grp: str, u, subgroup: int = 0) -> tuple[str, list]:
+    """what: today, tomorrow, now, номер дня недели, число или неделя целиком. u=None: ответ для общего чата."""
+    today, rows = schedule.today(), menu(u is not None)
+    if what == "nodate":
+        return "Такого числа в календаре нет. Напишите, например: пары 28 декабря.", rows
+    if what in WEEKS:
+        return week(db, what, grp, u, subgroup), rows
+    day = what if isinstance(what, date) else today + timedelta(days=1 if what == "tomorrow" else 0 if isinstance(what, str) else (what - today.weekday()) % 7)
+    teacher = u is not None and u["role"] == "teacher"
+    period = lambda d: my_period(db, grp, u, subgroup, d)  # noqa: E731
 
     try:
         s, mine = period(day)
@@ -583,8 +625,26 @@ def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     return f"{title}\n\n" + "\n\n".join(parts), menu(u is not None, rows)
 
 
+def from_admin(db, topic: str = "") -> str:
+    """Что администратор сейчас сообщает всем: сбой висит до «снова работает», прочее два дня. topic: danger или outage."""
+    seen, parts, now = set(), [], int(time.time())
+    for r in db.execute("SELECT * FROM alerts WHERE space='real' AND created_at>? ORDER BY id DESC LIMIT 50", (now - alerts.KEEP,)):
+        old = r["about"] in seen or r["state"] != "down" and r["created_at"] < now - 2 * 86400
+        if r["about"]:
+            seen.add(r["about"])
+        if not old and (not topic or not r["about"] or (r["about"] == "drone") == (topic == "danger")):
+            parts.append(r["text"] + time.strftime("\n%d.%m в %H:%M", time.gmtime(r["created_at"] + 3 * 3600)))
+    return "Сообщения администратора:\n\n" + "\n\n".join(parts[:3]) if parts else ""
+
+
 def notices(db, grp: str, u) -> tuple[str, list]:
-    """Последние объявления преподавателей всей группе. Личные и файлы только в приложении. Отвечаем на вопрос, сами не рассылаем."""
+    """Сообщения администратора и последние объявления преподавателей группе. Отвечаем на вопрос, сами не рассылаем."""
+    call, (text, rows) = from_admin(db), group_notices(db, grp, u)
+    return "\n\n".join(filter(None, (call, text))), rows
+
+
+def group_notices(db, grp: str, u) -> tuple[str, list]:
+    """Личные объявления и файлы только в приложении."""
     if u is not None and not grp:
         return ask_group(u)
     if u is not None and not chats.confirmed(u):  # группу мог выбрать кто угодно
@@ -616,6 +676,15 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
     if what == "app":
         return "Конспекты, граф тем и тесты открываются в приложении ВятГУру.", menu(private_chat) if private_chat else (
             [[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
+    if what == "rooms":
+        return ("Свободные аудитории показывает приложение ВятГУру: внизу «Справка», потом «Свободные аудитории». Там выбирают корпус, день и пары.",
+                menu(True) if private_chat else [[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
+    if what == "bells":
+        return "Звонки в ВятГУ:\n" + "\n".join(f"{i} пара  {a}–{b}" for i, (a, b) in enumerate(places.SLOTS, 1)), menu(True) if private_chat else []
+    if what in ("danger", "outage"):
+        return from_admin(db, what) or (
+            "Администратор ВятГУру об опасности не сообщал. Это не значит, что её нет: следите за официальными сообщениями и следуйте указаниям сотрудников университета."
+            if what == "danger" else "О сбое администратор ВятГУру не сообщал. Если не получается войти, напишите мне «забыл пароль»."), menu(True) if private_chat else []
     if what == "help":
         return hello(u)
     if what == "chat":
@@ -632,14 +701,17 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
 def busy_teacher(text: str) -> str | None:
     """«Занятость преподавателя Иванова на понедельник»: пары из таблиц занятости ВятГУ. None: спросили о другом."""
     asked = answers.about_teacher(text)
-    if not asked:
+    guess = None if asked else answers.where_is(text)  # фамилия без слова «преподаватель»: не нашли, значит спросили о другом
+    if not asked and not guess:
         return None
-    words, when = asked
+    words, when = asked or (guess, "today")
     today = schedule.today()
-    day = today + timedelta(days=AHEAD[when] if when in AHEAD else (when - today.weekday()) % 7)
+    day = when if isinstance(when, date) else today + timedelta(days=AHEAD[when] if when in AHEAD else (when - today.weekday()) % 7)
     try:
         ready, total = places.loaded(today.isoformat())
         names = places.named(ready, words)
+        if guess and not names:
+            return None
         if len(ready) < total:
             places.warm_later()
         if not names:
@@ -650,12 +722,32 @@ def busy_teacher(text: str) -> str | None:
             return "Нашёл нескольких, уточните инициалы:\n" + "\n".join(names[:8])
         d = places.day_of(names[0], day.isoformat())
     except (LookupError, HTTPException):
+        if guess:
+            return None
         return "Таблицы занятости ВятГУ сейчас недоступны, поэтому про преподавателя сказать не могу. Попробуйте позже."
     head = f"{names[0]}\n{title_of(day).capitalize()}\n\n"
     if not d["slots"]:
         return head + "Таблицы занятости на этот день пока нет."
     lines = [f"{s['start']}–{s['end']}  " + "; ".join(f"{x['room']} {x['text']}".strip() for x in s["lessons"]) for s in d["slots"] if s["lessons"]]
     return head + ("\n".join(lines) or "Пар нет.") + "\n\nПо расписанию ВятГУ. Нет пары не значит, что преподаватель на месте."
+
+
+def subject_teacher(grp: str, text: str) -> str | None:
+    """«Кто ведёт математику»: ответ из расписания группы. None: спросили о другом или группы нет."""
+    m = re.fullmatch(r"(?:а )?кто (?:у (?:нас|меня) |нам )?(?:ведет|преподает|читает)(?: у (?:нас|меня)| нам)?(?: лекции| практики| лабы| лабораторные)?(?: по)? (.+)",
+                     answers.plain(text).strip(" ?!."))
+    if not m or not grp:
+        return None
+    want = [w[:-1] if len(w) > 4 else w for w in re.findall(r"\w+", m[1])]
+    try:
+        found = {(x["subject"], x["teacher"], x["kind"].lower()) for x in schedule.for_group(grp, schedule.today())["lessons"]
+                 if x["teacher"] and all(any(v.startswith(w) for v in re.findall(r"\w+", answers.plain(x["subject"]))) for w in want)}
+    except LookupError as e:
+        return str(e.args[0] if e.args else "Расписание сейчас недоступно")
+    if not found:
+        return f"В расписании {grp} на эти две недели такого предмета не нашёл."
+    lines = [f"{s}: {t}, " + ", ".join(sorted(k for s2, t2, k in found if (s2, t2) == (s, t))) for s, t in sorted({f[:2] for f in found})]
+    return f"{grp}\n" + "\n".join(lines[:8]) + "\n\nПо расписанию на эти две недели."
 
 
 def ask(db, u, max_id, question: str, chat_id: int | None = None, think=None) -> tuple[str, list]:

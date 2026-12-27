@@ -50,7 +50,7 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
       return h('div', { class: 'stack' }, !me().office && backBtn(), h('h1', {}, 'Чаты групп'),
         h('p', {}, 'Ссылку увидят студенты группы с учёткой ВятГУ и преподаватели, которые ведут у неё пары.'),
         fresh.length > 0 && [h('h2', {}, 'Выберите группу'), h('p', { class: 'small soft' }, 'В эти чаты добавили бота.'), h('div', { class: 'list' }, fresh.map(row))],
-        ready.length > 0 && [h('h2', {}, `Готово: ${ready.length}`), h('div', { class: 'list' }, ready.map(row))],
+        ready.length > 0 && [h('h2', {}, `Привязаны к группам: ${ready.length}`), h('div', { class: 'list' }, ready.map(row))],
         h('h2', {}, 'Добавить'),
         h('form', { class: 'stack', onsubmit: act(async () => {
           const r = await post('/chats', { text: text.value });
