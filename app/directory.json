@@ -160,7 +160,9 @@
    "email": [
     "martinson@vyatsu.ru",
     "inst_bbt@vyatsu.ru"
-   ]
+   ],
+   "post": "Директор",
+   "head": "Мартинсон Екатерина Александровна"
   },
   {
    "name": "Институт экономики и менеджмента",
@@ -171,7 +173,9 @@
    "email": [
     "fem_dekan@vyatsu.ru",
     "nk_savelyeva@vyatsu.ru"
-   ]
+   ],
+   "post": "Директор",
+   "head": "Савельева Надежда Константиновна"
   },
   {
    "name": "Факультет менеджмента и сервиса",
@@ -182,7 +186,9 @@
    "email": [
     "fem_dekan@vyatsu.ru",
     "soboleva@vyatsu.ru"
-   ]
+   ],
+   "post": "Декан",
+   "head": "Соболева Ольга Николаевна"
   },
   {
    "name": "Факультет экономики и финансов",
@@ -192,7 +198,9 @@
    "phone": "8 (8332) 742-652",
    "email": [
     "usr08814@vyatsu.ru"
-   ]
+   ],
+   "post": "Декан",
+   "head": "Горячих Светлана Павловна"
   },
   {
    "name": "Институт гуманитарных и социальных наук",
@@ -212,7 +220,9 @@
    "phone": "8 (8332) 742-943, 208-926, 208-936",
    "email": [
     "usr11465@vyatsu.ru"
-   ]
+   ],
+   "post": "Декан",
+   "head": "Ефимова Наталья Михайловна"
   },
   {
    "name": "Факультет филологии и медиакоммуникаций",
@@ -223,7 +233,9 @@
    "email": [
     "yuv_igoshina@vyatsu.ru",
     "ffm@vyatsu.ru"
-   ]
+   ],
+   "post": "Декан",
+   "head": "Игошина Юлия Викторовна"
   },
   {
    "name": "Факультет лингвистики",
@@ -233,7 +245,9 @@
    "phone": "8 (8332) 742-447",
    "email": [
     "usr11658@vyatsu.ru"
-   ]
+   ],
+   "post": "Декан",
+   "head": "Обухова Ольга Николаевна"
   },
   {
    "name": "Факультет международного образования",
@@ -243,7 +257,9 @@
    "phone": "8 (8332) 742-859",
    "email": [
     "ia_merkulova@vyatsu.ru"
-   ]
+   ],
+   "post": "Декан",
+   "head": "Меркулова Ирина Александровна"
   },
   {
    "name": "Институт математики и информационных систем",
@@ -253,7 +269,9 @@
    "phone": "8 (8332) 742-410",
    "email": [
     "tchistyakov@vyatsu.ru"
-   ]
+   ],
+   "post": "Директор",
+   "head": "Чистяков Геннадий Андреевич"
   },
   {
    "name": "Факультет автоматики и вычислительной техники",
@@ -263,7 +281,9 @@
    "phone": "8 (8332) 742-510, 357-039 (деканат)",
    "email": [
     "repkin@vyatsu.ru"
-   ]
+   ],
+   "post": "И. о. декана",
+   "head": "Репкин Дмитрий Александрович"
   },
   {
    "name": "Факультет компьютерных и физико-математических наук",
@@ -273,7 +293,9 @@
    "phone": "8 (8332) 742-412, 208-961 (деканат)",
    "email": [
     "na_bushmeleva@vyatsu.ru"
-   ]
+   ],
+   "post": "И. о. декана",
+   "head": "Чистяков Геннадий Андреевич"
   },
   {
    "name": "Политехнический институт",
@@ -376,7 +398,9 @@
    "email": [
     "lv_vahrusheva@vyatsu.ru",
     "SPO_vyatsu@vyatsu.ru"
-   ]
+   ],
+   "post": "Директор",
+   "head": "Вахрушева Людмила Викторовна"
   }
  ],
  "buildings": [
@@ -710,7 +734,8 @@
  "sources": {
   "contacts": "https://old.vyatsu.ru/studentu-1/pervokursniku/adresa-i-telefonyi-uchebnyih-korpusov-fakul-tetov.html",
   "forms": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/blanki-dokumentov-2.html",
-  "okr": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/kontaktyi-i-grafik-rabotyi-vzf.html"
+  "okr": "https://old.vyatsu.ru/sotrudniku/otdel/otdel-koordinatsii-rabotyi-so-studentami-1/kontaktyi-i-grafik-rabotyi-vzf.html",
+  "heads": "https://new.vyatsu.ru/sveden/struct/"
  },
  "okr": {
   "name": "Отдел координации работы со студентами (ОКР)",
@@ -718,5 +743,10 @@
   "building": 5,
   "phone": "(8332) 74-26-57",
   "email": "okr@vyatsu.ru"
+ },
+ "rector": {
+  "post": "Ректор ВятГУ",
+  "name": "Пугач Валентин Николаевич",
+  "source": "https://www.vyatsu.ru/contacts/15"
  }
 }

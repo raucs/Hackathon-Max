@@ -2,6 +2,7 @@
 from fastapi.testclient import TestClient
 
 from app import alerts
+from app.db import connect
 from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
 
 
@@ -12,6 +13,9 @@ def enter(c, person, room):
 def people(c):
     first = demo(c)
     room = c.get("/api/me", headers=first).json()["room"]
+    db = connect()
+    db.execute("DELETE FROM alerts WHERE space=?", (room,))  # приветствие новой комнаты проверяем отдельно
+    db.close()
     return first, enter(c, "s201", room), enter(c, "t1", room), enter(c, "a1", room)
 
 

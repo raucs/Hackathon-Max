@@ -38,6 +38,11 @@ export const startParam = () =>
   app()?.initDataUnsafe?.start_param || new URLSearchParams(initData()).get('start_param') ||
   new URLSearchParams(location.search).get('startapp') || '';
 
+/** Ссылки приходят и от людей: открываем только http и https, остальное считаем пустым. */
+export function safeUrl(raw) {
+  try { const u = new URL(raw, location.origin); return ['http:', 'https:'].includes(u.protocol) ? u.href : null; } catch { return null; }
+}
+
 /** Чат открывается прямо в MAX. false: пусть ссылку откроет браузер. */
 export function openChat(url) {
   const w = app();
@@ -72,7 +77,8 @@ export async function share(text, link) {
   const w = app();
   try {
     if (w?.shareMaxContent) return (await w.shareMaxContent({ text, link })).status;
-    if (navigator.share) { await navigator.share({ text, url: link }); return 'shared'; }
+    // на компьютере системное окно часто не появляется вовсе, поэтому там сразу копируем ссылку и говорим об этом
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) { await navigator.share({ text, url: link }); return 'shared'; }
   } catch (e) {
     if (e?.name === 'AbortError') return 'cancelled';
   }
@@ -86,7 +92,8 @@ export async function copy(text) {
   t.style.cssText = 'position:fixed;opacity:0';
   (document.querySelector('dialog[open]') || document.body).append(t);
   t.select();
-  const ok = document.execCommand('copy');
+  let ok = false;
+  try { ok = !!document.execCommand?.('copy'); } catch { /* тогда ссылку покажем в окне */ }
   t.remove();
   return ok;
 }

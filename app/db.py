@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS entries(
   ticket TEXT NOT NULL, prio INTEGER NOT NULL DEFAULT 0, late INTEGER NOT NULL DEFAULT 0, pos INTEGER,
   drawn_pos INTEGER, state TEXT NOT NULL DEFAULT 'waiting' CHECK(state IN ('waiting','now','done')),
   done_at INTEGER, UNIQUE(reception_id, user_id));
--- Темы пар. Копия темы у каждого своя, строка в topic_copies остаётся и после удаления копии
+-- Темы пар. body (добавляется ниже): лекция, которую приложил преподаватель. Копия темы у каждого своя, строка в topic_copies остаётся и после удаления копии
 CREATE TABLE IF NOT EXISTS topics(
   id INTEGER PRIMARY KEY, space TEXT NOT NULL, grp TEXT NOT NULL, day TEXT NOT NULL, start TEXT NOT NULL,
   subject TEXT NOT NULL, sub INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL,
@@ -110,7 +110,7 @@ def init() -> None:
     db = connect()
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    for table, column, default in (("receptions", "grps", ""), ("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]")):  # старая база
+    for table, column, default in (("receptions", "grps", ""), ("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]"), ("topics", "body", "")):  # старая база
         if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
     if "start_at" not in {r["name"] for r in db.execute("PRAGMA table_info(receptions)")}:

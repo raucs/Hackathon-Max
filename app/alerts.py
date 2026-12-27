@@ -15,6 +15,7 @@ from .db import connect, get_db, tx
 router = APIRouter(prefix="/api")
 KEEP = 14 * 86400  # старше двух недель не показываем
 PER_DAY = 30
+DEMO_FRESH = 3600  # в общей демо-комнате чужая проба «Moodle не работает» не должна пугать следующего гостя
 SCHEMA = """
 -- about: о какой системе речь, новое сообщение о ней сменяет прежнее. state: down не работает, up снова работает, info просто новость
 CREATE TABLE IF NOT EXISTS alerts(
@@ -47,7 +48,7 @@ def alerts(u=Depends(auth.current_user), db=Depends(get_db)):
                         " EXISTS(SELECT 1 FROM alert_reads r WHERE r.alert_id=a.id AND r.user_id=?) done"
                         " FROM alerts a WHERE space=? AND created_at>? ORDER BY id DESC LIMIT 50", (u["id"], u["space"], int(time.time()) - KEEP)):
         out.append({k: r[k] for k in ("id", "about", "state", "text", "created_at")}
-                   | {"actual": r["about"] not in seen, "read": bool(r["done"]), "seen": r["seen"] if admin else 0})
+                   | {"actual": r["about"] not in seen and not (u["space"] != "real" and r["about"] and time.time() - r["created_at"] > DEMO_FRESH), "read": bool(r["done"]), "seen": r["seen"] if admin else 0})
         if r["about"]:
             seen.add(r["about"])
     return out

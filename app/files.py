@@ -5,10 +5,12 @@
 """
 import hashlib
 import hmac
+import io
 import re
 import secrets
 import shutil
 import time
+import zipfile
 from pathlib import Path, PurePath
 
 from . import config
@@ -86,6 +88,41 @@ def url(db, fid: int, uid: int) -> str:
 
 def check(db, fid: int, uid: int, until: int, sign: str) -> bool:
     return until > time.time() and hmac.compare_digest(sign.encode(), _sign(db, fid, uid, until).encode())
+
+
+def graph_url(db, uid: int, mid: int, depth: int) -> str:
+    until = (int(time.time()) // 3600 + 2) * 3600
+    return f"/api/export/graph/{uid}/{mid}/{depth}/{until}/{_sign(db, 'graph', uid, mid, depth, until)}"
+
+
+def graph_check(db, uid: int, mid: int, depth: int, until: int, sign: str) -> bool:
+    return until > time.time() and hmac.compare_digest(sign.encode(), _sign(db, "graph", uid, mid, depth, until).encode())
+
+
+def graph_zip(items: list[dict], links: list[dict]) -> bytes:
+    """Темы папками по предметам и связи в виде [[ссылок]]: такой архив открывается в Obsidian как готовый граф."""
+    names, taken = {}, set()
+    for m in items:
+        base = name = note_name(m["title"])[:-3][:100].strip()
+        n = 1
+        while name.lower() in taken:  # Obsidian ищет заметку по имени, поэтому оно одно на весь архив
+            n += 1
+            name = f"{base} ({n})"
+        taken.add(name.lower())
+        names[m["id"]] = name
+    near: dict[int, list[int]] = {}
+    for x in links:
+        if x["a"] in names and x["b"] in names:
+            near.setdefault(x["a"], []).append(x["b"])
+            near.setdefault(x["b"], []).append(x["a"])
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for m in items:
+            text = note_text(m["title"], m["subject"], m["body"] or "Конспекта пока нет.")
+            if near.get(m["id"]):
+                text += "\n## Связанные темы\n\n" + "\n".join(f"- [[{names[i]}]]" for i in dict.fromkeys(near[m["id"]])) + "\n"
+            z.writestr(f"{note_name(m['subject'])[:-3][:80].strip()}/{names[m['id']]}.md", text)
+    return out.getvalue()
 
 
 def note_url(db, mid: int, uid: int) -> str:

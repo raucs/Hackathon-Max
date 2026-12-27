@@ -10,6 +10,8 @@
 import hashlib
 import secrets
 
+OVERTIME = 3600  # на столько приём может затянуться, потом закрываем его сами
+
 
 def new_secret() -> tuple[str, str]:
     secret = secrets.token_hex(16)

@@ -46,6 +46,20 @@ ORDER = "перв втор трет четверт пят шест седьм в
 DAYS = "понедельник вторник сред[ауеы] четверг пятниц суббот воскресен".split()
 
 
+ABOUT = ("Я ВятГУру, помощник студентов ВятГУ в MAX. Показываю пары и темы занятий, говорю, кто принимает защиты и какая очередь, "
+         "нахожу преподавателя и отвечаю на вопросы об учёбе по справочнику вуза.\n\n"
+         "Например: «пары завтра», «занятость преподавателя Иванов на среду», «как взять академ», «декан ФАВТ».\n\n"
+         "Меня сделала команда студентов, это не официальный сервис университета.")
+SMALL_TALK = {
+    "thanks": "Пожалуйста! Спрашивайте ещё.",
+    "about": ABOUT,
+    "hi": "Привет! Подскажу пары, приёмы и дела в вузе. Спросите, например: «какие пары завтра».",
+    "mood": "Всё хорошо, спасибо! Чем помочь с учёбой?",
+    "bye": "До встречи! Удачи на парах.",
+}
+TALK = {*SMALL_TALK, "app", "mygroup"}  # на это можно ответить и без группы
+
+
 def plain(text: str) -> str:
     return " ".join(text.lower().replace("ё", "е").split())
 
@@ -55,7 +69,17 @@ def intent(question: str) -> str | int | None:
     q = plain(question).strip(" ?!.")
     if re.fullmatch(r"(большое )?(спасибо|спс|благодарю)( большое)?", q):
         return "thanks"
-    if re.search(r"^(привет|здравствуй|добрый (день|вечер)|хай\b)|кто ты|ты кто|что (ты )?(умеешь|можешь)|как (тобой|ботом) пользоваться", q):
+    if re.search(r"(расскажи|скажи|напиши) (мне |нам )?(про|о|об) (себя|себе)|кто ты\b|ты кто\b|кто тебя (сделал|создал)|^о (боте|тебе|себе)$|что ты такое|как тебя зовут|представься", q):
+        return "about"
+    if re.search(r"в какой .*групп\w* .*(учусь|состою|числюсь)|в какой (я|мы) групп|(какая|какой) (у меня|моя|я) групп|^моя групп|номер моей групп", q):
+        return "mygroup"
+    if re.fullmatch(r"(скажи|передай|напиши) (всем |нам |мне )?привет\w*", q):
+        return "hi"
+    if re.fullmatch(r"(привет\w* )?(как (у тебя )?(дела|жизнь|настроение)|как ты|ты как)", q):
+        return "mood"
+    if re.fullmatch(r"(пока|до свидания|до встречи|спокойной ночи|хорошего (дня|вечера))( всем)?", q):
+        return "bye"
+    if re.search(r"^(привет|здравствуй|добрый (день|вечер)|хай\b)|что (ты )?(умеешь|можешь)|как (тобой|ботом) пользоваться", q):
         return "help"
     if re.search(r"конспект|пройти тест|граф\w* (тем|конспект|знани)", q):
         return "app"
@@ -78,6 +102,19 @@ def intent(question: str) -> str | int | None:
     return "now" if re.search(r"сейчас|следующ|ближайш|идет", q) else "today"
 
 
+def about_teacher(question: str) -> tuple[list[str], str | int] | None:
+    """Фамилия и день из вопроса о занятости преподавателя. None: вопрос о другом."""
+    q = plain(question).replace(".", " ").strip(" ?!")
+    if not re.search(r"преподават|препод\b|препода\b|занятост", q) or not re.search(r"занят|расписани|\bпар[аыу]?\b|\bгде\b|когда|свобод", q):
+        return None
+    if re.search(r"аудитор|кабинет|корпус|\bпо\b|\bкак\b", q):
+        return None
+    when = "after" if "послезавтра" in q else "tomorrow" if "завтра" in q else next((i for i, d in enumerate(DAYS) if re.search(r"\b" + d, q)), "today")
+    skip = r"преподават\w*|препод\w*|занят\w*|расписани\w*|свобод\w*|пар[аыу]?|найти|напиши|покажи|скажи|подскажи|узнать|мне|какая|какие|какое|сколько|где|когда|будет|есть|ли|у|на|в|во|сейчас|сегодня|завтра|послезавтра|пожалуйста|это|день|и|недел\w*|" + "|".join(d + r"\w*" for d in DAYS)
+    words = [w for w in re.findall(r"[а-я-]+", q) if not re.fullmatch(skip, w)]
+    return (words, when) if words and len(words[0]) + len(words) > 2 and len(words) <= 3 else None
+
+
 # ---------- карточки: текст и кнопки со ссылками ----------
 def link(text: str, url: str) -> list[dict]:
     return [{"type": "link", "text": text[:100], "url": url}]
@@ -96,7 +133,8 @@ def help_card(x: dict) -> tuple[str, list]:
 
 def faculty_card(f: dict) -> tuple[str, list]:
     room = f", каб. {f['room']}" if f["room"] else ""
-    return f"{f['name']}\nКорпус {f['building']}, {PLACES[f['building']]['address']}{room}\n{f['phone']}\n{', '.join(f['email'])}", []
+    head = f"\n{f['post']}: {f['head']}" if f.get("head") else ""
+    return f"{f['name']}{head}\nКорпус {f['building']}, {PLACES[f['building']]['address']}{room}\n{f['phone']}\n{', '.join(f['email'])}", []
 
 
 def building_card(b: dict) -> tuple[str, list]:
@@ -127,7 +165,14 @@ def by_rule(q: str) -> list[tuple[str, list]]:
     n = int(number[1] or number[2]) if number else next((i for i, w in enumerate(ORDER, 1) if re.search(rf"\b{w}\w* корпус", q)), 0)
     if n in PLACES:
         return [building_card(PLACES[n])]
+    if re.search(r"\bректор", q):
+        x = DIRECTORY["rector"]
+        return [(f"{x['post']}: {x['name']}", [link("Страница на сайте ВятГУ", x["source"])])]
     words = set(re.findall(r"\w+", q))
+    last = {w[:len(w) - n] for w in words if len(w) > 4 for n in range(3)}  # «Репкин», «Репкина», «Репкину»
+    people = [f for f in DIRECTORY["faculties"] if f.get("head") and plain(f["head"]).split()[0] in last]
+    if people:
+        return [faculty_card(f) for f in people]
     found = [faculty_card(f) for short, f in SHORT if any(len(s) > 2 and s in words for s in short)]
     if not found and re.search(r"декан|дирекц|факультет|институт", q):
         named = {w[:6] for w in words if len(w) > 5} - {"декана", "дирекц", "факуль", "инстит"}

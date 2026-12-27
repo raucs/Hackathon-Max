@@ -278,6 +278,20 @@ def _plain(s: str) -> str:
     return s.lower().replace("ё", "е")
 
 
+def named(ready: list, asked: list[str]) -> list[str]:
+    """Преподаватели, которых назвали словами: «Наумович», «у Иванова П. С.», «Анна Петрова». Падеж фамилии и порядок слов не важны."""
+    out = set()
+    for name in {n for _, names in ready for n in names if n}:
+        last, *rest = _plain(name).replace(".", " ").split()
+        for i, w in enumerate(asked):
+            forms = {w, w[:-1], w[:-1] + "а", w[:-1] + "я", w[:-2], w[:-2] + "а", w[:-2] + "ая", w[:-3] + "ий", w[:-3] + "ый", w[:-3] + "ой"} if len(w) > 4 else {w}
+            others = asked[:i] + asked[i + 1:]
+            if last in forms and (not others or [x[0] for x in others] == [x[0] for x in rest][:len(others)]):
+                out.add((last != w, name))
+    exact = [n for near, n in out if not near]  # «Иванова» это сама Иванова, а не Иванов в родительном падеже, если есть обе
+    return sorted(exact or [n for _, n in out])
+
+
 @router.get("/places/teachers")
 def teachers(q: str = Query("", max_length=60), _=Depends(auth.current_user)):
     try:
@@ -298,9 +312,12 @@ def teachers(q: str = Query("", max_length=60), _=Depends(auth.current_user)):
 
 @router.get("/places/teacher")
 def teacher(name: str = Query(max_length=120), day: date | None = None, _=Depends(auth.current_user)):
+    return day_of(name, day.isoformat() if day else schedule.today().isoformat())
+
+
+def day_of(name: str, day: str) -> dict:
     """Один человек бывает записан на двух кафедрах, и пары каждая показывает только свои, поэтому складываем все."""
     today = schedule.today().isoformat()
-    day = day.isoformat() if day else today
     out = {"today": today, "day": day, "name": name, "departments": [], "slots": [], "sources": [], "stale": False}
     slots: dict[tuple, list] = {}
     try:

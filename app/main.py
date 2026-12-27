@@ -3,6 +3,8 @@ import base64
 import hmac
 import json
 import logging
+import mimetypes
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -19,8 +21,10 @@ from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowle
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
+mimetypes.add_type("font/woff2", ".woff2")  # в образе сервера этого типа в системном списке нет
 # пароли демо публичные, поэтому место, которое оно займёт, ограничено
 MAX_ROOMS, DEMO_MATERIALS, DEMO_TEXT = 1000, 70, 200_000_000
+DEMO_LECTURE = 30_000  # лекцию преподавателя получает каждый студент группы, поэтому в демо она короче
 MAX_BODY = 64 * 1024 * 1024
 CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' data: blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'self'; "
@@ -224,7 +228,7 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
 
 
 @app.get("/api/demo/people")
-def demo_people():
+def demo_people(_=Depends(auth.current_user)):
     """Вымышленные люди, за которых можно войти в демо."""
     if not config.DEMO_MODE:
         raise HTTPException(403, "Демо-режим выключен")
@@ -394,6 +398,8 @@ def seed_demo(db, space: str) -> None:
                    (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
     seed_queue(db, space)
     seed_notices(db, space)
+    admin = add_person(db, space, univer.everyone()["admins"][0]["id"])
+    db.execute("INSERT INTO alerts(space,author_id,text,created_at) VALUES(?,?,?,?)", (space, admin, demo.ALERT, now()))
     # ссылки пустые: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
     seed_chats(db, space)
 
@@ -462,7 +468,7 @@ def get_me(u=Depends(auth.current_user), authorization: str = Header(""), db=Dep
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
             "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "office": chats.only_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
             "fixed": [k for k in ("name", "group") if fixed_of(u).get(k) and (k == "name" or u["role"] != "teacher")],
-            "groups": univer.groups_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
+            "groups": univer.groups_of(u), "subjects": univer.subjects_of(u), "person": univer.initials(u["person"]) if u["space"] == "real" else u["person"],
             "room": u["space"] if u["space"] != "real" else None,
             "shared": u["space"] != "real" and u["space"] == shared_room(db), "reset": may_reset(db, u, authorization),
             "room_link": link("", u["space"]) if u["space"] != "real" else None,
@@ -602,8 +608,7 @@ class Topic(BaseModel):
     groups: list[Annotated[str, Field(max_length=40)]] = Field([], max_length=20)  # пусто: выбранная группа
 
 
-@app.get("/api/topics/choices")
-def topic_choices(subject: str = Query(max_length=200), u=Depends(auth.current_user), db=Depends(get_db)):
+def course(db, u, subject: str) -> dict:
     """Темы курса в Moodle, из которых преподаватель выбирает тему пары."""
     if u["role"] != "teacher":
         raise HTTPException(403, "Тему занятия ставит преподаватель")
@@ -619,6 +624,73 @@ def topic_choices(subject: str = Query(max_length=200), u=Depends(auth.current_u
     used = {r["title"].lower() for r in db.execute("SELECT title FROM topics WHERE space=? AND grp=? AND subject=?",
                                                     (u["space"], u["grp"], subject))}
     return {"source": source, "items": [{"title": t, "used": t.lower() in used} for t in found]}
+
+
+@app.get("/api/topics/choices")
+def topic_choices(subject: str = Query(max_length=200), u=Depends(auth.current_user), db=Depends(get_db)):
+    return course(db, u, subject)
+
+
+def coming(db, u, subject: str) -> list[list[tuple[str, dict]]]:
+    """Будущие лекции преподавателя без темы, по порядку. Общая для потока лекция это одна пара у нескольких групп."""
+    found: dict[tuple, list] = {}
+    for grp in univer.groups_of(u) or [u["grp"]]:
+        me, known = {**dict(u), "grp": grp}, topics.titles(db, u["space"], grp)
+        try:
+            lessons = univer.assign(me, split.semester(grp)[0])
+        except LookupError as e:
+            raise HTTPException(503, "Расписание сейчас недоступно, попробуйте позже") from e
+        for x in lessons:
+            if x["subject"] == subject and x["kind"].lower().startswith("лекц") and univer.owns(me, x) and topics.moment(x["date"], x["start"]) > now():
+                found.setdefault((x["date"], x["start"], x["sub"]), []).append((grp, x, (x["date"], x["start"], subject, x["sub"]) in known))
+    return [[(g, x) for g, x, _ in same] for _, same in sorted(found.items()) if not any(busy for *_, busy in same)]
+
+
+class Fill(BaseModel):
+    subject: str = Field(max_length=200)
+    save: bool = False  # сначала преподаватель видит, что куда встанет
+
+
+@app.post("/api/topics/fill")
+def fill_topics(x: Fill, u=Depends(auth.current_user), db=Depends(get_db)):
+    """Темы курса по порядку на будущие лекции, начиная после последней поставленной. Практики и лабораторные не трогаем."""
+    items = course(db, u, x.subject)["items"]
+    if not u["grp"]:
+        raise HTTPException(409, "Сначала выберите группу")
+    ready = [t["title"] for t in items[max((i for i, t in enumerate(items, 1) if t["used"]), default=0):]]
+    pairs = list(zip(ready, coming(db, u, x.subject)))
+    if x.save:
+        with tx(db):
+            for title, same in pairs:
+                for grp, lesson in same:
+                    topics.put(db, u["space"], grp, lesson, title[:120], "teacher")
+    return [{"title": t, "day": same[0][1]["date"], "start": same[0][1]["start"]} for t, same in pairs]
+
+
+@app.post("/api/topics/file")
+def attach_lecture(file: UploadFile, day: Annotated[date, Form()], start: Annotated[str, Form(pattern=r"^\d\d:\d\d$")],
+                   subject: Annotated[str, Form(max_length=200)], sub: Annotated[int, Form(ge=0, le=9)] = 0,
+                   title: Annotated[str, Form(max_length=120)] = "", groups: Annotated[list[str], Form(max_length=20)] = [],
+                   u=Depends(auth.current_user), db=Depends(get_db)):
+    """Презентация или конспект преподавателя к паре. Текст появится на графе у группы вместе с темой."""
+    if u["role"] != "teacher":
+        raise HTTPException(403, "Лекцию к паре прикладывает преподаватель")
+    if not u["grp"]:
+        raise HTTPException(409, "Сначала выберите группу")
+    x = Topic(day=day, start=start, subject=subject, sub=sub)
+    ready = [(g, own_lesson({**dict(u), "grp": g}, x)) for g in dict.fromkeys(groups or [u["grp"]])]
+    try:
+        name, _, text = extract.from_file(file.filename or "", file.file.read(extract.MAX_FILE + 1))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if u["space"] != "real":
+        text = text[:DEMO_LECTURE]
+    with tx(db):
+        for grp, lesson in ready:
+            old = topics.titles(db, u["space"], grp).get((x.day.isoformat(), start, subject, sub))
+            topics.put(db, u["space"], grp, lesson, " ".join(title.split()) or (old and old["title"]) or name, "teacher")
+            topics.attach(db, u["space"], grp, lesson, text)
+    return {}
 
 
 @app.post("/api/topics")
@@ -852,6 +924,17 @@ def room_for(db, uid: int, more: int = 1) -> None:
 _links: dict[int, tuple] = {}
 
 
+def connections(db, uid: int, items: list[dict]) -> tuple:
+    marks = {(r["a"], r["b"]): r["mark"] for r in db.execute("SELECT * FROM link_marks WHERE user_id=?", (uid,))}
+    key = (tuple((m["id"], m["title"], m["body"], m["subject"], m["ord"], m["start_at"]) for m in items), tuple(sorted(marks.items())))
+    have = _links.get(uid)
+    if not have or have[0] != key:  # экран спрашивает граф раз в пять секунд, а меняется он редко
+        if len(_links) > 200:
+            _links.clear()
+        have = _links[uid] = (key, knowledge.build_graph(items, marks))
+    return have[1]
+
+
 @app.get("/api/graph")
 def graph(u=Depends(auth.current_user), db=Depends(get_db)):
     if topics.waiting(db, u):
@@ -861,13 +944,7 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
         with tx(db):
             topics.deliver_history(db, u)
     items, lv = shelf(db, u["id"]), levels(db, u["id"])
-    marks = {(r["a"], r["b"]): r["mark"] for r in db.execute("SELECT * FROM link_marks WHERE user_id=?", (u["id"],))}
-    key = (tuple((m["id"], m["title"], m["body"], m["subject"], m["ord"], m["start_at"]) for m in items), tuple(sorted(marks.items())))
-    if _links.get(u["id"], (None,))[0] != key:  # экран спрашивает граф раз в пять секунд, а меняется он редко
-        if len(_links) > 200:
-            _links.clear()
-        _links[u["id"]] = (key, knowledge.build_graph(items, marks))
-    links, concepts, bridges = _links[u["id"]][1]
+    links, concepts, bridges = connections(db, u["id"], items)
     return {"nodes": [{"id": m["id"], "title": m["title"], "subject": m["subject"], "kind": m["kind"],
                        "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
                        "day": time.strftime("%Y-%m-%d", time.gmtime(m["start_at"] + 3 * 3600)) if m["start_at"] else "",  # дата пары по Москве
@@ -944,6 +1021,41 @@ def export_material(mid: int, uid: int, until: int, sign: str, db=Depends(get_db
         raise HTTPException(404, "Конспект пока пустой")
     return Response(files.note_text(m["title"], m["subject"], m["body"]), media_type="application/octet-stream",
                     headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(files.note_name(m['title']))}"})
+
+
+def around(items: list[dict], links: list[dict], mid: int, depth: int) -> list[dict]:
+    """Тема и всё, что связано с ней не дальше чем через depth шагов."""
+    near = {mid}
+    for _ in range(depth):
+        near |= {v for x in links if {x["a"], x["b"]} & near for v in (x["a"], x["b"])}
+    return [m for m in items if m["id"] in near]
+
+
+def graph_part(db, uid: int, mid: int, depth: int) -> tuple[list[dict], list[dict]]:
+    items = shelf(db, uid)
+    links = connections(db, uid, items)[0]
+    return (around(items, links, mid, depth) if mid else items), links
+
+
+@app.get("/api/export-link")
+def export_link(material: int = 0, depth: int = Query(1, ge=1, le=3), u=Depends(auth.current_user), db=Depends(get_db)):
+    """Ссылка на архив: весь граф или одна тема со связанными. Качает его MAX, поэтому вход заменяет подпись."""
+    if material:
+        name = one_material(db, u["id"], material)["title"]
+    found = graph_part(db, u["id"], material, depth)[0]
+    if not found:
+        raise HTTPException(404, "В графе пока пусто")
+    return {"name": files.note_name(name if material else "Граф ВятГУру")[:-3] + ".zip", "count": len(found),
+            "url": files.graph_url(db, u["id"], material, depth)}
+
+
+@app.get("/api/export/graph/{uid}/{mid}/{depth}/{until}/{sign}")
+def export_graph(uid: int, mid: int, depth: int, until: int, sign: str, db=Depends(get_db)):
+    if not files.graph_check(db, uid, mid, depth, until, sign):
+        raise HTTPException(403, "Ссылка устарела. Скачайте граф из приложения ещё раз")
+    name = files.note_name(one_material(db, uid, mid)["title"] if mid else "Граф ВятГУру")[:-3] + ".zip"
+    return Response(files.graph_zip(*graph_part(db, uid, mid, depth)), media_type="application/zip",
+                    headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(name)}"})
 
 
 @app.patch("/api/materials/{mid}")
@@ -1076,7 +1188,8 @@ class Number(BaseModel):
     number: str = Field(pattern=r"^\d{1,18}$")
 
 
-OVERTIME = 3 * 3600  # на столько начатый приём может затянуться, потом считаем, что его забыли завершить
+OVERTIME = queue.OVERTIME
+EXTRA = 30 * 60  # на столько продлевает приём одно нажатие
 FOR_GROUP = "(grp=? OR instr(grps, ','||?||',')>0)"  # приём для этой группы, своей или в числе нескольких
 
 
@@ -1097,7 +1210,19 @@ def add_reception(db, space, host, by_teacher, grp, subgroup, teacher, subject, 
          secret, commit, now())).lastrowid
 
 
+def expire(db, space: str) -> None:
+    """Приём, который забыли завершить, закрываем сами. Кого не успели принять, в следующий раз пойдут первыми."""
+    for r in db.execute("SELECT id FROM receptions WHERE space=? AND state<>'done' AND until_at<=?", (space, now() - OVERTIME)).fetchall():
+        finish(db, r["id"])
+
+
+def finish(db, rid: int) -> None:
+    db.execute("UPDATE receptions SET state='done' WHERE id=?", (rid,))
+    db.execute("UPDATE entries SET state='waiting' WHERE reception_id=? AND state='now'", (rid,))
+
+
 def reception(db, code: str, u) -> dict:
+    expire(db, u["space"])
     r = db.execute("SELECT * FROM receptions WHERE code=? AND space=?", (code, u["space"])).fetchone()
     if not r:
         raise HTTPException(404, "Приём не найден")
@@ -1175,18 +1300,42 @@ def to_end(db, rid: int, entry_id: int, why: int) -> None:
 
 @app.get("/api/receptions")
 def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
+    expire(db, u["space"])
+    teacher = u["role"] == "teacher"  # преподаватель видит свои приёмы во всех группах, а чужие ему не нужны
     rows = db.execute(
         "SELECT r.*, (SELECT COUNT(*) FROM entries e WHERE e.reception_id=r.id AND e.state<>'done') waiting,"
         " EXISTS(SELECT 1 FROM entries e WHERE e.reception_id=r.id AND e.user_id=?) joined"
-        f" FROM receptions r WHERE space=? AND ({FOR_GROUP} OR host_id=?) AND state<>'done'"
+        f" FROM receptions r WHERE space=? AND ({FOR_GROUP} OR host_id=? OR ?) AND state<>'done'"
         # начатый приём может затянуться, а просроченную запись видит только тот, кто её открыл
         " AND (until_at>? OR until_at>? AND (state<>'signup' OR host_id=?)) ORDER BY until_at",
-        (u["id"], u["space"], u["grp"], u["grp"], u["id"], now(), now() - OVERTIME, u["id"])).fetchall()
+        (u["id"], u["space"], u["grp"], u["grp"], u["id"], teacher, now(), now() - OVERTIME, u["id"])).fetchall()
+    if teacher:
+        rows = [r for r in rows if univer.own_queue(u, r)]
     if u["role"] == "student":  # приём другой подгруппы не показываем: записаться на него нельзя
         subs = json.loads(u["subs"])
         rows = [r for r in rows if r["joined"] or r["host_id"] == u["id"] or not r["subgroup"] or subs.get(r["subject"], u["subgroup"]) == r["subgroup"]]
     return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "until_at", "state", "subgroup", "waiting")},
              "groups": groups_in(r), "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
+
+
+ROOM = re.compile(r"(\d{1,2})-(\d{1,4}[а-я]{0,2}\d?)", re.I)
+
+
+def valid_room(raw: str, grps: list[str]) -> str:
+    """Аудитория вида «1-109», «онлайн» или любое место, которое есть в расписании группы, например спортзал."""
+    room = re.sub(r"\s*[-–—]\s*", "-", " ".join(raw.split()))
+    if room.lower() in ("онлайн", "дистанционно", "online"):
+        return "Онлайн"
+    m = ROOM.fullmatch(room)
+    if m and any(b["n"] == int(m[1]) for b in DIRECTORY["buildings"]):
+        return room
+    for grp in grps:
+        try:
+            if any(x["room"].lower() == room.lower() for x in split.semester(grp)[0]):
+                return room
+        except LookupError:
+            pass
+    raise HTTPException(400, "Укажите аудиторию как в расписании, например 1-109, или «онлайн»")
 
 
 def opener(u=Depends(auth.current_user)):
@@ -1261,7 +1410,9 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
             raise HTTPException(503, "Расписание сейчас недоступно, поэтому приём может открыть только преподаватель")
         if not any(d["subject"] == x.subject.strip() and x.teacher.strip() in d["teachers"] for d in known):
             raise HTTPException(409, "По расписанию этот преподаватель не ведёт у группы практики или лабораторные по этому предмету")
+    x.room = valid_room(x.room, grps)
     with tx(db):
+        expire(db, u["space"])
         # второй очереди к тому же преподавателю не заводим, а открываем ту, что уже есть
         for old in db.execute("SELECT * FROM receptions WHERE space=? AND subject=? AND state<>'done' AND until_at>?"
                               " AND (subgroup=? OR subgroup=0 OR ?=0)", (u["space"], x.subject.strip(), now(), x.subgroup, x.subgroup)).fetchall():
@@ -1315,7 +1466,7 @@ def join(code: str, x: Join, u=Depends(auth.current_user), db=Depends(get_db)):
 
 
 @app.post("/api/receptions/{code}/{action}")
-def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip", "end"],
+def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip", "end", "extend"],
         entry: Annotated[int | None, Body(embed=True)] = None, u=Depends(auth.current_user), db=Depends(get_db)):
     """entry: кого человек видел отвечающим, когда нажал «Принято» или «Не подошёл»."""
     with tx(db):
@@ -1323,7 +1474,7 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
         mine = db.execute("SELECT * FROM entries WHERE reception_id=? AND user_id=?", (r["id"], u["id"])).fetchone()
         current = db.execute("SELECT * FROM entries WHERE reception_id=? AND state='now'", (r["id"],)).fetchone()
         host = r["host_id"] == u["id"]
-        if action in ("close", "skip", "end") and not host:
+        if action in ("close", "skip", "end", "extend") and not host:
             raise HTTPException(403, "Это может только тот, кто открыл приём")
         if action in ("leave", "yield") and not mine:
             raise HTTPException(409, "Вас нет в этой очереди")
@@ -1359,8 +1510,14 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
                 raise HTTPException(409, "Сейчас отвечает другой человек")
             db.execute("UPDATE entries SET state='done', done_at=? WHERE id=?", (time.time_ns() // 1000, current["id"]))
         elif action == "end":
-            db.execute("UPDATE receptions SET state='done' WHERE id=?", (r["id"],))
-            db.execute("UPDATE entries SET state='waiting' WHERE reception_id=? AND state='now'", (r["id"],))
+            finish(db, r["id"])
+        elif action == "extend":
+            if r["state"] == "done":
+                raise HTTPException(409, "Приём уже закончился, откройте новый")
+            until = max(r["until_at"], now()) + EXTRA
+            if until > max(r["start_at"], now()) + 12 * 3600:
+                raise HTTPException(409, "Дольше продлить нельзя")
+            db.execute("UPDATE receptions SET until_at=? WHERE id=?", (until, r["id"]))
         r = reception(db, code, u)
         if r["state"] == "live":
             advance(db, r["id"])

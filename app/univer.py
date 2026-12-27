@@ -81,6 +81,13 @@ def groups_of(u) -> list[str]:
     return next((t["groups"] for t in teachers() if t["id"] == u["person"]), [])
 
 
+def subjects_of(u) -> list[str]:
+    """Что ведёт преподаватель. Как и с группами, известно только для демо."""
+    if u["role"] != "teacher" or u["space"] == "real":
+        return []
+    return next((t["subjects"] for t in teachers() if t["id"] == u["person"]), [])
+
+
 def assign(u, lessons: list[dict]) -> list[dict]:
     """В демо подставляет в пары вымышленных преподавателей, чтобы не приписывать настоящим чужие действия."""
     if u["space"] == "real":
@@ -98,6 +105,11 @@ def initials(name: str) -> str:
 
 def valid_name(name: str) -> bool:
     return bool(re.fullmatch(r"[А-ЯЁ][А-Яа-яЁё-]+ [А-ЯЁ]\.([А-ЯЁ]\.)?", initials(name)))
+
+
+def own_queue(u, r) -> bool:
+    """Приём этого преподавателя: открыл сам или староста открыл его от имени преподавателя."""
+    return r["host_id"] == u["id"] or not r["by_teacher"] and owns(u, {"teacher": r["teacher"]})
 
 
 def owns(u, lesson: dict) -> bool:

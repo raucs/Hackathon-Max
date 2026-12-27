@@ -47,7 +47,7 @@ const hue = subject => { if (!hues.has(subject)) hues.set(subject, HUES[hues.siz
 const tint = subject => ({ '--tint': hue(subject)[0], '--tone': hue(subject)[1] });
 const wide = matchMedia('(min-width:1000px)');
 const btn = (text, onclick, cls = '', props = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick, ...props }, text);
-const ext = (text, href, cls = '') => h('a', { href, target: '_blank', rel: 'noopener noreferrer', class: cls }, text);
+const ext = (text, href, cls = '') => h('a', { href: max.safeUrl(href), target: '_blank', rel: 'noopener noreferrer', class: cls }, text);
 const plural = (n, one, few, many) => {
   const a = n % 10, b = n % 100;
   return `${n} ${a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many}`;
@@ -64,15 +64,17 @@ let cfg = {}, me = null, start = '', ready = false;
 
 class ApiError extends Error { constructor(status, text) { super(text); this.status = status; } }
 async function api(method, path, body) {
+  if (method !== 'GET') asking.clear(); // после записи прежний ответ уже устарел
   const form = body instanceof FormData;
   let r;
   try {
     r = await fetch('/api' + path, {
-      method, signal: method === 'GET' ? AbortSignal.timeout?.(45000) : undefined, // зависший запрос не должен останавливать экран навсегда
+      method, signal: method === 'GET' ? AbortSignal.timeout?.(path === '/config' ? 12000 : 45000) : undefined, // зависший запрос не должен останавливать экран навсегда
       body: form ? body : method === 'GET' ? undefined : JSON.stringify(body || {}),
       headers: { ...(!form && method !== 'GET' && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
     });
   } catch { throw new ApiError(0, 'Нет связи с сервером. Проверьте интернет и повторите'); }
+  if (method !== 'GET') asking.clear();
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && token && !path.startsWith('/login')) {
     signOut();
@@ -83,7 +85,14 @@ async function api(method, path, body) {
   if (!r.ok) throw new ApiError(r.status, typeof data.detail === 'string' ? data.detail : 'Проверьте, что поля заполнены верно');
   return data;
 }
-const get = path => api('GET', path), post = (path, body) => api('POST', path, body);
+// Один и тот же вопрос серверу, заданный с разных мест экрана, пока ответа ещё нет, уходит один раз
+const asking = new Map();
+function get(path) {
+  const key = token + path;
+  if (!asking.has(key)) asking.set(key, api('GET', path).finally(() => asking.delete(key)));
+  return asking.get(key).then(structuredClone); // экраны правят ответ под себя, поэтому каждому своя копия
+}
+const post = (path, body) => api('POST', path, body);
 
 /** Незаконченный текст: MAX легко закрыть случайно, а конспект на телефоне пишут долго. base: с какого текста начали правку. */
 function draft(name, inputs, base = '') {
@@ -143,6 +152,7 @@ async function shareLink(text, path) {
   const url = new URL(path, location.origin).href;
   const r = await max.share(text, url);
   if (r === 'copied') toast('Ссылка скопирована, вставьте её в чат');
+  else if (r !== 'failed' && r !== 'cancelled') toast('Готово, ссылка отправлена');
   if (r === 'failed') sheet('Скопируйте ссылку', h('input', { value: url, readonly: true, 'aria-label': 'Ссылка', onfocus: e => e.target.select() }));
 }
 
@@ -217,7 +227,7 @@ function chrome(run) {
   const tab = run.screen.tab, nav = $('#nav'), demo = $('#demo');
   nav.hidden = !me || ['welcome', 'link'].includes(run.name);
   nav.classList.toggle('deep', !tab); // на телефоне вложенные экраны без нижней панели
-  $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.office ? 'Администратор' : me?.grp || '')));
+  $('#navme')?.replaceChildren(icon('user'), h('span', {}, me?.name || '', h('small', {}, me?.office ? 'Администратор' : me?.role === 'teacher' ? 'Преподаватель' : me?.grp || '')));
   nav.querySelectorAll('[data-tab]').forEach(b => { b.hidden = b.dataset.tab !== 'directory' && ['chats', 'broadcast', 'profile'].includes(b.dataset.tab) !== !!me?.office || b.dataset.tab === 'graph' && !studies(); });
   nav.querySelectorAll('button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   max.backButton((history.state?.depth || 0) > 0, back);
@@ -281,16 +291,17 @@ function device() {
   if (!id) { id = [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); store.set('device', id); }
   return id;
 }
+const showPassword = input => h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: e => { input.type = e.target.checked ? 'text' : 'password'; } }), 'Показать пароль');
 const testForm = () => {
   const login = h('input', { name: 'login', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', required: true, placeholder: 'student' });
-  const password = h('input', { name: 'password', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', required: true });
+  const password = h('input', { name: 'password', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', type: 'password', required: true });
   const d = sheet('Тестовый вход', h('p', {}, 'Для экспертов: логин и пароль с листка команды. Люди внутри вымышлены, комната одна на всех: очередь, рейтинг и объявления общие.'),
     h('form', { class: 'stack', onsubmit: act(async () => {
       const { instead } = await signIn('account', { login: login.value, password: password.value, init_data: max.initData(), device: device() });
       d.close();
       await enter();
       if (instead) sheet(`Вы вошли как ${me.name}`, h('p', {}, `${instead}: за этого студента уже вошли с другого телефона. Вам достался другой студент той же группы, ${me.grp}.`));
-    }) }, h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password), h('button', { class: 'btn main wide' }, 'Войти')));
+    }) }, h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password), showPassword(password), h('button', { class: 'btn main wide' }, 'Войти')));
 };
 const testBtn = () => cfg.test && btn('Тестовый вход для экспертов', testForm, 'wide');
 const accountForm = (button, cls = 'main wide') => {
@@ -340,7 +351,7 @@ screens.welcome = {
 screens.link = {
   view: () => gate(h('p', { class: 'big' }, 'Привяжите учётку ВятГУ'),
     h('p', {}, 'Это нужно один раз. Имя и группа подставятся сами, а объявления преподавателей увидит только их получатель.'),
-    accountForm('Привязать'), testBtn(), btn('Позже', () => enter(), 'quiet')),
+    accountForm('Привязать'), testBtn()),
 };
 
 /** После входа: выполняем то, зачем пришли по ссылке, иначе открываем главную. */
@@ -348,9 +359,11 @@ async function enter() {
   const p = start; start = '';
   if (me.demo && /^demo_/.test(p) && p.length === 17) toast('Вы в общей демо-комнате');
   const what = p.replace(/^demo_.{12}/, '');
-  if (what.startsWith('g_') && !me.office) {
-    const [, hex, sub] = what.split('_');
-    const grp = new TextDecoder().decode(new Uint8Array((hex.match(/../g) || []).map(x => parseInt(x, 16))));
+  const shared = /^g_((?:[0-9a-f]{2})+)_(\d)$/i.exec(what);
+  if (what.startsWith('g_') && !shared) toast('Ссылка на расписание повреждена, попросите прислать её ещё раз', true);
+  if (shared && !me.office && me.role !== 'teacher') {
+    const [, hex, sub] = shared;
+    const grp = new TextDecoder().decode(new Uint8Array(hex.match(/../g).map(x => parseInt(x, 16))));
     const set = async () => { await api('PATCH', '/me', { grp, subgroup: +sub || 0 }); me = await get('/me'); };
     if (!me.grp) await set().catch(e => toast(e.message, true));
     else if (me.grp !== grp || me.subgroup !== +sub) ask('Сменить группу?', `Вам прислали расписание: ${grp}${+sub ? `, подгруппа ${sub}` : ''}. Сейчас у вас ${me.grp}.`, 'Сменить', async () => { await set(); await refresh(); });
@@ -383,31 +396,41 @@ screens.profile = {
   view(u) {
     const save = async body => { await api('PATCH', '/me', body); await refresh(); };
     const name = h('input', { value: u.name, maxlength: 80, required: true });
-    return h('div', { class: 'stack' }, u.grp && !u.office && backBtn(), h('h1', {}, u.grp || u.office ? 'Профиль' : 'Выберите группу'),
-      u.office ? h('p', {}, 'Администратор: ведёт список чатов и пишет всем группам.') : u.grp ? h('div', { class: 'stack' }, h('div', {}, h('span', { class: 'soft small' }, 'Группа'), h('div', { class: 'big' }, u.grp)),
-        subPicker(u.subgroup, v => save({ subgroup: v })),
-        !u.fixed.includes('group') && btn('Сменить группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await save({ grp: g }); })); }))
-        : groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
+    const teacher = u.role === 'teacher', part = (title, ...items) => { const own = items.flat(9).filter(Boolean); return own.length > 0 && h('section', { class: 'stack part' }, h('h2', {}, title), own); };
+    const pickGroup = then => { const d = sheet('Группа', groupPicker(async g => { d.close(); await then(g); })); };
+    if (!u.grp && !u.office) return h('div', { class: 'stack' }, h('h1', {}, 'Выберите группу'), teacher && h('p', { class: 'soft' }, 'Любую, у которой ведёте пары: по ней откроется расписание.'),
+      groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
       cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
-      u.fixed.includes('name') ? h('p', {}, h('span', { class: 'soft small block' }, u.demo ? 'Имя из тестовой базы' : 'Имя из учётки ВятГУ'), u.name) : h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
+      btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); }), 'quiet'));
+    const line = (label, value) => h('div', {}, h('span', { class: 'soft small block' }, label), h('span', {}, value));
+    return h('div', { class: 'stack profile' }, !u.office && backBtn(), h('div', {}, h('h1', {}, u.fixed.includes('name') ? u.name : 'Профиль'),
+      h('p', { class: 'soft' }, u.office ? 'Администратор: ведёт список чатов и пишет всем группам' : teacher ? 'Преподаватель' : u.elder ? `Староста, ${u.grp}` : `Студент, ${u.grp}`)),
+    studies() && h('button', { type: 'button', class: 'score-link', onclick: () => go('rating') }, icon('repeat'), h('span', { class: 'grow' }, h('b', {}, 'Рейтинг по тестам'), h('span', { class: 'small block' }, 'Ваше место в группе и баллы')), icon('next')),
+    part('Обо мне',
+      u.fixed.includes('name') ? null : h('form', { class: 'stack', onsubmit: act(() => save({ name: name.value }).then(() => toast('Сохранено'))) },
         h('label', {}, u.office ? 'Имя' : 'Как вас видят в очереди', name), h('button', { class: 'btn' }, 'Сохранить имя')),
-      u.role === 'teacher' ? h('p', {}, u.demo ? 'Преподаватель' : `Преподаватель, в расписании: ${u.person}`) : cfg.teacher && !u.demo && !u.office && btn('Я преподаватель', () => {
+      teacher && [!u.demo && line('В расписании', u.person), u.subjects.length > 0 && line('Предметы', u.subjects.join(', ')), u.groups.length > 0 && line('Группы', u.groups.map(shortGroup).join(', '))],
+      teacher && !u.groups.length && [line('Открыто расписание группы', u.grp), btn('Открыть другую группу', () => pickGroup(g => save({ grp: g })))],
+      cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
+      !teacher && cfg.teacher && !u.demo && !u.office && btn('Я преподаватель', () => {
         const code = h('input', { type: 'password', autocomplete: 'off' }), who = h('input', { placeholder: 'Иванова А.И.', maxlength: 80 });
         const d = sheet('Я преподаватель', h('label', {}, 'Фамилия и инициалы, как в расписании', who), h('label', {}, 'Ваш личный код от команды', code), h('p', { class: 'small soft' }, 'Темы можно ставить только на свои пары.'), btn('Подтвердить', act(async () => { await post('/me/teacher', { code: code.value, name: who.value }); d.close(); await refresh(); }), 'main'));
       }),
-      !u.demo && u.office && btn('Я ещё и студент, выбрать группу', () => { const d = sheet('Группа', groupPicker(async g => { d.close(); await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); })); }),
-      u.grp && !u.office && btn(u.elder ? 'Деление на подгруппы, вы староста' : 'Деление на подгруппы', () => go('split')),
-      u.grp && !u.office && u.role === 'student' && btn('Рейтинг по тестам', () => go('rating')),
-      u.admin && !u.office && [btn('Чаты групп', () => go('chats')), btn('Сообщение всем группам', () => go('broadcast'))],
+      !u.demo && u.office && btn('Я ещё и студент, выбрать группу', () => pickGroup(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }))),
+    !teacher && !u.office && part('Учёба', subPicker(u.subgroup, v => save({ subgroup: v })),
+      btn('Деление на подгруппы', () => go('split')),
+      !u.fixed.includes('group') && btn('Сменить группу', () => pickGroup(g => save({ grp: g })))),
+    u.admin && !u.office && part('Для администратора', btn('Чаты групп', () => go('chats')), btn('Сообщение всем группам', () => go('broadcast'))),
+    part('Тестовый вход',
       u.admin && !u.demo && btn('Тестовые роли', act(async () => { await signIn('test'); return go('today', {}, true); })),
       !u.demo && max.inMax && testBtn(),
-      u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); })),
       u.demo && h('p', { class: 'small soft' }, u.shared ? 'Вы в общей демо-комнате: в ней все, кто вошёл тестовым логином.' : 'Это отдельная демо-комната. Чтобы попасть в общую, выйдите и войдите тестовым логином.'),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
       u.reset && btn('Начать демо-комнату заново', () => ask('Начать комнату заново?', 'Записи, объявления, ответы и правки всех гостей исчезнут, вернётся начальное наполнение. Всем остальным придётся войти ещё раз.', 'Начать заново', async () => { const r = await post('/demo/reset'); token = r.token; store.set('token', token); me = await get('/me'); await refresh(); toast('Комната как в начале'); })),
-      studies() && ai.forProfile(),
+      u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); }))),
+    part('Данные и вход', studies() && ai.forProfile(),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
-      !u.shared && btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Материалы пропадут и у тех, с кем вы поделились. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger'));
+      !u.shared && btn('Удалить мои данные', () => ask('Удалить всё?', 'Материалы, ответы и записи в очереди исчезнут. Материалы пропадут и у тех, с кем вы поделились. Вернуть их нельзя.', 'Удалить', async () => { await api('DELETE', '/me'); signOut(); go('welcome', {}, true); }), 'quiet danger')));
   },
 };
 const seg = (label, options, value, onPick) => h('div', { class: 'seg', role: 'group', 'aria-label': label },
@@ -436,7 +459,8 @@ const everywhere = () => me.role === 'teacher' && me.groups.length > 1 && !oneGr
 const SCHEDULE_PAGE = 'https://old.vyatsu.ru/studentu-1/spravochnaya-informatsiya/raspisanie-zanyatiy-dlya-studentov.html';
 const planned = r => r.start_at * 1000 > Date.now();
 /** «до 17:05» у идущего приёма, «28 декабря, 14:00–15:30» у запланированного. */
-const span = r => planned(r) ? `${new Date(r.start_at * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' })}, ${clock(r.start_at)}–${clock(r.until_at)}` : `до ${clock(r.until_at)}`;
+const over = r => r.state !== 'done' && r.until_at * 1000 <= Date.now(); // время вышло, но очередь ещё не разошлась
+const span = r => over(r) ? `время вышло в ${clock(r.until_at)}` : planned(r) ? `${new Date(r.start_at * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' })}, ${clock(r.start_at)}–${clock(r.until_at)}` : `до ${clock(r.until_at)}`;
 const liveRow = r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
   h('span', { class: 'grow' }, h('strong', {}, planned(r) ? `${r.teacher}, приём ${span(r)}` : `${r.teacher} принимает`), h('span', { class: 'small' }, `${r.subject}, ${r.room}${planned(r) ? '' : `, ${span(r)}`}`)),
   h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди'));
@@ -464,10 +488,10 @@ screens.today = {
         !everywhere() && round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
         round('user', 'Профиль', () => go('profile'))),
       s.missing ? h('div', { class: 'next' }, h('span', { class: 'what' }, 'Расписания пока нет')) : upcoming(s, dirs)),
-      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', {}, live.map(liveRow)), !everywhere() && chat.button(groupChat),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', { class: 'live' }, live.map(liveRow)), !everywhere() && chat.button(groupChat),
         !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
         !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
-        teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide'),
+        teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide write'),
         gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
       h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args))),
     ];
@@ -558,9 +582,10 @@ const directory = async () => (dir ||= await get('/directory'));
 /** Преподаватель ставит тему, в начале пары она появится на графе у всей группы. */
 function topicForm(x, moodle, done) {
   const title = h('input', { value: x.topic?.title || '', maxlength: 120, placeholder: 'Впишите или выберите ниже' });
-  const list = h('div');
+  const list = h('div'), filler = h('span', { hidden: true });
   get('/topics/choices?subject=' + encodeURIComponent(x.subject)).then(({ source, items }) => {
     if (!items.length) return;
+    if (x.kind.toLowerCase().startsWith('лекц')) { filler.append(btn('Расставить темы по порядку', fill)); filler.hidden = false; }
     list.append(h('p', { class: 'small soft' }, source === 'demo' ? 'Темы курса в Moodle (пример)' : 'Темы курса в Moodle'),
       h('div', { class: 'list scroll choices' }, items.map(t => h('button', { type: 'button', class: 'item', onclick: () => { title.value = t.title; mark(); } },
         h('span', { class: 'grow' }, t.title), t.used && h('span', { class: 'soft small' }, 'уже стоит')))));
@@ -575,11 +600,34 @@ function topicForm(x, moodle, done) {
     toast(!title.value.trim() ? 'Тема убрана' : at_once ? 'Тема на графе у группы' : 'Тема сохранена');
   });
   const open = x.topic && x.topic.start_at * 1000 <= Date.now();
+  const file = h('input', { type: 'file', hidden: true, accept: '.pptx,.pdf,.docx,.md,.txt', onchange: act(async () => {
+    const f = new FormData(), chosen = file.files[0];
+    file.value = '';
+    if (!chosen) return;
+    if (!/\.(pptx|pdf|docx|md|txt)$/i.test(chosen.name)) throw new ApiError(400, 'Подходят файлы pptx, pdf, docx, md и txt');
+    if (chosen.size > 20 * 1024 * 1024) throw new ApiError(400, 'Файл больше 20 МБ');
+    for (const [k, v] of Object.entries({ file: chosen, day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value.trim() })) f.append(k, v);
+    x.groups.forEach(g => f.append('groups', g));
+    toast('Читаю файл');
+    await api('POST', '/topics/file', f);
+    done(); await refresh(); toast(open ? 'Лекция уже на графе у группы' : 'Лекция приложена, группа увидит её в начале пары');
+  }) });
+  /** Остальные лекции курса: сначала показываем, что куда встанет. */
+  const fill = act(async () => {
+    const plan = await post('/topics/fill', { subject: x.subject });
+    if (!plan.length) return toast('Расставлять нечего: свободных тем или будущих лекций нет');
+    const d = sheet('Расставить темы по порядку', h('p', { class: 'soft' }, 'Темы курса встанут на ваши будущие лекции без темы. Практики и лабораторные не меняются.'),
+      h('div', { class: 'list scroll' }, plan.map(p => h('div', { class: 'item' }, h('span', { class: 'grow' }, p.title), h('span', { class: 'soft small' }, `${human(p.day)}, ${p.start}`)))),
+      btn(`Поставить темы: ${plan.length}`, act(async () => { await post('/topics/fill', { subject: x.subject, save: true }); d.close(); done(); await refresh(); toast('Темы расставлены'); }), 'main'));
+  });
   return h('form', { class: 'stack', onsubmit: save(false) }, h('label', {}, 'Тема занятия', title), list,
     h('p', { class: 'small soft' }, open ? 'Тема уже на графе у группы.' : `Появится на графе у группы ${human(x.date)} в ${x.start}.`,
       moodle && !x.topic && x.kind.toLowerCase() === 'лекция' && ' Если оставить пустой, возьмём из Moodle.'),
-    h('div', { class: 'row wrap' }, h('button', { class: 'btn main' }, 'Сохранить'), !open && btn('Показать сейчас', save(true))));
+    h('div', { class: 'row wrap' }, h('button', { class: 'btn main' }, 'Сохранить'), !open && btn('Показать сейчас', save(true))),
+    h('p', { class: 'small soft' }, x.topic?.file ? 'К паре приложена лекция. Новый файл заменит её.' : 'Можно приложить свою презентацию или конспект: pptx, pdf, docx, md, txt.'),
+    h('div', { class: 'row wrap' }, file, btn([icon('file'), x.topic?.file ? 'Заменить лекцию' : 'Приложить лекцию'], () => file.click()), filler));
 }
+const PAIRS = ['08:20', '10:00', '11:45', '14:00', '15:45', '17:20', '18:55']; // начало пар в ВятГУ
 const canOpen = x => me.role === 'teacher' ? !x || x.mine : me.elder; // остальные только записываются, преподаватель открывает приём на своих парах
 const defended = x => /^(лаб|практ)/i.test(x.kind); // на лекции защищать нечего, записи на них нет
 async function lessonSheet(x, moodle) {
@@ -592,11 +640,11 @@ async function lessonSheet(x, moodle) {
     me.role === 'teacher' && x.groups.length > 0 && h('p', {}, x.groups.map(shortGroup).join(', ')),
     x.room && h('p', {}, h('strong', {}, `Аудитория ${x.room}`), b && h('span', { class: 'soft' }, `. Корпус ${b.n}, ${b.address}`)),
     split.note(x),
-    x.own ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), now ? h('button', { type: 'button', class: 'link inline', onclick: () => { box.close(); scope = ''; go('graph', { id: now.id }); } }, x.topic.title) : x.topic.title),
+    x.own ? topicForm(x, moodle, () => box.close()) : x.topic && h('p', {}, h('span', { class: 'soft' }, 'Тема: '), x.topic.title),
     studies() && (mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
       mine.some(m => !m.empty) && btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
-      : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов.')),
-    studies() && btn('Добавить материал', () => { box.close(); go('add', { subject: x.subject }); }),
+      : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов. Тему и лекцию добавляет преподаватель.')),
+    now && btn('Показать на графе, с чем связана тема', () => { box.close(); scope = ''; go('graph', { id: now.id }); }),
     defended(x) && (live || canOpen(x)) && (live ? btn(live.joined ? 'Моя очередь на защиту' : `Записаться на защиту, в очереди ${live.waiting}`, () => { box.close(); go('reception', { code: live.code }); }, 'quiet')
       : btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', act(async () => { box.close(); await startReception({ subject: x.subject, teacher: x.teacher, room: x.room, subgroup: x.sub, day: x.date, start: x.start }); }), 'quiet')));
 }
@@ -616,7 +664,7 @@ function subjectSubs(sets) {
 const when = ts => new Date(ts * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
 const size = n => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} КБ` : `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`;
 /** Свойства ссылки, которая сохраняет файл и в браузере, и внутри MAX. */
-const saveAs = f => ({ href: f.url, download: f.name, onclick: e => { if (max.download(new URL(f.url, location.origin).href, f.name)) e.preventDefault(); } });
+const saveAs = f => ({ href: max.safeUrl(f.url), download: f.name, onclick: e => { if (max.download(new URL(f.url, location.origin).href, f.name)) e.preventDefault(); } });
 const attached = n => n.files.map(f => h('a', { class: 'file', ...saveAs(f) },
   icon('file'), h('span', {}, f.name), h('span', { class: 'soft small' }, size(f.size))));
 const noticeRow = (n, note, button) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('p', { class: 'pre' }, n.text), attached(n), h('p', { class: 'soft small' }, note)), button);
@@ -754,16 +802,19 @@ screens.graph = {
       if (!n || n.folder) {
         const about = n?.subject || onlySubject, brief = n?.folder && !wide.matches, // на телефоне граф важнее подробностей
            own = n?.folder && n.folder !== 'root' ? n.own : nodes;
+        const intro = !n && store.get('graphHint') !== '1' && h('div', { class: 'hint' }, h('b', {}, 'Зачем нужен граф'),
+          h('p', { class: 'small' }, 'Видно, какие темы связаны и что повторить перед зачётом. Нажмите на тему: откроются конспект, тест и связанные лекции.'),
+          h('button', { type: 'button', class: 'link', onclick: e => { store.set('graphHint', '1'); e.target.parentElement.remove(); } }, 'Понятно'));
         const gaps = own.filter(x => x.level === 'gap'), near = about && !(brief && n.folder === 'group') ? g.bridges.filter(b => b.a === about || b.b === about).slice(0, brief ? 2 : 3) : [];
         return panel.replaceChildren(...(n?.folder && n.folder !== 'root' ? [h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'soft small' }, n.folder === 'group' ? `${n.subject}, ` : '', plural(own.length, 'тема', 'темы', 'тем'))] : []),
-          h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => own.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || (web ? 'dark' : 'none')) }), LEVEL[l])),
+          intro || '', h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => own.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || (web ? 'dark' : 'none')) }), LEVEL[l])),
           own.some(n => n.empty) && h('span', {}, h('i', { class: web ? 'dot pale' : 'dot hollow' }), 'нет конспекта'), own.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
         fromMoodle ? h('p', { class: 'small' }, fromMoodle) : '',
         gaps.length ? h('p', {}, h('b', {}, 'Повторить: '), gaps.map(x => x.title).join(', ')) : '',
         near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === about ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), !brief && b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
         own.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add', about ? { subject: about } : {}), 'wide')
           : btn(about ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(about ? { subject: about } : {})), 'main wide'),
-        ...(me.role === 'student' && me.grp && !about ? [btn('Рейтинг по тестам', () => go('rating'), 'quiet')] : []),
+        ...(!about ? [btn('Скачать весь граф', act(() => exportGraph()), 'quiet')] : []),
         ...(wide.matches ? catalog(choose) : []).filter(Boolean)); // на широком экране список тем виден рядом с картой
       }
       if (n.concept) {
@@ -775,7 +826,7 @@ screens.graph = {
       panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'row small' }, h('span', { class: 'soft' }, n.subject), nodeTag(n)),
         h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), !n.empty && btn('Тест', act(() => startQuiz({ material_id: n.id })))),
         n.level === 'gap' ? askTeacher(n.subject) : '', // replaceChildren напечатал бы false
-        near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, id => { const x = g.nodes.find(x => x.id === id); return x.subject === n.subject ? x.title : `${x.title} (${x.subject})`; }, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
+        near.length ? h('div', { class: 'list' }, near.map(l => linkRow(l, n.id, id => { const x = g.nodes.find(x => x.id === id); return !x ? '' : x.subject === n.subject ? x.title : `${x.title} (${x.subject})`; }, choose))) : h('p', { class: 'soft' }, 'Связей пока нет. Они появятся, когда добавите близкие темы.'));
     }
     function choose(id) {
       const far = !ids.has(id) && g.nodes.find(x => x.id === id);
@@ -802,6 +853,7 @@ screens.graph = {
 /** Связь с другой темой. fix показывает кнопку, которой убирают ошибочную связь. */
 function linkRow(l, from, title, onOpen, fix = false) {
   const to = l.a === from ? l.b : l.a;
+  if (!title(to)) return null; // тему успели удалить
   return h('div', { class: 'item' }, h('div', { class: 'grow' },
     h('button', { type: 'button', class: 'link', onclick: () => onOpen(to) }, title(to)),
     h('div', { class: 'soft small' }, [{ manual: 'ссылка из конспекта', course: 'соседняя лекция' }[l.kind], l.why.length > 0 && `общее: ${l.why.join(', ')}`].filter(Boolean).join(', '))),
@@ -859,6 +911,20 @@ function render(text, onWiki) {
     return h('p', { class: 'pre' }, inline(b.trim()));
   });
 }
+/** Архив тем в формате Obsidian. MAX качает файл сам, поэтому сначала берём у сервера подписанную ссылку. */
+async function exportGraph(query = '') {
+  const f = await get('/export-link' + query);
+  if (!max.download(new URL(f.url, location.origin).href, f.name)) { const a = h('a', { href: f.url, download: f.name }); document.body.append(a); a.click(); a.remove(); }
+  toast(`Скачиваем: ${plural(f.count, 'тема', 'темы', 'тем')}`);
+}
+function exportTopic(m) {
+  let depth = 1;
+  const pick = h('div'), paint = () => pick.replaceChildren(seg('Сколько шагов по связям', [[1, '1 шаг'], [2, '2 шага'], [3, '3 шага']], depth, v => { depth = v; paint(); }));
+  paint();
+  const d = sheet('Скачать', h('a', { class: 'btn', ...saveAs(m.file) }, 'Только этот конспект, .md'),
+    h('h2', {}, 'Вместе со связанными темами'), h('p', { class: 'soft small' }, 'Один шаг: темы, связанные напрямую. Архив открывается в Obsidian, связи сохраняются.'), pick,
+    btn('Скачать архив', act(async () => { await exportGraph(`?material=${m.id}&depth=${depth}`); d.close(); }), 'main'));
+}
 let fixing = 0; // тема, у которой сейчас убирают лишние связи
 screens.material = {
   tab: 'graph',
@@ -870,7 +936,7 @@ screens.material = {
     return [backBtn(), h('span', { class: 'sub', css: { ...tint(m.subject), margin: '12px 0 0' } }, m.subject), h('h1', {}, m.title), h('p', { class: 'row small' }, node ? nodeTag(node) : null, !m.mine && h('span', { class: 'soft' }, 'вам поделились')),
       h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { scope = ''; go('graph', { id: m.id }); }),
         m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link))),
-        m.file && h('a', { class: 'btn', ...saveAs(m.file) }, 'Скачать .md')),
+        m.file && btn('Скачать', () => exportTopic(m))),
       near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
         near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
       h('h2', {}, 'Конспект'), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
@@ -963,15 +1029,19 @@ screens.receptions = {
   },
 };
 const shortGroup = g => g.split('-').slice(0, 2).join('-');
-/** Преподаватель сначала выбирает, для кого приём: одна его группа или все сразу. */
+/** Преподаватель сначала отмечает, для каких групп приём. */
 async function startReception(a) {
   if (me.role !== 'teacher' || me.groups.length < 2) return go('newReception', a);
   const mine = (await get('/receptions/groups')).filter(g => !a.subject || !g.subjects || g.subjects.includes(a.subject)).map(g => g.grp);
   if (mine.length < 2) return go('newReception', { ...a, groups: mine });
-  const open = groups => () => { d.close(); return go('newReception', { ...a, groups, subgroup: groups.length > 1 || groups[0] !== me.grp ? 0 : a.subgroup }); };
+  const boxes = mine.map(g => [g, h('input', { type: 'checkbox', checked: a.groups ? a.groups.includes(g) : g === me.grp, onchange: () => count() })]);
+  const chosen = () => boxes.filter(([, x]) => x.checked).map(([g]) => g);
+  const next = btn('Дальше', () => { const groups = chosen(); d.close(); return go('newReception', { ...a, groups, subgroup: groups.length > 1 || groups[0] !== me.grp ? 0 : a.subgroup }); }, 'main wide');
+  const count = () => { const n = chosen().length; next.disabled = !n; next.textContent = n ? `Дальше, ${plural(n, 'группа', 'группы', 'групп')}` : 'Выберите группу'; };
+  count();
   const d = sheet('Для кого приём?', a.subject && h('p', { class: 'soft' }, a.subject),
-    h('div', { class: 'stack tight' }, mine.map(g => btn(shortGroup(g), open([g]), 'wide'))),
-    btn('Открыть для всех групп', open(mine), 'main wide'), h('p', { class: 'small soft' }, 'Для всех групп очередь будет одна, порядок решит общий жребий.'));
+    h('div', { class: 'stack tight' }, boxes.map(([g, input]) => h('label', { class: 'check' }, input, shortGroup(g)))),
+    next, h('p', { class: 'small soft' }, 'Если групп несколько, очередь будет одна и порядок решит общий жребий.'));
 }
 screens.newReception = {
   async load({ groups }) {
@@ -985,13 +1055,22 @@ screens.newReception = {
     const audience = subject => subjects?.find(s => s.subject === subject)?.groups || a.groups || [];
     const whom = h('p', {});
     if (subjects ? !subjects.length : elder) return h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Открыть приём'), h('p', {}, subjects ? elder ? 'В расписании группы нет практик и лабораторных.' : 'В расписании этой группы нет ваших практик и лабораторных.' : 'Расписание сейчас недоступно, поэтому приём может открыть только преподаватель.'));
-    const f = { teacher: elder ? h('select', { required: true }) : h('input', { value: me.name, readonly: true }), room: h('input', { value: a.room || '', required: true, maxlength: 60, placeholder: '1-109' }) };
+    const f = { teacher: elder ? h('select', { required: true }) : h('input', { value: me.name, readonly: true }), room: h('input', { value: a.room || '', required: true, maxlength: 60, placeholder: '1-109 или онлайн', list: 'rooms', autocomplete: 'off' }) };
     let minutes = 90, subgroup = a.subgroup || 0;
     const today = new Date(Date.now() + 3 * 36e5).toISOString().slice(0, 10), later = a.day > today; // с карточки будущей пары сразу предлагаем её время
     const soon = new Date((Math.floor(Date.now() / 36e5) + 4) * 36e5).toISOString(); // ближайший полный час по Кирову
     const now = h('input', { type: 'checkbox', checked: !later });
-    const day = h('input', { type: 'date', min: today, value: later ? a.day : soon.slice(0, 10) }), start = h('input', { type: 'time', value: later ? a.start : soon.slice(11, 16) });
-    const plan = h('div', { class: 'stack' }, h('label', {}, 'Дата', day), h('label', {}, 'Время начала', start)), send = h('button', { class: 'btn main' });
+    const day = h('input', { type: 'date', min: today, value: later ? a.day : soon.slice(0, 10) }), start = h('input', { type: 'time', step: 300, value: later ? a.start : soon.slice(11, 16) });
+    // начало пар и ближайшие полчаса одним нажатием, другое время можно вписать
+    const quick = h('div', { class: 'chips' }), chips = () => {
+      const t = Math.ceil((mskMinutes() + 10) / 5) * 5, near = day.value === today && t < 1440 ? [[`${p2(Math.floor(t / 60))}:${p2(t % 60)}`, 'Скоро']] : [];
+      quick.replaceChildren(...[...near, ...PAIRS.filter(p => day.value !== today || mins(p) > mskMinutes()).map(p => [p, ''])].map(([p, note]) =>
+        h('button', { type: 'button', 'aria-pressed': String(start.value === p), onclick: () => { start.value = p; chips(); } }, note ? `${note}, ${p}` : p)));
+    };
+    chips(); day.addEventListener('change', chips); start.addEventListener('input', chips);
+    const rooms = h('datalist', { id: 'rooms' }, h('option', { value: 'Онлайн' }));
+    get(`/schedule?everywhere=${me.groups.length > 1}`).then(s => rooms.append(...[...new Set(s.lessons.filter(x => x.mine && x.room).map(x => x.room))].sort().map(v => h('option', { value: v })))).catch(() => { /* без расписания аудиторию вписывают сами */ });
+    const plan = h('div', { class: 'stack' }, h('label', {}, 'Дата', day), h('label', {}, 'Время начала', start), quick), send = h('button', { class: 'btn main' });
     const mode = () => { plan.hidden = now.checked; day.required = start.required = !now.checked; send.textContent = now.checked ? 'Открыть запись' : 'Запланировать приём'; };
     now.addEventListener('change', mode); mode();
     const time = h('div'), sub = h('div');
@@ -1014,7 +1093,7 @@ screens.newReception = {
       if (r.existing) toast('По этому предмету приём уже открыт');
       if (!now.checked && !r.existing && !r.added) toast('Приём запланирован, студенты уже могут записаться');
       if (r.added) toast(`Приём уже шёл, добавили: ${r.added}`);
-    }) }, field, h('label', {}, 'Кто принимает', f.teacher), h('label', {}, 'Аудитория', f.room),
+    }) }, field, h('label', {}, 'Кто принимает', f.teacher), h('label', {}, 'Аудитория', f.room, h('small', {}, 'Корпус и номер, как в расписании, или «онлайн».')), rooms,
     h('label', { class: 'check' }, now, 'Начать сейчас'), plan,
     h('div', { class: 'stack tight' }, h('span', { class: 'lab' }, 'Сколько'), time), h('div', { class: 'stack tight' }, h('span', { class: 'lab' }, 'Подгруппа'), sub), send)));
     return box;
@@ -1033,7 +1112,7 @@ screens.reception = {
     const place = mine ? wait.indexOf(mine) + 1 : 0;
     const mineNow = mine?.state === 'now' && r.state === 'live';
     const big = (a, c) => h('div', { class: 'place', role: 'status' }, h('div', { class: 'num' + (/^\d+$/.test(a) ? ' huge' : '') }, a), h('p', {}, c));
-    const status = r.state === 'done' ? big('Приём закончен', 'Кого не успели принять, в следующий раз пойдут первыми.')
+    const status = r.state === 'done' ? big('Приём закончен', 'Он в архиве. Кого не успели принять, в следующий раз пойдут первыми.')
       : r.state === 'signup' ? big(String(r.entries.length), mine ? 'записались, вы тоже. Порядок решит жребий.' : 'записались. Порядок решит жребий, спешить не нужно.')
         : r.state === 'closed' ? big('Список закрыт', r.host ? 'Проведите жребий, он расставит всех по порядку.' : 'Сейчас жребий расставит всех по порядку.')
           : mine?.state === 'now' ? big('Ваша очередь', 'Заходите. Когда закончите, нажмите кнопку ниже.')
@@ -1058,10 +1137,12 @@ screens.reception = {
       mine && ['signup', 'live'].includes(r.state) && mine.state === 'waiting' && btn('Выйти из очереди', act1('leave'), 'quiet'),
       // действия того, кто открыл приём
       r.host && r.state !== 'done' && h('section', { class: 'stack' }, h('h2', {}, 'Управление'),
+        over(r) && h('p', { class: 'late' }, `Время вышло. В ${clock(r.until_at + 3600)} приём закроется сам, если его не продлить.`),
         r.state === 'signup' && (r.entries.length ? btn('Закрыть запись', act1('close'), 'main') : h('p', { class: 'soft' }, 'Закрыть запись и провести жребий можно, когда кто-нибудь запишется.')),
         r.state === 'closed' && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/draw/number`, { number: number.value }); number.blur(); await refresh(); }) },
           h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Провести жребий')),
         r.state === 'live' && now && [btn('Принято, следующий', act1('finished', now), 'main'), btn('Не подошёл, в конец', act1('skip', now))],
+        btn('Продлить на 30 минут', act(async () => { await post(`/receptions/${r.code}/extend`); await refresh(); toast('Приём продлён'); })),
         btn('Завершить приём', () => ask('Завершить приём?', 'Кто не успел, в следующий раз пойдёт первым.', 'Завершить', async () => { await post(`/receptions/${r.code}/end`); await refresh(); }), 'quiet')),
       ), h('div', {}, h('h2', {}, r.number ? 'Очередь' : 'Записались, по алфавиту'),
       h('div', { class: 'list' }, r.entries.map(e => h('div', { class: 'item' + (e.state === 'done' ? ' isdone' : '') + (e.state === 'now' ? ' isnow' : '') },
@@ -1099,12 +1180,12 @@ screens.directory = {
       (x.form || x.where.includes('кабинет')) && ext('Открыть заявления в личном кабинете', d.cabinet, 'btn'), x.url && ext('Открыть', x.url, 'btn'),
       h('p', { class: 'small' }, ext('Источник на сайте ВятГУ', x.source))));
     const faculty = f => { const b = building(f.building); return h('details', {}, h('summary', {}, f.name, f.institute && h('span', { class: 'soft small block' }, f.institute)), h('div', { class: 'stack' },
-      h('p', {}, `Корпус ${f.building}${b ? `, ${b.address}` : ''}${f.room ? `, каб. ${f.room}` : ''}`), h('p', { class: 'row wrap gap' }, f.phone.split(/,\s*/).map(phone)),
+      f.head && h('p', {}, `${f.post}: ${f.head}`), h('p', {}, `Корпус ${f.building}${b ? `, ${b.address}` : ''}${f.room ? `, каб. ${f.room}` : ''}`), h('p', { class: 'row wrap gap' }, f.phone.split(/,\s*/).map(phone)),
       h('p', {}, f.email.map((m, i) => [i ? ', ' : '', h('a', { href: 'mailto:' + m }, m)])))); };
     const nothing = () => h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`));
     const paint = q => {
       const words = norm(q).split(/\s+/).filter(Boolean).map(w => w.length > 5 ? w.slice(0, -2) : w), hit = (...s) => words.every(w => norm(s.join(' ')).includes(w));
-      const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
+      const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, x.head || '', 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
       const part = (title, items, view) => items.length > 0 && h('section', {}, h('h2', {}, title), items.map(view));
       const all = [part('Что нужно сделать', H, help), part('Факультеты и институты', F, faculty),
         q ? part('Бланки заявлений', Z, form) : h('section', {}, h('h2', {}, 'Заявления и корпуса'), h('p', {}, 'В личном кабинете откройте раздел «Документы»: там шаблоны, которые подают онлайн.'), ext('Открыть шаблоны в кабинете', d.cabinet, 'btn main wide'),
@@ -1155,7 +1236,9 @@ h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profi
     if (room && cfg.demo && (!me || (me.demo && me.room !== room))) await signIn('demo', { room, device: device() }).catch(e => toast(e.message, true));
     if (!me && max.inMax && cfg.max) await signIn('max', { init_data: max.initData() }).catch(e => toast(e.message, true));
   } catch (e) {
-    root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message), btn('Повторить', () => location.reload(), 'main')));
+    root.dataset.screen = 'error';
+    root.replaceChildren(h('div', { class: 'stack' }, h('h1', {}, 'Не получилось открыть'), h('p', {}, e.message), btn('Повторить', () => location.reload(), 'main'), h('p', { class: 'small soft' }, 'Или подождите: через 10 секунд попробуем сами.')));
+    setTimeout(() => location.reload(), 10000);
     return;
   }
   ready = true;

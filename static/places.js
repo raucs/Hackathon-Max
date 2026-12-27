@@ -16,7 +16,7 @@ export function placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, we
 
   function rooms(d, args) {
     const open = more => go('places', { ...args, building: d.building, day: d.day, ...more }, true);
-    const at = args.slot < d.slots.length ? args.slot : nearest(d), slot = d.slots[at];
+    const at = Number.isInteger(args.slot) && args.slot >= 0 && args.slot < d.slots.length ? args.slot : nearest(d), slot = d.slots[at];
     const free = slot ? d.rooms.filter(r => !r.busy[at]) : [], busy = slot ? d.rooms.filter(r => r.busy[at]) : [];
     return [
       h('label', {}, 'Корпус', h('select', { onchange: e => { last.building = e.target.value; open({ building: e.target.value }); } },
@@ -44,7 +44,8 @@ export function placesUi({ h, btn, ext, get, go, backBtn, tabs, shift, human, we
           h('span', { class: 'grow' }, t.name, h('span', { class: 'soft small block' }, t.departments.join('; '))))));
         const part = r.ready < r.total;
         note.textContent = [!r.items.length && (part ? 'Пока не нашли.' : 'Такого преподавателя нет в расписании на эти две недели.'), part && `Загружено кафедр: ${r.ready} из ${r.total}, остальные ещё загружаются.`].filter(Boolean).join(' ');
-        if (part && input.isConnected) timer = setTimeout(find, 5000);
+        const again = () => { if (input.isConnected) timer = setTimeout(() => document.hidden ? again() : find(), 5000); }; // свёрнутое приложение сеть не тратит
+        if (part) again();
       } catch (e) { if (mine === turn) { out.replaceChildren(); note.textContent = e.message; } }
     };
     const input = h('input', { type: 'search', placeholder: 'Фамилия преподавателя', 'aria-label': 'Фамилия преподавателя', maxlength: 60, oninput: () => { clearTimeout(timer); timer = setTimeout(find, 250); } });

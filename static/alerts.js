@@ -39,7 +39,7 @@ export function alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refres
           h('p', { class: 'small soft' }, 'Появится у всех на экране «Сегодня». Уведомление на телефон и сообщение в чаты MAX не приходят.'),
           h('button', { class: 'btn main' }, 'Отправить всем')),
         list.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, list.map(a => h('div', { class: 'item' },
-          h('div', { class: 'grow' }, h('p', { class: 'pre' }, a.text), h('p', { class: 'soft small' }, `${when(a.created_at)}, прочитали: ${a.seen}${a.actual ? '' : ', сменилось новым'}`)),
+          h('div', { class: 'grow' }, h('p', { class: 'pre' }, a.text), h('p', { class: 'soft small' }, `${when(a.created_at)}, прочитали: ${a.seen}${a.actual ? '' : ', на «Сегодня» уже не видно'}`)),
           h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить сообщение?', 'Оно исчезнет у всех.', 'Удалить', async () => { await api('DELETE', '/alerts/' + a.id); await refresh(); }) }, 'Удалить'))))]);
     },
   };

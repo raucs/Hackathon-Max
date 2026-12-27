@@ -22,7 +22,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
-from . import ai, answers, auth, chats, config, llm, schedule, split as labs, topics, univer
+from . import ai, answers, auth, chats, config, llm, places, queue, schedule, split as labs, topics, univer
 from .db import connect
 
 log = logging.getLogger("bot")
@@ -36,6 +36,7 @@ WORDS = {"today": "сегодня расписание пары", "tomorrow": "�
          "help": "помощь start начать старт привет меню"}
 ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+AHEAD = {"today": 0, "now": 0, "tomorrow": 1, "after": 2}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 flood = auth.Limiter(30, 60)
 _seen: OrderedDict = OrderedDict()
@@ -167,6 +168,33 @@ def send(chat_id: int, text: str, rows: list) -> None:
     call("POST", "/messages", params={"chat_id": chat_id}, json=body(text, rows))
 
 
+class Reply:
+    """Один ответ на сообщение. Пока думает нейросеть, в чате стоит «Думаю…», потом это же сообщение становится ответом."""
+
+    def __init__(self, chat_id: int):
+        self.chat_id, self.mid = chat_id, None
+
+    def think(self) -> None:
+        try:
+            sent = call("POST", "/messages", params={"chat_id": self.chat_id}, json=body("Думаю…", []))
+            self.mid = ((sent.get("message") or {}).get("body") or {}).get("mid")
+        except ApiError:
+            pass  # без пометки обойдёмся, ответ важнее
+
+    def send(self, text: str, rows: list) -> None:
+        if self.mid:
+            try:
+                call("PUT", "/messages", params={"message_id": self.mid}, json=body(text, rows))
+                return
+            except ApiError as e:
+                log.warning("не удалось заменить «Думаю…»: %s", e)
+                try:
+                    call("DELETE", "/messages", params={"message_id": self.mid})
+                except ApiError:
+                    pass
+        send(self.chat_id, text, rows)
+
+
 # ---------- события ----------
 def handle(update: dict) -> None:
     db = connect()
@@ -207,7 +235,8 @@ def on_message(db, m: dict) -> None:
         return
     if to.get("chat_type") == "dialog":
         if calm(sender["user_id"]):
-            send(to["chat_id"], *private(db, person(db, sender), text or "help"))
+            reply = Reply(to["chat_id"])
+            reply.send(*private(db, person(db, sender), text or "help", reply.think))
     elif to.get("chat_type") == "chat":
         rest = re.sub(rf"@{re.escape(config.BOT_NAME)}(?!\w)", " ", text, flags=re.I) if config.BOT_NAME else text
         called = rest != text  # имя бота может стоять и в конце вопроса
@@ -216,7 +245,8 @@ def on_message(db, m: dict) -> None:
         if not called and (not text.startswith("/") or split(text)[0] is None):
             return  # обычный разговор или команда другого бота
         if calm(sender["user_id"]):
-            send(to["chat_id"], *public(db, to["chat_id"], sender, text, called))
+            reply = Reply(to["chat_id"])
+            reply.send(*public(db, to["chat_id"], sender, text, called, reply.think))
 
 
 def on_button(db, c: dict, m: dict | None) -> None:
@@ -264,7 +294,7 @@ def hello(u) -> tuple[str, list]:
     return text + f"\n\nВаша группа: {u['grp']}.", menu(True)
 
 
-def private(db, u, text: str) -> tuple[str, list]:
+def private(db, u, text: str, think=None) -> tuple[str, list]:
     if text.startswith(("grp:", "sub:")):
         return choose(db, u, text)
     cmd, rest = split(text)
@@ -272,7 +302,7 @@ def private(db, u, text: str) -> tuple[str, list]:
         return hello(u)
     if cmd == "find":
         query = text if text.lower().startswith("справк") and rest else rest  # «справка в военкомат» ищем целиком
-        return ask(db, u, u["max_id"], query) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
+        return ask(db, u, u["max_id"], query, think=think) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
     if cmd == "group" and not rest:
         return ask_group(u)
     if cmd == "queue" and (not rest or text.startswith("/")):
@@ -283,6 +313,8 @@ def private(db, u, text: str) -> tuple[str, list]:
         if cmd == "chat":
             return my_chat(db, u)
         return lessons(db, cmd, u["grp"], u)
+    if found := busy_teacher(text):
+        return found, menu(True)
     day = next((i for i, d in enumerate(DAYS) if text.lower().removeprefix("в ").removeprefix("во ")[:5] == d[:5]), None)
     if day is not None and " " not in text.lower().removeprefix("в ").removeprefix("во "):
         return lessons(db, day, u["grp"], u) if u["grp"] else ask_group(u)
@@ -297,9 +329,9 @@ def private(db, u, text: str) -> tuple[str, list]:
     if cmd == "group":
         return "Такой группы нет в расписании. Напишите шифр, например ИВТб-1301.", menu(True)
     what = answers.intent(text)
-    if what is not None and not u["grp"] and what not in ("help", "thanks", "app", "queue"):
+    if what is not None and not u["grp"] and what not in answers.TALK and what not in ("help", "queue"):
         return ask_group(u)
-    return service(db, what, u, u["grp"]) or ask(db, u, u["max_id"], text)
+    return service(db, what, u, u["grp"]) or ask(db, u, u["max_id"], text, think=think)
 
 
 def ask_group(u) -> tuple[str, list]:
@@ -394,7 +426,7 @@ def admin(db, user: dict) -> bool:
     return bool(row) and chats.is_admin(row)
 
 
-def public(db, chat_id: int, user: dict, text: str, called: bool = False) -> tuple[str, list]:
+def public(db, chat_id: int, user: dict, text: str, called: bool = False, think=None) -> tuple[str, list]:
     cmd, rest = split(text)
     row = register(db, chat_id, user)
     if cmd == "group":
@@ -405,11 +437,13 @@ def public(db, chat_id: int, user: dict, text: str, called: bool = False) -> tup
         db.execute("UPDATE group_chats SET grp='' WHERE id=?", (row["id"],))
         return "Чат отвязан от группы.", []
     if cmd == "find" and (not called or not rest or text.lower().startswith(("/", "найти", "поиск"))):
-        return ask(db, None, user["user_id"], rest, chat_id) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
+        return ask(db, None, user["user_id"], rest, chat_id, think) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
     if called and not text.startswith("/") and (cmd is None or rest):  # вопрос обычными словами
+        if found := busy_teacher(text):
+            return found, []
         what = answers.intent(text)
-        if what is None or what in ("thanks", "app") or row["grp"] and what not in ("help", "chat"):
-            return service(db, what, None, row["grp"], row["subgroup"]) or ask(db, None, user["user_id"], text, chat_id)
+        if what is None or what in answers.TALK or row["grp"] and what not in ("help", "chat"):
+            return service(db, what, None, row["grp"], row["subgroup"]) or ask(db, None, user["user_id"], text, chat_id, think)
         cmd = what
     if cmd == "chat":
         return "Ссылки на чаты я даю только в личке.", []
@@ -520,7 +554,9 @@ def receptions(db, grp: str, u, demo: str = "") -> tuple[str, list]:
     """Открытые приёмы группы. В общий чат имена и места в очереди не попадают."""
     space, title = u["space"] if demo else "real", demo or grp
     found = db.execute("SELECT * FROM receptions WHERE space=? AND (grp=? OR instr(grps, ','||?||',')>0 OR host_id=?) AND state<>'done' AND until_at>? ORDER BY until_at LIMIT 8",
-                       (space, grp, grp, u["id"] if demo else 0, int(time.time()) - 3 * 3600)).fetchall()
+                       (space, grp, grp, u["id"] if demo else 0, int(time.time()) - queue.OVERTIME)).fetchall()
+    if u is not None and u["role"] == "teacher":
+        found = [r for r in found if univer.own_queue(u, r)]
     if not found:
         return f"{title}\nОткрытых приёмов сейчас нет.", menu(u is not None)
     parts, rows = [], []
@@ -547,8 +583,15 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
     private_chat = u is not None
     if what is None:
         return None
-    if what == "thanks":
-        return "Пожалуйста! Спрашивайте ещё.", menu(True) if private_chat else []
+    if what in answers.SMALL_TALK:
+        return answers.SMALL_TALK[what], menu(True) if private_chat else []
+    if what == "mygroup":
+        if not private_chat:
+            return (f"Это чат группы {grp}." if grp else "Этот чат пока не привязан к группе.") + " Вашу личную группу подскажу в личке.", []
+        if not grp:
+            return "Группу вы ещё не выбрали. Напишите её шифр, например ИВТб-1301.", menu(True)
+        source = "взята из учётки ВятГУ" if (auth.account_of(u) or {}).get("group") else "вы выбрали сами"
+        return f"Ваша группа: {grp}" + (f", подгруппа {u['subgroup']}" if u["subgroup"] else "") + f". Её {source}.", menu(True)
     if what == "app":
         return "Конспекты, граф тем и тесты открываются в приложении ВятГУру.", menu(private_chat) if private_chat else (
             [[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
@@ -563,16 +606,42 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
     return lessons(db, what, grp, u, subgroup)
 
 
-def ask(db, u, max_id, question: str, chat_id: int | None = None) -> tuple[str, list]:
+def busy_teacher(text: str) -> str | None:
+    """«Занятость преподавателя Иванова на понедельник»: пары из таблиц занятости ВятГУ. None: спросили о другом."""
+    asked = answers.about_teacher(text)
+    if not asked:
+        return None
+    words, when = asked
+    today = schedule.today()
+    day = today + timedelta(days=AHEAD[when] if when in AHEAD else (when - today.weekday()) % 7)
+    try:
+        ready, total = places.loaded(today.isoformat())
+        names = places.named(ready, words)
+        if len(ready) < total:
+            places.warm_later()
+        if not names:
+            who = " ".join(w.capitalize() for w in words)
+            return (f"Таблицы занятости ещё загружаются, {who} пока не нашёл. Спросите через пару минут." if len(ready) < total
+                    else f"Преподавателя {who} нет в расписании ВятГУ на эти две недели.")
+        if len(names) > 1:
+            return "Нашёл нескольких, уточните инициалы:\n" + "\n".join(names[:8])
+        d = places.day_of(names[0], day.isoformat())
+    except (LookupError, HTTPException):
+        return "Таблицы занятости ВятГУ сейчас недоступны, поэтому про преподавателя сказать не могу. Попробуйте позже."
+    head = f"{names[0]}\n{title_of(day).capitalize()}\n\n"
+    if not d["slots"]:
+        return head + "Таблицы занятости на этот день пока нет."
+    lines = [f"{s['start']}–{s['end']}  " + "; ".join(f"{x['room']} {x['text']}".strip() for x in s["lessons"]) for s in d["slots"] if s["lessons"]]
+    return head + ("\n".join(lines) or "Пар нет.") + "\n\nПо расписанию ВятГУ. Нет пары не значит, что преподаватель на месте."
+
+
+def ask(db, u, max_id, question: str, chat_id: int | None = None, think=None) -> tuple[str, list]:
     """Ответ по справочнику. chat_id указан, если спросили в общем чате: там меню не нужно."""
     row = u or db.execute("SELECT * FROM users WHERE max_id=?", (str(max_id),)).fetchone()
 
     def model(q: str) -> dict | None:
-        try:
-            if chat_id is not None:
-                call("POST", f"/chats/{chat_id}/actions", json={"action": "typing_on"})
-        except ApiError:
-            pass  # «печатает…» необязательно
+        if think:
+            think()
         try:
             with ai.request(db, row):
                 return llm.find(q, answers.DIRECTORY, ai.names(db, row))

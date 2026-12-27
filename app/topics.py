@@ -42,12 +42,20 @@ def put(db, space: str, grp: str, lesson: dict, title: str, source: str, at_once
                (title, old["title"], old["id"]))
 
 
+def attach(db, space: str, grp: str, lesson: dict, text: str) -> None:
+    """Лекция преподавателя к теме пары. Кто уже написал свой конспект, у того он и остаётся. Вызывать внутри tx."""
+    row = db.execute(f"SELECT id, body FROM topics WHERE {KEY}", key(space, grp, lesson)).fetchone()
+    db.execute("UPDATE topics SET body=? WHERE id=?", (text, row["id"]))
+    db.execute("UPDATE materials SET body=?, ai_questions='[]' WHERE kind='lecture' AND body IN ('', ?)"
+               " AND id IN (SELECT material_id FROM topic_copies WHERE topic_id=?)", (text, row["body"], row["id"]))
+
+
 def remove(db, space: str, grp: str, lesson: dict) -> None:
     """Убирает тему. Копии, в которые студенты уже что-то записали, остаются у них. Вызывать внутри tx."""
-    row = db.execute(f"SELECT id FROM topics WHERE {KEY}", key(space, grp, lesson)).fetchone()
+    row = db.execute(f"SELECT id, body FROM topics WHERE {KEY}", key(space, grp, lesson)).fetchone()
     if row:
-        db.execute("DELETE FROM materials WHERE body='' AND id IN (SELECT material_id FROM topic_copies WHERE topic_id=?)",
-                   (row["id"],))
+        db.execute("DELETE FROM materials WHERE body IN ('', ?) AND kind='lecture' AND id IN (SELECT material_id FROM topic_copies WHERE topic_id=?)",
+                   (row["body"], row["id"]))
         db.execute("DELETE FROM topics WHERE id=?", (row["id"],))
 
 
@@ -62,14 +70,16 @@ def waiting(db, u) -> list:
     return [t for t in rows if schedule.is_mine(t, u["subgroup"], subs)]
 
 
-def _copy(db, u, subject: str, title: str, at: int) -> int:
-    """Пустая заготовка темы на графе. Если у студента уже есть такая тема или свой конспект по ней, берём их, а не заводим вторую."""
+def _copy(db, u, subject: str, title: str, at: int, text: str = "") -> int:
+    """Заготовка темы на графе, пустая или с лекцией преподавателя. Если у студента уже есть такая тема или свой конспект по ней, берём их, а не заводим вторую."""
     old = db.execute("SELECT m.id FROM shelf s JOIN materials m ON m.id=s.material_id WHERE s.user_id=? AND (m.kind='lecture' OR m.owner_id=s.user_id)"
                      " AND m.subject=? AND m.title=? ORDER BY m.body='', m.id", (u["id"], subject, title)).fetchone()
     if old:
+        if text:
+            db.execute("UPDATE materials SET body=? WHERE id=? AND kind='lecture' AND body='' AND owner_id=?", (text, old["id"], u["id"]))
         return old["id"]
     mid = db.execute("INSERT INTO materials(owner_id,code,subject,title,kind,body,created_at) VALUES(?,?,?,?,?,?,?)",
-                     (u["id"], secrets.token_urlsafe(12), subject, title, "lecture", "", at)).lastrowid
+                     (u["id"], secrets.token_urlsafe(12), subject, title, "lecture", text, at)).lastrowid
     db.execute("INSERT INTO shelf VALUES(?,?,?)", (u["id"], mid, int(time.time())))
     return mid
 
@@ -83,7 +93,7 @@ def own_count(db, uid: int) -> int:
 def deliver(db, u, limit: int) -> None:
     """Кладёт начавшиеся темы на граф. Удалённая студентом тема не возвращается. Вызывать внутри tx."""
     for t in waiting(db, u)[:max(0, limit - own_count(db, u["id"]))]:
-        db.execute("INSERT INTO topic_copies VALUES(?,?,?)", (u["id"], t["id"], _copy(db, u, t["subject"], t["title"], t["start_at"])))
+        db.execute("INSERT INTO topic_copies VALUES(?,?,?)", (u["id"], t["id"], _copy(db, u, t["subject"], t["title"], t["start_at"], t["body"])))
 
 
 def put_history(db, grp: str, course: int, item: str, subject: str, title: str, term: str, order: int, wide: bool) -> None:
@@ -136,5 +146,5 @@ def deliver_history(db, u) -> None:
 
 
 def titles(db, space: str, grp: str) -> dict[tuple, dict]:
-    return {(t["day"], t["start"], t["subject"], t["sub"]): {"title": t["title"], "source": t["source"], "start_at": t["start_at"]}
+    return {(t["day"], t["start"], t["subject"], t["sub"]): {"title": t["title"], "source": t["source"], "start_at": t["start_at"], "file": bool(t["body"])}
             for t in db.execute("SELECT * FROM topics WHERE space=? AND grp=?", (space, grp))}

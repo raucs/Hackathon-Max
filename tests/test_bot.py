@@ -56,8 +56,8 @@ def say(c, api, text, uid=50, chat=None):
     to = {"chat_id": chat or uid, "chat_type": "chat" if chat else "dialog"}
     assert event(c, {"update_type": "message_created", "message": {"sender": {"user_id": uid, "first_name": "Макс", "is_bot": False},
                      "recipient": to, "body": {"mid": "m", "text": text}}}).status_code == 200
-    out = [kw["json"] for m, p, kw in api.sent if p == "/messages"]
-    return out[0] if out else None
+    out = [kw["json"] for m, p, kw in api.sent if p == "/messages" and "json" in kw]
+    return out[-1] if out else None  # «Думаю…» к этому времени уже заменено
 
 
 def bind(uid, grp=GRP, link=LINK):
@@ -392,7 +392,7 @@ def test_bot_keeps_real_queue_first(c, max_api, experts):
     ("как перевестись в другой вуз", "в порядке перевода в иную"), ("забыл пароль от мудла", "auth/restore"), ("не сдал сессию что делать", "ИГППА"),
     ("где пятый корпус", "Владимирская"), ("где аудитория 1-109", "Московская, д. 36"), ("деканат ФАВТ", "каб. 212"),
     ("деканат юридического института", "Красноармейская"), ("где деканат", "какого факультета"),
-    ("за что могут отчислить", "не нашёл"), ("кто ректор", "не нашёл"), ("когда каникулы", "не нашёл"), ("сколько будет 2+2", "не нашёл")])
+    ("за что могут отчислить", "не нашёл"), ("кто ректор университета", "Пугач Валентин Николаевич"), ("как зовут декана ФАВТ", "Репкин Дмитрий"), ("кто такой Репкин Дмитрий Александрович", "вычислительной техники"), ("когда каникулы", "не нашёл"), ("сколько будет 2+2", "не нашёл")])
 def test_answers_from_directory(question, part):
     assert part in answers.answer(question)[0]
 

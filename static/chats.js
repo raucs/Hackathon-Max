@@ -1,5 +1,5 @@
 // Чаты групп: кнопка на «Сегодня» и экран администратора. Общие помощники приходят из app.js.
-import { openChat } from './max.js';
+import { openChat, safeUrl } from './max.js';
 
 /** Русский Excel сохраняет CSV в windows-1251, остальные в UTF-8. */
 async function readTable(file) {
@@ -10,7 +10,9 @@ async function readTable(file) {
 export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, refresh, backBtn, me }) {
   const open = c => {
     if (!c.link) return sheet('Чат группы', h('p', {}, 'Здесь откроется чат группы в MAX. В демо люди вымышлены, поэтому настоящей ссылки нет.'));
-    if (!openChat(c.link)) window.open(c.link, '_blank', 'noopener');
+    const url = safeUrl(c.link);
+    if (!url) return toast('Ссылка на чат записана с ошибкой', true);
+    if (!openChat(url)) window.open(url, '_blank', 'noopener');
   };
   const locked = () => sheet('Чат группы', me().role === 'teacher'
     ? h('p', {}, 'Ссылку видит преподаватель, у которого есть пары в этой группе.')

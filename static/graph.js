@@ -27,7 +27,7 @@ export function drawGraph(canvas, data, { mode = 'free', onSelect, onSubject, se
     l.own.push(n); l.ord = Math.max(l.ord, n.ord);
   }
   const course = mode === 'course';
-  if (course) { lands[0].own.sort((a, b) => a.ord - b.ord || a.id - b.id).forEach((n, i) => { n.r = 17; n.num = i + 1; }); }
+  if (course && lands.length) { lands[0].own.sort((a, b) => a.ord - b.ord || a.id - b.id).forEach((n, i) => { n.r = 17; n.num = i + 1; }); }
   const terms = []; // подписи семестров
   const byId = new Map(nodes.map(n => [n.id, n]));
   let known = 0;
@@ -35,7 +35,7 @@ export function drawGraph(canvas, data, { mode = 'free', onSelect, onSubject, se
     const p = places.get(n.id), near = !p && data.links.map(l => l.a === n.id ? l.b : l.b === n.id ? l.a : null).map(id => places.get(id)).find(Boolean);
     if (p) { [n.x, n.y] = p; known++; } else if (near) { n.x = near[0] + 30; n.y = near[1] + 30; }
   }
-  const edges = data.links.map(l => ({ ...l, s: byId.get(l.a), t: byId.get(l.b), len: byId.get(l.a).subject === byId.get(l.b).subject ? 125 : 215 }));
+  const edges = data.links.filter(l => byId.has(l.a) && byId.has(l.b)).map(l => ({ ...l, s: byId.get(l.a), t: byId.get(l.b), len: byId.get(l.a).subject === byId.get(l.b).subject ? 125 : 215 }));
   if (mode === 'free') for (const e of edges) { e.s.r = Math.min(20, e.s.r + 1.5); e.t.r = Math.min(20, e.t.r + 1.5); }
   // связи между предметами, у предмета оставляем самые сильные
   const roads = [], used = {};
@@ -111,7 +111,7 @@ export function drawGraph(canvas, data, { mode = 'free', onSelect, onSubject, se
   }
   /** Лекции предмета дорожкой, ряд туда, ряд обратно. Подпись помещается у каждой. */
   function path() {
-    const i = inset(), left = side(), k = W < 700 ? 1 : 1.2, w = (W - left - (W < 700 ? 14 : i.right + 20)) / k, columns = Math.max(2, Math.floor(w / 172)), own = lands[0].own;
+    const i = inset(), left = side(), k = W < 700 ? 1 : 1.2, w = (W - left - (W < 700 ? 14 : i.right + 20)) / k, columns = Math.max(2, Math.floor(w / 172)), own = lands[0]?.own || [];
     own.forEach((n, j) => {
       const row = Math.floor(j / columns), c = j % columns, col = row % 2 ? columns - 1 - c : c;
       n.x = (col + 0.5) * w / columns; n.y = row * 122 + (col % 2 ? 26 : 0);
