@@ -5,7 +5,7 @@ from app import chats, schedule
 from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
 from tests.test_topics import DAY, lesson, plan  # noqa: F401
 
-PAIR = {"day": DAY, "start": "00:00", "subject": "Программирование", "sub": 0}
+PAIR = {"day": DAY, "start": "00:00", "subject": "Информатика", "sub": 0}
 
 
 @pytest.fixture
@@ -16,7 +16,7 @@ def who(c):
 
 
 def test_question_stays_anonymous(c, who, plan):
-    plan(lesson(subject="Программирование"))
+    plan(lesson(subject="Информатика"))
     s, other, stream, t, wrong = who("s101"), who("s102"), who("s201"), who("t1"), who("t2")
     ask = lambda h, text: c.post("/api/pulse", json={**PAIR, "text": text}, headers=h).status_code  # noqa: E731
     seen = lambda h: c.get("/api/pulse", params=PAIR, headers=h).json()["items"]  # noqa: E731
@@ -41,12 +41,12 @@ def test_question_stays_anonymous(c, who, plan):
 
 def test_common_chats(c, who, monkeypatch):
     fac = "Факультет автоматики и вычислительной техники"
-    names = {"ИВТб-1301-06-00": fac, "ЮРб-1301-01-00": "Юридический институт"}
+    names = {"ИНБб-1301-02-00": fac, "ЮРб-1301-01-00": "Юридический институт"}
     monkeypatch.setattr(schedule, "faculties", lambda: names)
     monkeypatch.setattr(schedule, "index", lambda: names)
     s, a = who("s101"), who("a1")
     mine = lambda: [x["title"] for x in c.get("/api/chat", headers=s).json()["items"] if x["common"]]  # noqa: E731
-    assert mine() == ["Чат кафедры ЭВМ", "Чат факультета ФАВТ"]
+    assert mine() == ["Чат направления «Информационная безопасность»", "Чат факультета ФАВТ"]
     x = {"wide": "dept", "who": "ЮРб", "title": "Чат кафедры права", "link": ""}
     assert c.post("/api/chats/common", json=x, headers=s).status_code == 403
     assert c.post("/api/chats/common", json=x, headers=a).status_code == 200 and "Чат кафедры права" not in mine()
@@ -54,7 +54,7 @@ def test_common_chats(c, who, monkeypatch):
     assert c.post("/api/chats/common", json={**x, "wide": "faculty", "who": "Нет такого"}, headers=a).status_code == 400
     assert c.post("/api/chats/common", json={**x, "link": "https://evil.ru/join/1"}, headers=a).status_code == 400
     cid = next(v["id"] for v in c.get("/api/chats", headers=a).json() if v["who"] == "ЮРб")
-    assert c.post(f"/api/chats/common?cid={cid}", json={**x, "who": "ИВТб, ЮРб"}, headers=a).status_code == 200 and "Чат кафедры права" in mine()
+    assert c.post(f"/api/chats/common?cid={cid}", json={**x, "who": "ИНБб, ЮРб"}, headers=a).status_code == 200 and "Чат кафедры права" in mine()
 
 
 def test_faculties_from_page():

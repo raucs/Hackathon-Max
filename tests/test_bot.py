@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import answers, auth, bot, chats, config, main, schedule, topics
 from app.db import connect
+from app.demo import GROUP as ROOM_GROUP
 from tests.test_api import account, by_max, demo, head, init_data
 
 GRP, OTHER = "ИВТб-1301-06-00", "ИВТб-1302-06-00"
@@ -34,6 +35,7 @@ def max_api(monkeypatch):
     monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"group": g, "from": day, "to": day, "lessons": [
         lesson, {**lesson, "start": "10:00", "end": "11:30", "subject": "Химия", "sub": 1}, {**lesson, "start": "11:45", "end": "13:15", "subject": "Программирование", "sub": 2}],
         "updated_at": 0, "source": "", "prev": None, "next": None} if g == GRP else {
+        "group": g, "from": day, "to": day, "lessons": [{**lesson, "subject": "Информатика"}], "updated_at": 0, "source": "", "prev": None, "next": None} if g == ROOM_GROUP else {
         "group": g, "from": day, "to": day, "lessons": [], "updated_at": 0, "source": "", "prev": None, "next": None})
     monkeypatch.setattr(config, "BOT_NAME", "se1_bot")
     sent = []

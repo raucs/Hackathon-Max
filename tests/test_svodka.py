@@ -12,7 +12,7 @@ from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
 from tests.test_bot import CHAT, account, bind, max_api, say  # noqa: F401
 from tests.test_topics import lesson, nodes, put
 
-A, B = "ИВТб-1301-06-00", "ИВТб-1302-06-00"
+A, B = "ИНБб-1301-02-00", "ИНБб-1302-02-00"
 
 
 def people(c, *ids):
@@ -118,7 +118,7 @@ def test_graph_archive(c):
     one, two = (c.get(f"/api/export-link?material={mid}&depth={d}", headers=who).json() for d in (1, 2))
     assert 1 < one["count"] <= two["count"] <= r["count"]
     z = zipfile.ZipFile(io.BytesIO(c.get(one["url"]).content))
-    assert "[[" in z.read("Программирование/Сложность алгоритмов.md").decode()
+    assert "[[" in z.read("Информатика/Сложность алгоритмов.md").decode()
     assert c.get(f"/api/export-link?material={mid}", headers=other).status_code == 404
 
 
@@ -127,7 +127,7 @@ def test_bot_small_talk_and_group(c, max_api):
     bind(60)
     ask = lambda text, **x: say(c, max_api, text, 60, **x)["text"]  # noqa: E731
     assert "помощник студентов" in ask("расскажи про себя") and "помощник студентов" in ask("@se1_bot расскажи про себя", chat=CHAT)
-    assert ask("Скажи привет").startswith("Привет!") and A in ask("в какой я группе учусь")
+    assert ask("Скажи привет").startswith("Привет!") and "ИВТб-1301-06-00" in ask("в какой я группе учусь")
     assert "ещё не выбрали" in say(c, max_api, "в какой я группе учусь", 61)["text"]
     assert "Справка, что я учусь" in ask("справка что я учусь")
 

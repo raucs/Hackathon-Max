@@ -61,7 +61,7 @@ def test_demo_quiz_moves_place(c):
     after = c.get("/api/rating", headers=u).json()
     assert after["me"]["points"] == before["me"]["points"] + len(items) and after["me"]["place"] < before["me"]["place"]
     wide = c.get("/api/rating?scope=stream", headers=u).json()
-    assert wide["total"] == 24 and wide["stream"] == "ИВТб, 1 курс" and len(wide["rows"]) <= rating.TOP + 1
+    assert wide["total"] == 16 and wide["stream"] == "ИНБб, 1 курс" and len(wide["rows"]) <= rating.TOP + 1
     assert c.get("/api/rating", headers=demo(c, role="teacher")).status_code == 403
 
 

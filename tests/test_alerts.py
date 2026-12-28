@@ -66,7 +66,7 @@ def test_daily_limit(c, monkeypatch):
 
 def test_admin_has_all_three_groups(c):
     first, *_, admin = people(c)
-    three = ["ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"]
+    three = ["ИНБб-1301-02-00", "ИНБб-1302-02-00", "ИНБс-1301-01-00"]
     assert [x["grp"] for x in c.get("/api/chats", headers=admin).json() if not x["wide"]] == three
     assert c.get("/api/alerts/groups", headers=admin).json() == three
     assert c.get("/api/alerts/groups", headers=first).status_code == 403

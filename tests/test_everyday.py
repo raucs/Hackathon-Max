@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from app import bot, schedule
 from app.db import connect
+from app.demo import GROUP as ROOM_GROUP
 from tests.test_api import c, demo, fresh_limits  # noqa: F401
 from tests.test_safety import GROUP, queue_of
 
@@ -52,7 +53,7 @@ def test_repeated_notice_is_sent_once(c, monkeypatch):
     monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"lessons": [{
         "date": schedule.today().isoformat(), "start": "08:20", "end": "09:50", "subject": "Математика", "kind": "Лекция", "teacher": "", "room": "", "sub": 0}]})
     t = demo(c, role="teacher")
-    say = lambda text="Приходите к десяти", **x: c.post("/api/notices", data={"text": text, "grp": GROUP}, headers=t, **x).status_code  # noqa: E731
+    say = lambda text="Приходите к десяти", **x: c.post("/api/notices", data={"text": text, "grp": ROOM_GROUP}, headers=t, **x).status_code  # noqa: E731
     pdf = {"files": {"attached": ("план.txt", b"plan")}}
     assert [say(), say(), say("Приходите к девяти"), say(**pdf), say(**pdf)] == [200, 409, 200, 200, 409]
     db = connect()

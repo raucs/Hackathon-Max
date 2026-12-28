@@ -11,7 +11,7 @@ from app.moodle import course_work
 from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
 from tests.test_topics import lesson, nodes, pair, put
 
-GRP = "ИВТб-1301-06-00"
+GRP = "ИНБб-1301-02-00"
 day = lambda n: (schedule.today() + timedelta(days=n)).isoformat()  # noqa: E731
 
 
@@ -41,15 +41,15 @@ def shown(c, who):
 
 
 def test_past_lesson_gets_topic_by_itself(c, term):
-    lab = {"kind": "Лабораторная работа", "subject": "Программирование"}
+    lab = {"kind": "Лабораторная работа", "subject": "Информатика"}
     term(at(-7), at(0), at(7), at(0, "Практическое занятие", start="08:20"), at(0, sub=1, start="10:00", end="11:30", **lab), at(0, sub=1, start="11:45", end="13:15", **lab), at(7, sub=1, start="10:00", end="11:30", **lab))
     student, teacher = pair(c)
     got = shown(c, student)
     assert (got[day(-7), "Лек", 0], got[day(0), "Лек", 0], got[day(7), "Лек", 0]) == ("Матрицы и операции над ними", "Системы линейных уравнений", "Предел функции")
     assert got[day(0), "Пра", 0] == "Действия с матрицами"
-    assert got[day(0), "Лаб", 1] == "Лабораторная 1. Массивы" and got[day(7), "Лаб", 1] == "Лабораторная 2. Функции и рекурсия"
+    assert got[day(0), "Лаб", 1] == "Лабораторная 1. Системы счисления" and got[day(7), "Лаб", 1] == "Лабораторная 2. Массивы и функции"
     g = nodes(c, student)
-    assert g["Системы линейных уравнений"]["live"] and "Действия с матрицами" not in g and "Лабораторная 1. Массивы" not in g
+    assert g["Системы линейных уравнений"]["live"] and "Действия с матрицами" not in g and "Лабораторная 1. Системы счисления" not in g
     # преподаватель поставил свою тему: прошлое не меняется, дальше идём от неё
     assert put(c, teacher, at(0), "Производная функции").status_code == 200
     got = shown(c, student)
@@ -105,8 +105,8 @@ def test_lecture_file_comes_when_lesson_starts(c, term):
 
 def test_course_work():
     sec = lambda name, *work: {"name": name, "section": 1, "modules": [{"modname": "assign", "name": w} for w in work]}  # noqa: E731
-    got = course_work([sec("Л1.1 Матрицы"), sec("П1.2 Решение систем"), sec("ЛР3 Сортировка"), sec("Лабораторные работы", "Лабораторная 1. Массивы", "Отчёт"), sec("Общее", "Практическая работа 2")])
-    assert got == {"practice": ["Решение систем", "Практическая работа 2"], "lab": ["Сортировка", "Лабораторная 1. Массивы", "Отчёт"]}
+    got = course_work([sec("Л1.1 Матрицы"), sec("П1.2 Решение систем"), sec("ЛР3 Сортировка"), sec("Лабораторные работы", "Лабораторная 1. Системы счисления", "Отчёт"), sec("Общее", "Практическая работа 2")])
+    assert got == {"practice": ["Решение систем", "Практическая работа 2"], "lab": ["Сортировка", "Лабораторная 1. Системы счисления", "Отчёт"]}
 
 
 def test_new_room_shows_topics_at_once(c, term, monkeypatch):

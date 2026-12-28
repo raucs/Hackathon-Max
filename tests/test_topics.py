@@ -236,7 +236,7 @@ def test_notices(c, plan):
     second = {"Authorization": "Bearer " + c.post("/api/login/demo", json={"room": room, "person": "s102"}).json()["token"]}
     plan(lesson())
     texts = lambda who: [n["text"] for n in c.get("/api/notices", headers=who).json() if not n["read"]]  # noqa: E731
-    assert len(texts(first)) == len([n for n in notices if n[1] == "ИВТб-1301-06-00"]) + 1  # объявления из заготовки и темы курсовых
+    assert len(texts(first)) == len([n for n in notices if n[1] == "ИНБб-1301-02-00"]) + 1  # объявления из заготовки и темы курсовых
     say = lambda who, **x: c.post("/api/notices", headers=who, data=x).status_code  # noqa: E731
     assert say(first, text="Всем привет") == 403
     assert say(teacher, text="Второй подгруппе", subgroup=2) == 200

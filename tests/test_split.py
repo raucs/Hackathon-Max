@@ -6,7 +6,7 @@ import pytest
 from app import schedule, split
 from tests.test_api import c, head  # noqa: F401
 
-GRP = "ИВТб-1301-06-00"
+GRP = "ИНБб-1301-02-00"
 
 
 def enter(c, person):  # noqa: F811
@@ -52,7 +52,7 @@ def plan(monkeypatch):
     days = [f"2099-01-{n:02}" for n in (5, 19)]
     lessons = [x for d in days for x in both(d, "Физика")] + both(days[0], "Методы", ("12:00",), kind="Практическое занятие")
     period = {"id": "p", "from": days[0], "to": days[1]}
-    monkeypatch.setattr(schedule, "index", lambda: {g: [period] for g in (GRP, "ИВТб-1302-06-00")})
+    monkeypatch.setattr(schedule, "index", lambda: {g: [period] for g in (GRP, "ИНБб-1302-02-00")})
     monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"group": g, "from": days[0], "to": days[1], "lessons": [dict(x) for x in lessons],
                                                                   "updated_at": 0, "source": "", "prev": None, "next": None})
     return days
