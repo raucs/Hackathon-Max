@@ -22,7 +22,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
-from . import ai, alerts, answers, auth, chats, config, llm, places, queue, schedule, split as labs, talk, topics, univer
+from . import ai, alerts, answers, auth, chats, config, llm, places, queue, rating, schedule, split as labs, talk, topics, univer
 from .db import connect
 
 log = logging.getLogger("bot")
@@ -34,13 +34,16 @@ COMMANDS = [("today", "Пары сегодня"), ("tomorrow", "Пары зав�
             ("chat", "Чат моей группы"), ("find", "Поиск по справочнику"), ("group", "Выбрать группу"), ("help", "Что умеет бот")]
 WORDS = {"today": "сегодня расписание пары", "tomorrow": "завтра", "now": "сейчас", "queue": "приём прием приёмы приемы очередь",
          "notices": "объявления объявление", "chat": "чат", "find": "найти справка поиск", "group": "группа привязать", "unlink": "отвязать",
-         "help": "помощь start начать старт привет меню"}
+         "help": "помощь start начать старт привет меню команды"}
 ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 WEEKS = ("week", "thisweek", "nextweek")
 AHEAD = {"today": 0, "now": 0, "tomorrow": 1, "after": 2}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 flood = auth.Limiter(30, 60)
+warned = auth.Limiter(1, 60)  # о частых сообщениях говорим раз в минуту
+LONG = 500  # длиннее не читаем: вопрос боту это одна-две фразы
+_asking: dict[int, threading.Lock] = {}  # вопросы одного человека нейросети идут по очереди
 _seen: OrderedDict = OrderedDict()
 _lock = threading.Lock()
 _http: httpx.Client | None = None
@@ -151,6 +154,11 @@ def app_button(text: str, payload: str = "") -> dict:
     return {"type": "open_app", "text": text, "web_app": config.BOT_NAME, **({"payload": payload} if payload else {})}
 
 
+def ideas() -> list[list[dict]]:
+    """Что нажать, если не знаешь, о чём спросить. Кнопка отправляет тот же вопрос, что и человек."""
+    return [[cb("Условия ПГАС", "условия ПГАС"), cb("Пересдачи", "сколько раз можно пересдать")], [cb("Граф знаний", "граф"), cb("Тесты и рейтинг", "тесты")]]
+
+
 def menu(private: bool, extra: list | None = None) -> list[list[dict]]:
     rows = list(extra or [])
     rows += [[cb("Сегодня", "today"), cb("Завтра", "tomorrow")], [cb("Сейчас", "now"), cb("Приёмы", "queue")]]
@@ -221,24 +229,36 @@ def handle(update: dict) -> None:
         db.close()
 
 
-def calm(user_id) -> bool:
+def calm(user_id, limit: auth.Limiter | None = None) -> bool:
+    limit = limit or flood
     try:
-        flood.check(str(user_id))
+        limit.check(str(user_id))
     except HTTPException:
         return False
-    flood.add(str(user_id))
+    limit.add(str(user_id))
     return True
 
 
 def on_message(db, m: dict) -> None:
     sender, to = m.get("sender") or {}, m.get("recipient") or {}
-    text = " ".join(((m.get("body") or {}).get("text") or "").split())[:300]
+    content = m.get("body") or {}
+    if to.get("chat_type") == "dialog" and not content.get("text") and (m.get("link") or {}).get("type") == "forward":
+        content = m["link"].get("message") or {}  # переслали чужое сообщение: отвечаем на его текст
+    whole = " ".join((content.get("text") or "").split())
+    text = whole[:LONG]
     if not sender or sender.get("is_bot") or not to.get("chat_id"):
         return
     if to.get("chat_type") == "dialog":
         if calm(sender["user_id"]):
-            reply = Reply(to["chat_id"])
-            reply.send(*private(db, person(db, sender), text or "help", reply.think))
+            reply, u = Reply(to["chat_id"]), person(db, sender)
+            if not text and content.get("attachments"):
+                return reply.send("Я понимаю только текст: фото, голосовые, файлы и стикеры не разбираю. Напишите вопрос словами, например «условия ПГАС».", ideas() + menu(True))
+            text, rows = private(db, u, text or "help", reply.think)
+            if len(whole) > LONG:
+                text += "\n\nСообщение длинное, я прочитал только начало. Лучше спросить одной короткой фразой."
+            reply.send(text, rows)
+        elif calm(sender["user_id"], warned):
+            send(to["chat_id"], "Слишком много сообщений подряд. Подождите минуту и спросите снова.", [])
     elif to.get("chat_type") == "chat":
         rest = re.sub(rf"@{re.escape(config.BOT_NAME)}(?!\w)", " ", text, flags=re.I) if config.BOT_NAME else text
         called = rest != text  # имя бота может стоять и в конце вопроса
@@ -257,6 +277,12 @@ def on_button(db, c: dict, m: dict | None) -> None:
         answer = {"notification": "Слишком часто, подождите минуту"}
     elif not to.get("chat_id"):
         answer = {"notification": "Это сообщение устарело, напишите боту ещё раз"}
+    elif to.get("chat_type") == "dialog" and (c.get("payload") or "").startswith("ai:yes|"):
+        u = person(db, c["user"])  # разрешил нейросеть под своим вопросом: сразу на него и отвечаем
+        _, rows = neural(db, u, "ai:yes")
+        call("POST", "/answers", params={"callback_id": c["callback_id"]}, json={"message": body("Готово, нейросеть разрешена. Отвечаю на ваш вопрос.", rows)})
+        reply = Reply(to["chat_id"])
+        return reply.send(*private(db, person(db, c["user"]), c["payload"].partition("|")[2], reply.think))
     elif to.get("chat_type") == "dialog":
         answer = {"message": body(*private(db, person(db, c["user"]), c.get("payload") or "help"))}
     else:
@@ -287,13 +313,14 @@ def person(db, user: dict):
 
 
 def hello(u) -> tuple[str, list]:
-    text = ("Это ВятГУру, студенческий проект для ВятГУ.\n\nЯ отвечаю на кнопки и сообщения:\n"
-            "• сегодня, завтра, сейчас или день недели: пары\n• приёмы: кто принимает и какая очередь\n• объявления: что писали преподаватели\n• чат: ссылка на чат вашей группы\n"
-            "• любой вопрос: ищу в справочнике, например «как взять академ» или «где корпус 5»\n\n"
-            "Сам я ничего не присылаю. Конспекты, граф и тесты в приложении.")
-    if not u["grp"]:
-        return text + "\n\nНапишите шифр группы, например ИВТб-1301.", menu(True)
-    return text + f"\n\nВаша группа: {u['grp']}.", menu(True)
+    text = ("Здравствуйте! Я ВятГУру, помощник студентов ВятГУ.\n\n"
+            "Главное в приложении: граф знаний, краткие конспекты лекций и тесты с рейтингом. Оно открывается кнопкой ниже.\n\n"
+            "А здесь можно спросить обычными словами:\n• условия ПГАС\n• сколько раз можно пересдать\n• как взять академ\n• пары завтра\n• где корпус 5\n\n"
+            "Это студенческий проект, не официальный сервис вуза. Первым я не пишу.")
+    rows = ideas() + menu(True)
+    if config.BOT_NAME:
+        rows = [[app_button("Открыть граф и тесты")]] + rows[:-1]
+    return text + (f"\n\nВаша группа: {u['grp']}." if u["grp"] else "\n\nЧтобы видеть свои пары, напишите шифр группы, например ИВТб-1301."), rows
 
 
 def private(db, u, text: str, think=None) -> tuple[str, list]:
@@ -349,8 +376,15 @@ def asked_day(rest: str) -> str | int | date:
 
 
 def ask_group(u) -> tuple[str, list]:
-    now = f"Сейчас у вас {u['grp']}. " if u["grp"] else ""
-    return now + "Напишите шифр группы, например ИВТб-1301.", menu(True) if u["grp"] else []
+    if u["grp"]:
+        return f"Сейчас у вас {u['grp']}. Напишите шифр группы, например ИВТб-1301.", menu(True)
+    try:
+        names = sorted(schedule.index())
+    except LookupError:
+        names = []
+    sample = next((g for g in names if g.startswith(("ИНБб-1", "ИВТб-1"))), names[0] if names else "")
+    return ("Чтобы показать пары и приёмы, мне нужна группа. Напишите её шифр, например ИВТб-1301.\n\nНа вопросы об учёбе отвечу и без группы.",
+            ([[cb(f"Посмотреть на примере {sample}"[:60], "grp:" + sample)]] if sample else []) + ideas())
 
 
 def choose(db, u, payload: str) -> tuple[str, list]:
@@ -461,6 +495,11 @@ def public(db, chat_id: int, user: dict, text: str, called: bool = False, think=
         cmd = what
     if cmd == "chat":
         return "Ссылки на чаты я даю только в личке.", []
+    if cmd == "help" and not row["grp"]:
+        name = f"@{config.BOT_NAME} " if config.BOT_NAME else "/найти "
+        return (f"Я ВятГУру, помощник студентов ВятГУ. Спросите меня прямо здесь: «{name}условия ПГАС», «{name}сколько раз можно пересдать».\n\n"
+                "Пары и приёмы покажу, когда администратор ВятГУру привяжет чат к группе. Граф, конспекты и тесты в приложении."), (
+                    [[app_button("Открыть граф и тесты")]] if config.BOT_NAME else [])
     if not row["grp"]:
         return "Этот чат пока не привязан к группе. Администратор ВятГУру пишет здесь: /группа ИВТб-1301", []
     if cmd == "queue":
@@ -661,6 +700,17 @@ def group_notices(db, grp: str, u) -> tuple[str, list]:
     return f"{grp}\n" + ("Объявления преподавателей:\n\n" + "\n\n".join(parts) if parts else "За две недели объявлений не было."), menu(u is not None)
 
 
+STUDY = {
+    "graph": "Граф знаний это карта тем по предметам: видно, какая тема на какую опирается. У темы открывается конспект, а по нему тест. "
+             "Темы, которые в тесте не дались, краснеют: их стоит повторить.\n\nОн в приложении ВятГУру, вкладка «Граф».",
+    "notes": "Конспекты лежат в приложении ВятГУру на графе: нажмите на тему, и откроется конспект. Часть собрана нейросетью по лекциям из Moodle, свой конспект тоже можно добавить. По каждому есть тест.",
+    "tests": f"Тест собирается по конспекту темы: откройте тему на графе и нажмите «Тест по теме». Верный ответ с первой попытки даёт {rating.PAY[0]} балла, со второй {rating.PAY[1]}, с третьей {rating.PAY[2]}. "
+             "После теста видно, что повторить.\n\nТесты в приложении ВятГУру, вкладка «Граф».",
+    "rating": f"Рейтинг считается по тестам: {rating.PAY[0]} балла за верный ответ с первой попытки, {rating.PAY[1]} со второй, {rating.PAY[2]} с третьей. За одну тему можно набрать до {rating.PER_TOPIC} баллов, за день до {rating.PER_DAY}. "
+              "Место видно в своей группе и на потоке.\n\nЭто рейтинг ВятГУру, на оценки в вузе он не влияет.",
+}
+
+
 def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None:
     """Вопрос словами о том, что бот и так умеет: пары, приёмы. u=None: ответ для общего чата."""
     private_chat = u is not None
@@ -675,9 +725,15 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
             return "Группу вы ещё не выбрали. Напишите её шифр, например ИВТб-1301.", menu(True)
         source = "взята из учётки ВятГУ" if (auth.account_of(u) or {}).get("group") else "вы выбрали сами"
         return f"Ваша группа: {grp}" + (f", подгруппа {u['subgroup']}" if u["subgroup"] else "") + f". Её {source}.", menu(True)
-    if what == "app":
-        return "Конспекты, граф тем и тесты открываются в приложении ВятГУру.", menu(private_chat) if private_chat else (
-            [[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
+    if what == "date":
+        return f"Сегодня {title_of(schedule.today())}, в Кирове {time.strftime('%H:%M', time.gmtime(time.time() + 3 * 3600))}.", menu(True) if private_chat else []
+    if what == "model":
+        return ("На частые вопросы отвечаю готовыми выдержками из документов и справочника ВятГУ, источник стоит под ответом. "
+                + (f"На остальное может ответить нейросеть, это {llm.label()}, но только если вы её разрешили: напишите «нейросеть». Она может ошибаться."
+                   if llm.enabled() else "Нейросеть сейчас не подключена.")), menu(True) if private_chat else []
+    if what in STUDY:
+        opened = [[app_button("Открыть граф и тесты")]] if config.BOT_NAME else []
+        return STUDY[what], opened + ideas() if private_chat else opened
     if what == "rooms":
         return ("Свободные аудитории показывает приложение ВятГУру: внизу «Справка», потом «Свободные аудитории». Там выбирают корпус, день и пары.",
                 menu(True) if private_chat else [[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
@@ -686,7 +742,7 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
     if what in ("danger", "outage"):
         return from_admin(db, what) or (
             "Администратор ВятГУру об опасности не сообщал. Это не значит, что её нет: следите за официальными сообщениями и следуйте указаниям сотрудников университета."
-            if what == "danger" else "О сбое администратор ВятГУру не сообщал. Если не получается войти, напишите мне «забыл пароль»."), menu(True) if private_chat else []
+            if what == "danger" else "О сбое администратор ВятГУру не сообщал. Если не открывается приложение, закройте его и откройте снова. Если не пускает в кабинет или Moodle, напишите мне «забыл пароль»."), menu(True) if private_chat else []
     if what == "help":
         return hello(u)
     if what == "chat":
@@ -756,21 +812,34 @@ def ask(db, u, max_id, question: str, chat_id: int | None = None, think=None) ->
     """Ответ по справочнику. chat_id указан, если спросили в общем чате: там меню не нужно."""
     row = u or db.execute("SELECT * FROM users WHERE max_id=?", (str(max_id),)).fetchone()
 
+    failed = []
+
     def model(q: str) -> dict | None:
         if think:
             think()
+        turn = _asking.setdefault(row["id"], threading.Lock())
+        waited = turn.acquire(timeout=30)
         try:
             with ai.request(db, row):
                 return talk.ask(q, ai.names(db, row))
-        except HTTPException:  # лимит, очередь или сбой: отвечаем обычным поиском
+        except HTTPException as e:  # лимит, очередь или сбой: отвечаем обычным поиском
+            failed.append("Лимит вопросов к нейросети на сегодня закончился." if "За сутки" in str(e.detail) else "Нейросеть сейчас не отвечает, поэтому искал только в справочнике. Попробуйте чуть позже.")
             return None
+        finally:
+            if waited:
+                turn.release()
 
     # вопрос уходит нейросети, только если сам спросивший разрешил это в приложении
     allowed = row is not None and llm.enabled() and ai.consent(row) == "yes"
     text, rows = answers.answer(question, model if allowed else None)
-    if text == answers.unknown(answers.plain(question)) and llm.enabled() and not allowed:
+    lost = text == answers.unknown(answers.clean(question))
+    if lost and failed:
+        text += "\n\n" + failed[0]
+    if lost and chat_id is None:
+        rows = ideas()
+    if lost and llm.enabled() and not allowed:
         if chat_id is None:
-            rows = [[cb("Спрашивать нейросеть", "ai:ask")]]
+            rows = [[cb("Спросить нейросеть", "ai:ask|" + question[:200])]] + rows
         else:
             text += "\n\nС нейросетью отвечу и на такое. Разрешить её можно в личке со мной: напишите «нейросеть»."
     return text, rows + (menu(True) if chat_id is None else [])
@@ -780,6 +849,7 @@ def neural(db, u, payload: str) -> tuple[str, list]:
     """Согласие на отправку вопросов нейросети прямо в личке. Слова те же, что в приложении."""
     if not llm.enabled():
         return "Нейросеть сейчас не подключена.", menu(True)
+    payload, _, question = payload.partition("|")
     if payload in ("ai:yes", "ai:no"):
         db.execute("UPDATE users SET ai=? WHERE id=?", (llm.label() if payload == "ai:yes" else "no", u["id"]))
         return ("Готово. Повторите вопрос, теперь отвечу подробнее." if payload == "ai:yes" else "Хорошо, нейросети ничего не отправляю."), menu(True)
@@ -788,4 +858,4 @@ def neural(db, u, payload: str) -> tuple[str, list]:
     return (f"Ответ готовит внешний сервис: {llm.label()}. Туда уйдёт ваш вопрос боту, а в приложении текст конспекта, если попросите о помощи с ним.\n\n"
             "Имена, логины, телефоны, почту и шифры групп заменяем метками, но программа может что-то пропустить. Не отправляйте личное.\n\n"
             "По конспектам, которые вы пишете сами, вопросы для теста будут составляться автоматически. Отказаться можно здесь же или в профиле."), [
-        [cb("Согласен", "ai:yes"), cb("Не отправлять", "ai:no")]]
+        [cb("Согласен", "ai:yes" + (f"|{question}" if question else "")), cb("Не отправлять", "ai:no")]]
