@@ -563,11 +563,7 @@ def seed_notes(db, uid: int) -> None:
         if subject in ready:
             continue
         mid = add_material(db, uid, subject, title, "note", body)
-        results = demo.RESULTS.get(title)
-        if results:
-            quiz = db.execute("INSERT INTO quizzes(user_id,items,created_at) VALUES(?,'[]',?)", (uid, now())).lastrowid
-            db.executemany("INSERT INTO answers VALUES(?,?,?,?,?,?)",
-                           [(quiz, n, uid, mid, ok, now()) for n, ok in enumerate(results)])
+        demo.seed_answers(db, uid, mid, title)
     autonotes.share(db, uid)
 
 
