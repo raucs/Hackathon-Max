@@ -66,6 +66,12 @@ def test_quiz_asks_dates_and_skips_scraps():
     assert len(own) == 4 and not any("Стек" in o for q in own for o in q["options"])  # варианты из той же темы
 
 
+def test_numbers_and_months_do_not_link_topics():
+    bag = knowledge.terms("Экономика в XIII в.", "Осенью 1913 г. собрали 5 млн тонн, в июле продали 300 тыс. пудов зерна.")
+    assert "зерно" in " ".join(bag) or "пуд" in bag
+    assert not {"xiii", "млн", "тыс", "осень", "июль"} & set(bag)
+
+
 def test_level():
     assert [knowledge.level(x) for x in ([], [0], [1], [1, 1, 1], [1, 1, 0, 0], [0, 0, 1, 1, 1, 1, 1, 1, 1, 1])] == \
         ["", "gap", "ok", "strong", "gap", "strong"]
