@@ -348,7 +348,14 @@ const testForm = () => {
       if (instead) sheet(`Вы вошли как ${me.name}`, h('p', {}, `${instead}: за этого студента уже вошли с другого телефона. Вам достался другой студент той же группы, ${me.grp}.`));
     }) }, h('label', {}, 'Логин', login), h('label', {}, 'Пароль', password), showPassword(password), h('button', { class: 'btn main wide' }, 'Войти')));
 };
-const testBtn = () => cfg.test && btn('Тестовый вход для экспертов', testForm, 'wide');
+const guest = async role => { await signIn('guest', { role, init_data: max.initData(), device: device() }); await enter(); };
+/** Попробовать без пароля. Логины с листка команды подходят по-прежнему, поэтому их форма рядом. */
+const testBtn = () => cfg.guest ? h('section', { class: 'stack tight guest' },
+  btn('Попробовать как студент', act(() => guest('student')), 'main wide'),
+  h('div', { class: 'pair' }, btn('Староста', act(() => guest('elder'))), btn('Преподаватель', act(() => guest('teacher')))),
+  h('p', { class: 'small soft' }, 'Без пароля и регистрации. Люди внутри вымышлены, комната одна на всех.'),
+  btn('Войти по тестовому логину', testForm, 'quiet'))
+  : cfg.test && btn('Тестовый вход для экспертов', testForm, 'wide');
 const accountForm = (button, cls = 'main wide') => {
   const login = h('input', { name: 'login', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, placeholder: 'stud000000' });
   const password = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
@@ -379,9 +386,13 @@ const owl = () => { // сова с герба ВятГУ
 const gate = (...body) => h('div', { class: 'gate' }, h('div', { class: 'art' }, owl()), h('div', { class: 'form' }, h('h1', {}, 'ВятГУру'), body));
 screens.welcome = {
   view() {
+    const inMaxLink = cls => cfg.bot && ext('Открыть в MAX', `https://max.ru/${encodeURIComponent(cfg.bot)}?startapp${/^[\w-]+$/.test(start) ? '=' + start : ''}`, 'btn wide' + cls);
+    if (cfg.max && cfg.guest) return gate(h('p', { class: 'big' }, 'Конспекты, граф тем и тесты по вашим лекциям'), testBtn(),
+      h('section', { class: 'stack tight' }, h('h2', {}, 'Учитесь в ВятГУ?'), h('p', {}, 'Со своей группой сервис работает в MAX: он узнаёт вас по профилю.'), inMaxLink('')),
+      h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
     if (cfg.max) return gate(h('p', { class: 'big' }, 'Зайдите через MAX'),
       h('p', {}, 'Приложение узнаёт вас по профилю MAX, поэтому в браузере оно не открывается.'),
-      cfg.bot && ext('Открыть в MAX', `https://max.ru/${encodeURIComponent(cfg.bot)}?startapp${/^[\w-]+$/.test(start) ? '=' + start : ''}`, 'btn main wide'),
+      inMaxLink(' main'),
       testBtn(),
       max.inMax && h('p', { class: 'small soft' }, 'Уже в MAX? Закройте мини-приложение и откройте снова.'),
       h('p', { class: 'small soft' }, 'Студенческий проект, не официальный сервис ВятГУ.'));
@@ -445,7 +456,7 @@ screens.profile = {
     const pickGroup = then => { const d = sheet('Группа', groupPicker(async g => { d.close(); await then(g); })); };
     if (!u.grp && !u.office) return h('div', { class: 'stack' }, h('h1', {}, 'Выберите группу'), teacher && h('p', { class: 'soft' }, 'Любую, у которой ведёте пары: по ней откроется расписание.'),
       // из MAX сюда попадает и эксперт: без этой кнопки логин с листка вводить негде
-      cfg.test && max.inMax && !u.demo && h('div', { class: 'stack tight' }, btn('Тестовый вход для экспертов', testForm, 'main wide'), h('p', { class: 'small soft' }, 'Если команда дала вам логин и пароль. Свою группу можно выбрать ниже.')),
+      cfg.test && max.inMax && !u.demo && h('div', { class: 'stack tight' }, testBtn(), h('h2', {}, 'Или откройте расписание своей группы')),
       groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
       cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); }), 'quiet'));
@@ -1324,6 +1335,11 @@ h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profi
     if (code) history.replaceState(history.state, '', location.pathname + location.search); // код не остаётся в адресе
     if (code && cfg.demo && !me?.demo) await signIn('demo', { code }).catch(e => toast(e.message, true));
     if (room && cfg.demo && (!me || (me.demo && me.room !== room))) await signIn('demo', { room, device: device() }).catch(e => toast(e.message, true));
+    // ссылка с QR-кода на слайде: сразу в демо, без первого экрана
+    if (start === 'demo' && cfg.guest && !me?.demo && !me?.grp && !me?.office) {
+      if (!max.inMax) history.replaceState(history.state, '', location.pathname); // после выхода обновление страницы не вернёт в демо
+      await signIn('guest', { role: 'student', init_data: max.initData(), device: device() }).catch(e => toast(e.message, true));
+    }
     if (!me && max.inMax && cfg.max) await signIn('max', { init_data: max.initData() }).catch(e => toast(e.message, true));
   } catch (e) {
     root.dataset.screen = 'error';

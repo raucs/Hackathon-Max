@@ -18,6 +18,8 @@ h2{font-size:1.1875rem;font-weight:700;line-height:1.25;letter-spacing:-.01em;ma
 .stack{display:grid;gap:16px}
 .stack>*{min-width:0}
 .stack.tight{gap:6px}
+.guest{margin-block:8px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 :where(main>*+*){margin-top:14px}
 .row{display:flex;gap:10px;align-items:center}
 .between{justify-content:space-between}
