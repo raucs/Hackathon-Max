@@ -195,9 +195,10 @@ def test_only_admin_login_resets_the_room(c, experts):
     student, teacher, admin = enter("student", "a"), enter("teacher", "b"), enter("admin", "c")
     room = c.get("/api/me", headers=admin).json()["room"]
     switch = lambda h, pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}, headers=h).json()["token"])  # noqa: E731
-    fake = switch(student, "a1")  # стал администратором кнопкой «Сменить», пароля не вводил
-    assert c.get("/api/me", headers=fake).json()["admin"] and not c.get("/api/me", headers=fake).json()["reset"]
-    for h in (student, teacher, fake, by_max(c, 77)):
+    for h in (student, teacher):  # кнопкой «Сменить» администратором не стать
+        assert c.post("/api/login/demo", json={"room": room, "person": "a1"}, headers=h).status_code == 403
+        assert c.get("/api/demo/people", headers=h).json()["admins"] == []
+    for h in (student, teacher, by_max(c, 77)):
         assert c.post("/api/demo/reset", json={}, headers=h).status_code == 403
     for r in c.get("/api/receptions", headers=teacher).json():
         c.post(f"/api/receptions/{r['code']}/end", json={}, headers=teacher)
@@ -217,17 +218,16 @@ def test_guest_cannot_empty_the_shared_room(c, experts):
     c.post("/api/demo/reset", json={}, headers=owner)
     owner, guest = enter("admin", "c"), enter("student", "a")
     room = c.get("/api/me", headers=guest).json()["room"]
-    host, office = (head(c.post("/api/login/demo", json={"room": room, "person": x}, headers=guest).json()["token"]) for x in ("t1", "a1"))
+    host = head(c.post("/api/login/demo", json={"room": room, "person": "t1"}, headers=guest).json()["token"])
     ids = lambda path, h, key="id": [x[key] for x in c.get(f"/api/{path}", headers=h).json()]  # noqa: E731
     notice = ids("notices", host)[0]
     kept = [f"notices/{notice}", f"deadlines/{ids('deadlines', host)[0]}", f"coursework/{ids('coursework', host, 'code')[0]}"]
     assert {c.delete("/api/" + x, headers=host).status_code for x in kept} == {409}
-    chat, alert = ids("chats", office)[0], ids("alerts", office)[0]
-    assert c.delete(f"/api/chats/{chat}", headers=office).status_code == c.delete(f"/api/alerts/{alert}", headers=office).status_code == 409
-    assert c.patch(f"/api/chats/{chat}", json={"grp": GRP, "title": "x"}, headers=office).status_code == 409
-    # своё гость удаляет, а тот, кто вошёл паролем администратора, удаляет всё
-    c.post("/api/alerts", json={"text": "Моя проба"}, headers=office)
-    assert c.delete(f"/api/alerts/{ids('alerts', office)[0]}", headers=office).status_code == 200 and ids("alerts", office) == [alert]
+    chat, alert = ids("chats", owner)[0], ids("alerts", owner)[0]
+    assert {c.delete(x, headers=host).status_code for x in (f"/api/chats/{chat}", f"/api/alerts/{alert}")} <= {403, 409}
+    assert c.patch(f"/api/chats/{chat}", json={"grp": GRP, "title": "x"}, headers=host).status_code in (403, 409)
+    assert ids("chats", owner)[0] == chat and ids("alerts", owner) == [alert]
+    # кто вошёл паролем администратора, удаляет всё
     assert c.delete(f"/api/alerts/{alert}", headers=owner).status_code == 200
     # завершённый приём возвращается через десять минут, причём один на всех
     c.post(f"/api/receptions/{ids('receptions', host, 'code')[0]}/end", json={}, headers=host)

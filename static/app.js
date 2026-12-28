@@ -301,7 +301,7 @@ async function pickPerson() {
     await go('today', {}, true);
   }) }, h('span', { class: 'grow' }, p.name, h('span', { class: 'soft small block' }, note + (p.id !== me.person && busy.includes(p.id) ? ', занят другим гостем' : ''))));
   const d = sheet('За кого войти', h('p', { class: 'small soft' }, 'Тестовая база: люди вымышлены, группы и предметы настоящие.'),
-    h('div', { class: 'scroll people' }, h('h2', {}, 'Администратор'), h('div', { class: 'list' }, admins.map(a => row(a, 'чаты групп, сообщения всем'))), h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
+    h('div', { class: 'scroll people' }, admins.length > 0 && [h('h2', {}, 'Администратор'), h('div', { class: 'list' }, admins.map(a => row(a, 'чаты групп, сообщения всем')))], h('h2', {}, 'Преподаватели'), h('div', { class: 'list' }, teachers.map(t => row(t, t.subjects.join(', ')))),
       [...new Set(students.map(x => x.grp))].map(g => [h('h2', {}, g), h('div', { class: 'list' }, students.filter(x => x.grp === g).map(x => row(x, `${x.subgroup} подгруппа`)))])));
 }
 

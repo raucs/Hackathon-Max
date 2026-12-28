@@ -8,7 +8,7 @@ import pytest
 
 from app import answers, bot, main, places, schedule, split
 from app.db import connect
-from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
+from tests.test_api import c, demo, fresh_limits, head, office  # noqa: F401
 from tests.test_bot import CHAT, account, bind, max_api, say  # noqa: F401
 from tests.test_topics import lesson, nodes, put
 
@@ -17,7 +17,7 @@ A, B = "ИНБб-1301-02-00", "ИНБб-1302-02-00"
 
 def people(c, *ids):
     room = c.get("/api/me", headers=demo(c)).json()["room"]
-    return [head(c.post("/api/login/demo", json={"room": room, "person": x}).json()["token"]) for x in ids]
+    return [office(room) if x == "a1" else head(c.post("/api/login/demo", json={"room": room, "person": x}).json()["token"]) for x in ids]
 
 
 def test_teacher_sees_only_own_queues(c):
