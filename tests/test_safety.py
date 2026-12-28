@@ -41,13 +41,13 @@ def test_test_login_when_all_seats_are_taken(c):
     auth.TEST_CSV.write_text("login,password,test\nstudent,p,s101\n", encoding="utf-8")
     try:
         seen = []
-        for i in range(12):
+        for i in range(28):
             r = c.post("/api/login/account", json={"login": "student", "password": "p", "device": f"phone-{i}"}).json()
             seen.append(c.get("/api/me", headers=head(r["token"])).json())
     finally:
         auth.TEST_CSV.unlink()
     ids = [x["person"] for x in seen]
-    assert len(set(ids[:7])) == 7 and ids[7:] == ids[:5] and not any(x["elder"] for x in seen)
+    assert len(set(ids[:23])) == 23 and ids[23:] == ids[:5] and not any(x["elder"] for x in seen)
 
 
 def test_account_without_group_sees_no_notices(c, monkeypatch):

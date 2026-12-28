@@ -98,3 +98,9 @@ def test_no_guests_without_test_logins(c):
 
 def test_forged_max_signature_is_refused(c, test_logins):
     assert c.post("/api/login/guest", json={"init_data": "user=%7B%22id%22%3A1%7D&hash=00"}).status_code == 401
+
+
+def test_twenty_guests_are_different_students(c, test_logins):
+    """Общий студент на двоих портит обоим показ: тест одного перекрашивает граф другого."""
+    seen = [c.get("/api/me", headers=as_guest(c, "student", f"phone{i}")).json()["person"] for i in range(20)]
+    assert len(set(seen)) == 20
