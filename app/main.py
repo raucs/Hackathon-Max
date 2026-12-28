@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, bot, chats, config, coursework, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -40,6 +40,7 @@ async def lifespan(_: FastAPI):
     split.init()
     rating.init()
     alerts.init()
+    coursework.init()
     db = connect()
     files.sweep(db)
     close_foreign_queues(db)
@@ -79,6 +80,7 @@ app.include_router(chats.router)
 app.include_router(split.router)
 app.include_router(rating.router)
 app.include_router(alerts.router)
+app.include_router(coursework.router)
 app.include_router(bot.router)
 app.include_router(ai.router)
 app.include_router(lectures.router)
@@ -408,6 +410,7 @@ def seed_demo(db, space: str) -> None:
                    (old, secrets.token_hex(4), "done" if uid == people[0] else "waiting", uid))
     seed_queue(db, space)
     seed_notices(db, space)
+    coursework.seed(db, space, demo.TEACHER, *demo.COURSEWORK)
     admin = add_person(db, space, univer.everyone()["admins"][0]["id"])
     db.execute("INSERT INTO alerts(space,author_id,text,created_at) VALUES(?,?,?,?)", (space, admin, demo.ALERT, now()))
     # ссылки пустые: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние

@@ -4,6 +4,7 @@ import { drawWeb } from './web.js';
 import { chatsUi } from './chats.js';
 import { splitUi } from './split.js';
 import { ratingUi } from './rating.js';
+import { courseworkUi } from './coursework.js';
 import { alertsUi } from './alerts.js';
 import { aiUi } from './ai.js';
 import { placesUi } from './places.js';
@@ -450,6 +451,8 @@ const split = splitUi({ h, btn, act, get, post, sheet, ask, toast, refresh, back
 screens.split = split.screen;
 const rating = ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, tabs, plural });
 rating.onQuiz(() => startQuiz({}));
+const coursework = courseworkUi({ h, btn, icon, act, api, get, post, go, back: () => back(), sheet, ask, toast, refresh, backBtn, plural, when: ts => when(ts), shortGroup: g => shortGroup(g), verify: (...a) => verify(...a), me: () => me });
+screens.coursework = coursework.screen; screens.newCoursework = coursework.create;
 screens.rating = rating.screen;
 const alerts = alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refresh, backBtn, when: ts => when(ts), toChat: text => toChat(text), me: () => me });
 screens.broadcast = alerts.screen;
@@ -1160,12 +1163,12 @@ screens.reception = {
   },
 };
 const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => p2(b.toString(16))).join('');
-async function verify(r) {
+async function verify(r, first = 'Сначала те, кого не приняли в прошлый раз.') {
   if (!crypto.subtle) throw new ApiError(0, 'Проверка работает только по HTTPS');
   const list = await Promise.all(r.entries.filter(e => e.drawn_pos).map(async e => ({ ...e, hash: await sha(`${r.secret}|${r.number}|${e.ticket}`) })));
   const sorted = [...list].sort((a, b) => b.prio - a.prio || (a.hash < b.hash ? -1 : 1));
   const ok = await sha(r.secret) === r.commitment && sorted.every((e, i) => e.drawn_pos === i + 1);
-  sheet(ok ? 'Порядок верный' : 'Порядок не сошёлся', h('p', {}, 'SHA-256 от «секрет|число|номер записи», по возрастанию. Сначала те, кого не приняли в прошлый раз.'),
+  sheet(ok ? 'Порядок верный' : 'Порядок не сошёлся', h('p', {}, `SHA-256 от «секрет|число|номер записи», по возрастанию. ${first}`),
     h('ol', { class: 'small' }, sorted.map(e => h('li', {}, e.name, h('code', { class: 'hash' }, `${e.ticket} → ${e.hash.slice(0, 16)}…`)))));
 }
 
@@ -1175,6 +1178,7 @@ const SERVICES = [
   { name: 'Свободные аудитории', about: 'На пару или на несколько подряд', icon: 'places', open: () => go('places', { tab: 'rooms' }) },
   { name: 'Пары преподавателя', about: 'Когда и в какой аудитории', icon: 'user', open: () => go('places', { tab: 'teachers' }) },
   { name: 'Приём и очередь', about: 'Защита лабораторных и практик', icon: 'receptions', who: () => !me.office, open: () => go('receptions') },
+  { name: 'Темы курсовых', about: 'Выбор до срока, спорные темы решает жребий', icon: 'list', who: () => !me.office, open: () => go('coursework') },
   { name: 'Рейтинг по тестам', about: 'Баллы за проверку себя', icon: 'repeat', who: studies, open: () => go('rating') },
 ];
 screens.directory = {
