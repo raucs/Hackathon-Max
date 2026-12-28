@@ -196,6 +196,7 @@ details>div{padding-bottom:18px}
 .cell.past{opacity:.5}
 .cell.now{background:var(--now)}
 .cell.now b{color:var(--ink)}
+.cell.meet,.cell.meet:hover{background:none;box-shadow:inset 0 0 0 2px var(--blue)}.cell.meet b,.lesson.meet .name{color:var(--blue)}.lesson.meet .room{background:none;box-shadow:inset 0 0 0 2px var(--blue);color:var(--blue)}
 .cell:hover{box-shadow:inset 0 0 0 2px var(--tone)}
 
 /* карта знаний */

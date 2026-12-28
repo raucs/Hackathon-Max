@@ -1421,7 +1421,7 @@ def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
     if u["role"] == "student":  # приём другой подгруппы не показываем: записаться на него нельзя
         subs = json.loads(u["subs"])
         rows = [r for r in rows if r["joined"] or r["host_id"] == u["id"] or not r["subgroup"] or subs.get(r["subject"], u["subgroup"]) == r["subgroup"]]
-    return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "until_at", "state", "subgroup", "waiting")},
+    return [{**{k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "created_at", "until_at", "state", "subgroup", "waiting")},
              "groups": groups_in(r), "by_teacher": bool(r["by_teacher"]), "joined": bool(r["joined"]), "host": r["host_id"] == u["id"]} for r in rows]
 
 

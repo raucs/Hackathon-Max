@@ -492,6 +492,12 @@ const span = r => over(r) ? `время вышло в ${clock(r.until_at)}` : pl
 const liveRow = r => h('button', { type: 'button', class: 'alert', onclick: () => go('reception', { code: r.code }) },
   h('span', { class: 'grow' }, h('strong', {}, planned(r) ? `${r.teacher}, приём ${span(r)}` : `${r.teacher} принимает`), h('span', { class: 'small' }, `${r.subject}, ${r.room}${planned(r) ? '' : `, ${span(r)}`}`)),
   h('span', { class: 'count' }, h('b', {}, String(r.waiting)), r.joined ? 'вы тоже' : 'в очереди'));
+/** Приём в расписании стоит как пара: в свой день и час. Начатый сразу стоит с минуты, когда его открыли. */
+const inPlan = r => { const at = r.start_at || r.created_at; return { meet: r, start: clock(at), end: clock(r.until_at), date: new Date(at * 1000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' }) }; };
+const meetRow = x => h('button', { type: 'button', class: 'lesson meet', onclick: () => go('reception', { code: x.meet.code }) },
+  h('span', { class: 'time' }, h('span', {}, x.start), h('small', {}, x.end)),
+  h('span', { class: 'grow' }, h('span', { class: 'name' }, 'Приём: ', x.meet.subject), h('span', { class: 'soft small' }, [me.role !== 'teacher' && x.meet.teacher, x.meet.joined ? 'вы в очереди' : `в очереди ${x.meet.waiting}`].filter(Boolean).join(', '))),
+  h('span', { class: 'room' }, x.meet.room));
 screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
@@ -521,12 +527,12 @@ screens.today = {
         !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
         teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide write'),
         gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
-      h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args))),
+      h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args, live.map(inPlan)))),
     ];
   },
   noPlan: (s, args) => [h('h2', {}, 'Расписание'), h('p', {}, `${s.missing}.`),
     s.wrong ? btn('Проверить группу', () => go('profile')) : [h('p', { class: 'soft' }, 'Сохранённой копии на эти дни нет. Когда сайт ответит, пары появятся здесь сами.'), h('p', {}, ext('Расписание на сайте ВятГУ', SCHEDULE_PAGE)), args.day && btn('К сегодняшним парам', () => go('today', {}, true))]],
-  plan(s, args) {
+  plan(s, args, meets) {
     const teacher = me.role === 'teacher', inside = s.today >= s.from && s.today <= s.to;
     const day = args.day && args.day >= s.from && args.day <= s.to ? args.day : inside ? s.today : s.from;
     const show = s.lessons.filter(x => wholeGroup || x.mine), all = everywhere();
@@ -534,21 +540,21 @@ screens.today = {
     const pickDay = d => go('today', { day: d }, true);
     const strip = h('div', { class: 'days' },
       s.prev && h('button', { type: 'button', 'aria-label': 'Предыдущие две недели', onclick: () => pickDay(s.prev) }, '‹'),
-      days.map(d => h('button', { type: 'button', 'aria-pressed': String(d === day), class: (d === s.today ? 'now ' : '') + (show.some(x => x.date === d) ? '' : 'free'), onclick: () => pickDay(d), 'aria-label': human(d) },
+      days.map(d => h('button', { type: 'button', 'aria-pressed': String(d === day), class: (d === s.today ? 'now ' : '') + (show.concat(meets).some(x => x.date === d) ? '' : 'free'), onclick: () => pickDay(d), 'aria-label': human(d) },
         h('small', {}, WEEK[parse(d).getDay()]), h('b', {}, String(parse(d).getDate())),
         h('i', {}, [...new Set(show.filter(x => x.date === d).map(x => x.start))].slice(0, 5).map(t => h('u', { css: tint(show.find(x => x.date === d && x.start === t).subject) }))))),
       s.next && h('button', { type: 'button', 'aria-label': 'Следующие две недели', onclick: () => pickDay(s.next) }, '›'));
     requestAnimationFrame(() => { const b = strip.querySelector('[aria-pressed=true]'); if (b) strip.scrollLeft = b.offsetLeft - strip.clientWidth / 2 + 24; });
     // Выбранный день и дальше подряд до конца периода: завтрашние пары видны без лишних нажатий.
-    const list = days.filter(d => d === day || (d > day && show.some(x => x.date === d))).map(d => {
-      const lessons = show.filter(x => x.date === d), name = DAY[parse(d).getDay()];
+    const list = days.filter(d => d === day || (d > day && show.concat(meets).some(x => x.date === d))).map(d => {
+      const lessons = show.concat(meets).filter(x => x.date === d).sort((a, b) => a.start.localeCompare(b.start)), name = DAY[parse(d).getDay()];
       return [h('h2', { class: 'date' }, d === s.today ? 'Сегодня' : d === shift(s.today, 1) ? 'Завтра' : name[0].toUpperCase() + name.slice(1), h('span', {}, ` ${human(d)}`)),
-        lessons.length ? h('div', { class: 'lessons' }, lessons.map((x, i) => [i > 0 && pause(lessons[i - 1], x), lesson(x, s)])) : h('p', { class: 'soft' }, 'Пар нет')];
+        lessons.length ? h('div', { class: 'lessons' }, lessons.map((x, i) => x.meet ? meetRow(x) : [i > 0 && !lessons[i - 1].meet && pause(lessons[i - 1], x), lesson(x, s)])) : h('p', { class: 'soft' }, 'Пар нет')];
     });
     return [
       all ? s.skipped?.length > 0 && h('p', { class: 'small late' }, `Не загрузилось расписание: ${s.skipped.map(shortGroup).join(', ')}.`) : h('div', { class: 'row between' }, tabs('Чьё расписание', [[false, !teacher && me.subgroup ? `${me.subgroup} подгруппа` : 'Мои пары'], [true, 'Вся группа']], wholeGroup, v => { wholeGroup = v; return refresh(); }),
         !teacher && Object.keys(s.subgroups).length > 0 && btn('Подгруппы', () => subjectSubs(s.subgroups), 'quiet', { 'aria-label': 'Подгруппы по предметам' })),
-      wide.matches ? week(s, day, show, pickDay) : [strip, list],
+      wide.matches ? week(s, day, show, pickDay, meets) : [strip, list],
       h('p', { class: 'small soft gap' }, ext('Расписание на сайте ВятГУ', s.source), `, обновлено ${when(s.updated_at)}`), s.stale && h('p', { class: 'small late' }, 'Сайт ВятГУ сейчас не отвечает, это сохранённая копия.')];
   },
 };
@@ -571,18 +577,21 @@ function upcoming(s, dirs) {
 const pause = (a, b) => { const n = mins(b.start) - mins(a.end); return n >= 60 && h('p', { class: 'break' }, `Окно ${inMinutes(n)}`); };
 const phase = (x, s) => { const t = mskMinutes(); return x.date < s.today || (x.date === s.today && t >= mins(x.end)) ? ' past' : x.date === s.today && t >= mins(x.start) ? ' now' : ''; };
 /** Неделя сеткой, только на широком экране. */
-function week(s, day, show, pickDay) {
+function week(s, day, show, pickDay, meets) {
   const start = day => shift(day, -((parse(day).getDay() + 6) % 7));
   // пары этой недели закончились: сразу открываем следующую
   const over = day === s.today && !show.some(x => x.date < shift(start(day), 7) && !phase(x, s).includes('past'));
   const mon = start(over && show.some(x => x.date > day) ? show.find(x => x.date > day).date : day), days = [0, 1, 2, 3, 4, 5, 6].map(i => shift(mon, i)).filter((d, i) => i < 6 || show.some(x => x.date === d));
-  const times = [...new Map(show.map(x => [x.start, x.end]))].sort();
+  const times = [...new Map((show.length ? show : meets).map(x => [x.start, x.end]))].sort();
+  const row = x => (times.filter(t => t[0] <= x.start).at(-1) || times[0])[0]; // приём начинается не по звонку: ставим к паре, во время которой он идёт
   return [h('div', { class: 'row between' }, h('h2', {}, `${human(days[0])} – ${human(days.at(-1))}`), h('div', { class: 'row' },
     round('back', 'Прошлая неделя', () => pickDay(shift(mon, -7))), round('next', 'Следующая неделя', () => pickDay(shift(mon, 7))))),
   h('div', { class: 'week', css: { '--n': days.length } }, h('span'), days.map(d => h('div', { class: 'wd' + (d === s.today ? ' now' : '') }, WEEK[parse(d).getDay()], h('span', {}, human(d)))),
     times.map(([start, end]) => [h('div', { class: 'hour' }, start, h('small', {}, end)), days.map(d => h('div', { class: 'slot' }, show.filter(x => x.date === d && x.start === start).map(x =>
       h('button', { type: 'button', class: 'cell' + phase(x, s), css: tint(x.subject), onclick: act(() => lessonSheet(x, s.moodle)) },
-        h('b', { lang: 'ru' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title), h('span', {}, [x.kind, everywhere() && x.groups.map(shortGroup).join(', '), x.sub && `${x.sub} подгр.`].filter(Boolean).join(', ')), h('span', { class: 'room' }, x.room)))))]))];
+        h('b', { lang: 'ru' }, x.subject), x.topic && h('span', { class: 'topic' }, x.topic.title), h('span', {}, [x.kind, everywhere() && x.groups.map(shortGroup).join(', '), x.sub && `${x.sub} подгр.`].filter(Boolean).join(', ')), h('span', { class: 'room' }, x.room))),
+      meets.filter(x => x.date === d && row(x) === start).map(x => h('button', { type: 'button', class: 'cell meet', onclick: () => go('reception', { code: x.meet.code }) },
+        h('b', { lang: 'ru' }, 'Приём: ', x.meet.subject), h('span', {}, `${x.start}–${x.end}, ${x.meet.joined ? 'вы в очереди' : `в очереди ${x.meet.waiting}`}`), h('span', { class: 'room' }, x.meet.room)))))]))];
 }
 function lesson(x, s) {
   return h('button', { type: 'button', class: 'lesson' + phase(x, s), css: tint(x.subject), onclick: act(() => lessonSheet(x, s.moodle)) },

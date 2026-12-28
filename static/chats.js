@@ -47,19 +47,24 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
   }
   const remove = (c, close) => btn('Удалить из списка', () => { close(); ask('Удалить чат из списка?', 'Сам чат в MAX останется, исчезнет только кнопка.', 'Удалить', async () => { await api('DELETE', '/chats/' + c.id); await refresh(); }); }, 'quiet danger');
 
-  function edit(c) {
+  /** Чат одной группы. Без номера это новый чат. */
+  function edit(c = {}) {
     if (c.wide) return act(() => common(c))();
-    const grp = h('input', { value: c.grp, required: true, maxlength: 40, placeholder: 'ИВТб-1301-06-00' });
-    const link = h('input', { value: c.link, maxlength: 500, placeholder: 'https://max.ru/join/…', inputmode: 'url' });
-    const title = h('input', { value: c.title, maxlength: 80, placeholder: 'Чат группы' });
-    const sub = h('select', {}, ['Вся группа', '1 подгруппа', '2 подгруппа', '3 подгруппа'].map((t, i) => h('option', { value: i, selected: i === c.subgroup }, t)));
-    const d = sheet('Чат', h('form', { class: 'stack', onsubmit: act(async () => {
-      await api('PATCH', '/chats/' + c.id, { grp: grp.value, link: link.value, title: title.value, subgroup: +sub.value });
+    const grp = h('input', { value: c.grp || '', required: true, maxlength: 40, placeholder: 'ИВТб-1301-06-00' });
+    const link = h('input', { value: c.link || '', required: !c.id, maxlength: 500, placeholder: 'https://max.ru/join/…', inputmode: 'url' });
+    const title = h('input', { value: c.title || '', maxlength: 80, placeholder: 'Чат группы' });
+    const sub = h('select', {}, ['Вся группа', '1 подгруппа', '2 подгруппа', '3 подгруппа'].map((t, i) => h('option', { value: i, selected: i === (c.subgroup || 0) }, t)));
+    const d = sheet(c.id ? 'Чат' : 'Чат группы', h('form', { class: 'stack', onsubmit: act(async () => {
+      if (c.id) await api('PATCH', '/chats/' + c.id, { grp: grp.value, link: link.value, title: title.value, subgroup: +sub.value });
+      else {
+        const { errors } = await post('/chats', { text: [grp.value, link.value, sub.value, title.value].map(v => v.replace(/[;\t\n"]/g, ' ').trim()).join(';') });
+        if (errors.length) return toast(errors[0].replace(/^Строка 1: ./, m => m.at(-1).toUpperCase()), true);
+      }
       d.close(); toast('Сохранено'); await refresh();
     }) }, h('label', {}, 'Группа', grp), h('label', {}, 'Ссылка на чат', link), h('label', {}, 'Название на кнопке', title), h('label', {}, 'Для кого', sub),
     h('button', { class: 'btn main' }, 'Сохранить')),
-    !c.grp && btn('Это чат кафедры или факультета', act(async () => { d.close(); await common(c); }), 'wide'),
-    remove(c, () => d.close()));
+    c.id && !c.grp && btn('Это чат кафедры или факультета', act(async () => { d.close(); await common(c); }), 'wide'),
+    c.id && remove(c, () => d.close()));
   }
 
   const row = c => h('button', { type: 'button', class: 'item', onclick: () => edit(c) },
@@ -75,16 +80,16 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
       const fresh = list.filter(c => !c.grp && !c.wide), shared = list.filter(c => c.wide), ready = list.filter(c => c.grp);
       return h('div', { class: 'stack' }, !me().office && backBtn(), h('h1', {}, 'Чаты групп'),
         h('p', {}, 'Ссылку увидят студенты группы с учёткой ВятГУ и преподаватели, которые ведут у неё пары.'),
+        btn('Добавить чат группы', () => edit(), 'main'),
         fresh.length > 0 && [h('h2', {}, 'Выберите группу'), h('p', { class: 'small soft' }, 'В эти чаты добавили бота.'), h('div', { class: 'list' }, fresh.map(row))],
         ready.length > 0 && [h('h2', {}, `Привязаны к группам: ${ready.length}`), h('div', { class: 'list' }, ready.map(row))],
         h('h2', {}, 'Кафедры и факультеты'), shared.length > 0 && h('div', { class: 'list' }, shared.map(row)), btn('Добавить общий чат', act(() => common())),
-        h('h2', {}, 'Добавить чаты групп'),
-        h('form', { class: 'stack', onsubmit: act(async () => {
+        h('details', {}, h('summary', {}, 'Добавить сразу много чатов групп'), h('form', { class: 'stack', onsubmit: act(async () => {
           const r = await post('/chats', { text: text.value });
           await refresh();
           r.errors.length ? sheet(`Сохранено: ${r.added}`, h('p', {}, 'Эти строки не подошли:'), r.errors.map(e => h('p', { class: 'small' }, e))) : toast(`Сохранено: ${r.added}`);
         }) }, h('label', {}, 'Каждый чат с новой строки: группа; ссылка; подгруппа; название. Последние два можно не писать.', text),
-        h('label', {}, 'Или файл CSV', file), h('button', { class: 'btn main' }, 'Сохранить')),
+        h('label', {}, 'Или файл CSV', file), h('button', { class: 'btn' }, 'Сохранить список'))),
         !me().demo && btn('Код для старосты', () => {
           const grp = h('input', { required: true, maxlength: 40, placeholder: 'ИВТб-1301', value: me().grp });
           const out = h('p', {});
