@@ -186,6 +186,7 @@ def share(db, uid: int, ready: list | None = None) -> int:
                          (uid, secrets.token_urlsafe(12), subject, title, body, now)).lastrowid
         db.execute("INSERT INTO shelf VALUES(?,?,?)", (uid, mid, now))
         remember(db, mid, "demo", body)
+        demo.seed_answers(db, uid, mid, title)
         added += 1
     return added
 

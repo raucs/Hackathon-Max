@@ -563,20 +563,8 @@ def seed_notes(db, uid: int) -> None:
         if subject in ready and title not in demo.KEEP:
             continue
         mid = add_material(db, uid, subject, title, "note", body)
-        seed_answers(db, uid, mid, demo.RESULTS.get(title, []))
+        demo.seed_answers(db, uid, mid, title)
     autonotes.share(db, uid)
-    for subject, titles in ready.items():
-        for title, results in zip(titles, demo.START):
-            row = db.execute("SELECT id FROM materials WHERE owner_id=? AND subject=? AND title=?", (uid, subject, title)).fetchone()
-            if row:
-                seed_answers(db, uid, row["id"], results)
-
-
-def seed_answers(db, uid: int, mid: int, results: list[int]) -> None:
-    """Что демо-студент уже проверял: 1 верный ответ, 0 ошибка."""
-    if results:
-        quiz = db.execute("INSERT INTO quizzes(user_id,items,created_at) VALUES(?,'[]',?)", (uid, now())).lastrowid
-        db.executemany("INSERT INTO answers VALUES(?,?,?,?,?,?)", [(quiz, n, uid, mid, ok, now()) for n, ok in enumerate(results)])
 
 
 @app.post("/api/logout")

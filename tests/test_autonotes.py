@@ -209,3 +209,18 @@ def test_weak_lectures_stay_out_of_demo(world):  # noqa: F811
         autonotes.remember(db, body(db, uid, title)["id"], "lecture", text)
     ready = {t: b for _, t, b in autonotes.lectures(db)}
     assert set(ready) == {"Стек"} and not any(x in ready["Стек"] for x in ("пособий", "самоконтроля", "Учебник"))
+
+
+def test_history_map_shows_gaps(world, c):  # noqa: F811
+    """Лекции по истории приходят из Moodle, но на графе гостя уже видно, что пройдено, а где пробел."""
+    db, uid = world
+    want = {"История как наука": "strong", "Борьба Руси за независимость в XIII в": "gap", "Эпоха «дворцовых переворотов». 1725–1762 гг": "ok",
+            "Россия в 1990-е гг": ""}
+    for i, title in enumerate(want, 10):
+        db.execute("INSERT INTO moodle_topics(grp,course_id,item,subject,title,term,ord,wide) VALUES(?,1,?,'История России',?,'осень 2022',?,1)", (config.MOODLE_GROUP, f"s{i}", title, i))
+    main.topics.deliver_history(db, db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
+    for m in db.execute("SELECT id FROM materials WHERE owner_id=? AND subject='История России'", (uid,)).fetchall():
+        db.execute("UPDATE materials SET body=? WHERE id=?", (LONG, m["id"]))
+        autonotes.remember(db, m["id"], "lecture", LONG)
+    nodes = [n for n in c.get("/api/graph", headers=demo(c)).json()["nodes"] if n["subject"] == "История России"]
+    assert {n["title"].rstrip("."): n["level"] for n in nodes} == want
