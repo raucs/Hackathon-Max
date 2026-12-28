@@ -26,7 +26,7 @@ mimetypes.add_type("font/woff2", ".woff2")  # в образе сервера э�
 MAX_ROOMS, DEMO_MATERIALS, DEMO_TEXT = 1000, 70, 200_000_000
 DEMO_LECTURE = 30_000  # лекцию преподавателя получает каждый студент группы, поэтому в демо она короче
 MAX_BODY = 64 * 1024 * 1024
-CSP = ("default-src 'self'; script-src 'self' https://st.max.ru; img-src 'self' data: blob:; "
+CSP = ("default-src 'self'; script-src 'self' https://st.max.ru/js/max-web-app.js; img-src 'self' data: blob:; "
        "object-src 'none'; base-uri 'none'; form-action 'self'; "
        "frame-ancestors 'self' https://max.ru https://*.max.ru")
 
@@ -102,6 +102,8 @@ async def guard(request: Request, call_next):
     # событие от MAX может прийти без Content-Length, его размер проверяет сам обработчик
     if request.url.path != bot.PATH and request.method in ("POST", "PATCH") and (not length.isdigit() or int(length) > MAX_BODY):
         return JSONResponse({"detail": "Слишком большой запрос"}, 413)
+    if auth.foreign(request):  # cookie уходит сама, поэтому с чужого сайта менять ничего не даём
+        return JSONResponse({"detail": "Запрос пришёл с другого сайта"}, 403)
     response = await call_next(request)
     response.headers["Content-Security-Policy"] = CSP
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -171,6 +173,26 @@ def max_user(init_data: str) -> dict:
         return auth.check_init_data(init_data, config.BOT_TOKEN)
     except (ValueError, KeyError, TypeError) as e:
         raise HTTPException(401, "MAX не подтвердил вход. Закройте мини-приложение и откройте снова") from e
+
+
+class Token(BaseModel):
+    token: str = Field("", max_length=100)
+
+
+@app.post("/api/session")
+def keep_session(x: Token, request: Request, response: Response, db=Depends(get_db)):
+    """Перекладывает вход в cookie, которую не видят скрипты. Второй такой же запрос показывает, приняла ли её оболочка:
+    внутри MAX сторонние cookie бывают запрещены, тогда приложение держит вход само до закрытия вкладки."""
+    mine = auth.from_cookie(request)
+    if x.token:
+        if not auth.session(db, x.token)["space"]:
+            raise HTTPException(401, "Войдите заново")
+        auth.set_cookie(request, response, x.token)
+        return {"cookie": secrets.compare_digest(mine.encode(), x.token.encode()), "user": True}
+    known = bool(mine and auth.session(db, mine)["space"])
+    if known:
+        auth.set_cookie(request, response, mine, last=False)
+    return {"cookie": known, "user": known}
 
 
 @app.post("/api/login/max")
@@ -252,7 +274,7 @@ def demo_people(_=Depends(auth.current_user)):
 
 
 @app.post("/api/login/demo")
-def login_demo(x: DemoLogin, request: Request, authorization: str = Header(""), db=Depends(get_db)):
+def login_demo(x: DemoLogin, request: Request, authorization: str = Depends(auth.credentials), db=Depends(get_db)):
     if not config.DEMO_MODE:
         raise HTTPException(403, "Демо-режим выключен")
     demo_logins.check(client_ip(request))
@@ -277,7 +299,7 @@ def login_demo(x: DemoLogin, request: Request, authorization: str = Header(""), 
 
 
 @app.get("/api/demo/busy")
-def demo_busy(u=Depends(auth.current_user), authorization: str = Header(""), db=Depends(get_db)):
+def demo_busy(u=Depends(auth.current_user), authorization: str = Depends(auth.credentials), db=Depends(get_db)):
     """За кого в комнате уже вошли с других телефонов."""
     return sorted(auth.busy(db, u["space"], auth.session(db, authorization)["device"])) if u["space"] != "real" else []
 
@@ -287,7 +309,7 @@ def may_reset(db, u, authorization: str) -> bool:
 
 
 @app.post("/api/demo/reset")
-def reset_room(u=Depends(auth.current_user), authorization: str = Header(""), db=Depends(get_db)):
+def reset_room(u=Depends(auth.current_user), authorization: str = Depends(auth.credentials), db=Depends(get_db)):
     """Комната к показу: всё, что в ней сделали, стирается, остальные входят заново."""
     if not may_reset(db, u, authorization):
         raise HTTPException(403, "Сбросить комнату может только тот, кто вошёл логином администратора")
@@ -464,8 +486,9 @@ def seed_notes(db, uid: int) -> None:
 
 
 @app.post("/api/logout")
-def logout(authorization: str = Header(""), db=Depends(get_db)):
+def logout(request: Request, response: Response, authorization: str = Depends(auth.credentials), db=Depends(get_db)):
     auth.end_session(db, authorization)
+    auth.drop_cookie(request, response)
     return {}
 
 
@@ -485,7 +508,7 @@ def fixed_of(u) -> dict:
 
 
 @app.get("/api/me")
-def get_me(u=Depends(auth.current_user), authorization: str = Header(""), db=Depends(get_db)):
+def get_me(u=Depends(auth.current_user), authorization: str = Depends(auth.credentials), db=Depends(get_db)):
     return {"id": u["id"], "name": u["name"], "role": u["role"], "grp": u["grp"], "subgroup": u["subgroup"],
             "subs": json.loads(u["subs"]), "demo": u["space"] != "real", "admin": chats.is_admin(u), "office": chats.only_admin(u), "elder": split.is_elder(u), "account": bool(u["account"]), "ai": ai.consent(u),
             "fixed": [k for k in ("name", "group") if fixed_of(u).get(k) and (k == "name" or u["role"] != "teacher")],

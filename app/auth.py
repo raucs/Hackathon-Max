@@ -9,13 +9,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from collections import defaultdict, deque
 from pathlib import Path
 from urllib.parse import unquote
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, HTTPException, Request, Response
 
 from . import config, univer
 from .db import get_db
@@ -157,11 +158,71 @@ def busy(db, space: str, device: str = "") -> set[str]:
                                             " WHERE u.space=? AND s.device NOT IN ('',?) AND s.expires_at>?", (space, device, int(time.time())))}
 
 
+# Вход лежит в cookie, которую скрипты прочитать не могут. __Host-: только наш адрес и только HTTPS.
+# SameSite=None нужен веб-версии MAX: там приложение открыто внутри max.ru. От чужих сайтов защищает foreign().
+# У каждой вкладки своя cookie (номер в заголовке X-Tab), поэтому в соседних вкладках можно быть разными людьми.
+COOKIE, TABS = "vyatguru", 6
+
+
+def _name(request: Request, tab: str = "") -> str:
+    return ("__Host-" if _https(request) else "") + COOKIE + (f"-{tab}" if tab else "")
+
+
+def _https(request: Request) -> bool:
+    return request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip() == "https"
+
+
+def _tab(request: Request) -> str:
+    tab = request.headers.get("x-tab", "")
+    return tab if re.fullmatch(r"[0-9a-f]{8}", tab) else ""
+
+
+def _write(request: Request, response: Response, name: str, value: str, age: int | None) -> None:
+    flags = "Secure; SameSite=None; Partitioned" if _https(request) else "SameSite=Lax"
+    response.headers.append("Set-Cookie", f"{name}={value}; " + (f"Max-Age={age}; " if age is not None else "") + f"Path=/; HttpOnly; {flags}")
+
+
+def from_cookie(request: Request) -> str:
+    """Вход этой вкладки, а в новой вкладке последний вход в этом браузере."""
+    return request.cookies.get(_name(request, _tab(request)), "") or request.cookies.get(_name(request), "")
+
+
+def set_cookie(request: Request, response: Response, token: str, last: bool = True) -> None:
+    """last: новые вкладки откроются с этим входом."""
+    if last:
+        _write(request, response, _name(request), token, SESSION_TTL)
+    if tab := _tab(request):
+        old = [n for n in request.cookies if n.startswith(_name(request) + "-") and n != _name(request, tab)]
+        for n in old[:max(0, len(old) - TABS + 1)]:  # закрытые вкладки
+            _write(request, response, n, "", 0)
+        _write(request, response, _name(request, tab), token, None)
+
+
+def drop_cookie(request: Request, response: Response) -> None:
+    mine = from_cookie(request)
+    for n, v in request.cookies.items():
+        if n.startswith(_name(request)) and v == mine:
+            _write(request, response, n, "", 0)
+
+
+def credentials(request: Request) -> str:
+    """Токен из заголовка, а если его нет, из cookie."""
+    return request.headers.get("authorization", "") or from_cookie(request)
+
+
+def foreign(request: Request) -> bool:
+    """Запись с чужого сайта: cookie браузер приложил бы сам. С токеном в заголовке такой запрос не подделать."""
+    if request.method in ("GET", "HEAD", "OPTIONS") or request.headers.get("authorization"):
+        return False
+    site, origin = request.headers.get("sec-fetch-site", ""), request.headers.get("origin", "")
+    return site not in ("", "same-origin", "none") or bool(origin) and origin != config.PUBLIC_URL and origin.split("://")[-1] != request.headers.get("host", "")
+
+
 def end_session(db, authorization: str) -> None:
     db.execute("DELETE FROM sessions WHERE token_hash=?", (_hash(authorization.removeprefix("Bearer ")),))
 
 
-def current_user(authorization: str = Header(""), db=Depends(get_db)):
+def current_user(authorization: str = Depends(credentials), db=Depends(get_db)):
     row = db.execute(
         "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
         (_hash(authorization.removeprefix("Bearer ")), int(time.time()))).fetchone()

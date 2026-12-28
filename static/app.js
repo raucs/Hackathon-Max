@@ -63,7 +63,14 @@ const store = {
   get: k => { try { return localStorage.getItem('vyatguru.' + k); } catch { return null; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem('vyatguru.' + k) : localStorage.setItem('vyatguru.' + k, v); } catch { /* приватный режим */ } },
 };
-let token = store.get('token');
+// Вход живёт в cookie, которую скрипты не видят. token не пустой, только если оболочка cookie не принимает: тогда он хранится до закрытия вкладки
+const tab = {
+  get: k => { try { return sessionStorage.getItem('vyatguru.' + k); } catch { return null; } },
+  set: (k, v) => { try { v == null ? sessionStorage.removeItem('vyatguru.' + k) : sessionStorage.setItem('vyatguru.' + k, v); } catch { /* приватный режим */ } },
+};
+const tabId = tab.get('tab') || [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, '0')).join('');
+tab.set('tab', tabId);
+let token = null, era = 0;
 let cfg = {}, me = null, start = '', ready = false;
 
 class ApiError extends Error { constructor(status, text) { super(text); this.status = status; } }
@@ -75,12 +82,12 @@ async function api(method, path, body) {
     r = await fetch('/api' + path, {
       method, signal: method === 'GET' ? AbortSignal.timeout?.(path === '/config' ? 12000 : 45000) : undefined, // зависший запрос не должен останавливать экран навсегда
       body: form ? body : method === 'GET' ? undefined : JSON.stringify(body || {}),
-      headers: { ...(!form && method !== 'GET' && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
+      headers: { 'X-Tab': tabId, ...(!form && method !== 'GET' && { 'Content-Type': 'application/json' }), ...(token && { Authorization: 'Bearer ' + token }) },
     });
   } catch { throw new ApiError(0, 'Нет связи с сервером. Проверьте интернет и повторите'); }
   if (method !== 'GET') asking.clear();
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401 && token && !path.startsWith('/login')) {
+  if (r.status === 401 && (token || me) && !path.startsWith('/login')) {
     signOut();
     go('welcome', {}, true);
     if (ready || !max.inMax) toast('Вход закончился, войдите ещё раз', true); // при запуске внутри MAX вход повторится сам
@@ -92,7 +99,7 @@ async function api(method, path, body) {
 // Один и тот же вопрос серверу, заданный с разных мест экрана, пока ответа ещё нет, уходит один раз
 const asking = new Map();
 function get(path) {
-  const key = token + path;
+  const key = era + path;
   if (!asking.has(key)) asking.set(key, api('GET', path).finally(() => asking.delete(key)));
   return asking.get(key).then(structuredClone); // экраны правят ответ под себя, поэтому каждому своя копия
 }
@@ -111,10 +118,17 @@ function draft(name, inputs, base = '') {
     btn('Убрать его', () => { inputs.forEach((x, i) => { x.value = first[i]; }); clear(); note.remove(); }, 'quiet'));
   return { clear, note };
 }
-function signOut() { token = null; me = null; store.set('token', null); }
+function signOut() { token = null; me = null; era++; store.set('token', null); tab.set('token', null); }
+/** Перекладывает вход в cookie. Если вторая проверка её не увидела, храним вход сами. */
+async function adopt(value) {
+  token = value; era++;
+  await post('/session', { token: value });
+  if ((await post('/session', { token: value })).cookie) { token = null; tab.set('token', null); } else tab.set('token', value);
+  store.set('token', null); // раньше вход лежал здесь
+}
 async function signIn(path, body) {
   const r = await post('/login/' + path, body);
-  token = r.token; store.set('token', token);
+  await adopt(r.token);
   store.set('max', max.userId());
   me = await get('/me');
   return r;
@@ -434,7 +448,7 @@ screens.profile = {
       !u.demo && max.inMax && testBtn(),
       u.demo && h('p', { class: 'small soft' }, u.shared ? 'Вы в общей демо-комнате: в ней все, кто вошёл тестовым логином.' : 'Это отдельная демо-комната. Чтобы попасть в общую, выйдите и войдите тестовым логином.'),
       u.demo && btn('Позвать в эту демо-комнату', act(() => shareLink('Демо ВятГУру, заходи в мою комнату', u.room_link))),
-      u.reset && btn('Начать демо-комнату заново', () => ask('Начать комнату заново?', 'Записи, объявления, ответы и правки всех гостей исчезнут, вернётся начальное наполнение. Всем остальным придётся войти ещё раз.', 'Начать заново', async () => { const r = await post('/demo/reset'); token = r.token; store.set('token', token); me = await get('/me'); await refresh(); toast('Комната как в начале'); })),
+      u.reset && btn('Начать демо-комнату заново', () => ask('Начать комнату заново?', 'Записи, объявления, ответы и правки всех гостей исчезнут, вернётся начальное наполнение. Всем остальным придётся войти ещё раз.', 'Начать заново', async () => { const r = await post('/demo/reset'); await adopt(r.token); me = await get('/me'); await refresh(); toast('Комната как в начале'); })),
       u.demo && max.inMax && cfg.max && btn('Вернуться к себе', act(async () => { await signIn('max', { init_data: max.initData() }); return go('today', {}, true); }))),
     part('Данные и вход', studies() && ai.forProfile(),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); })),
@@ -1252,8 +1266,11 @@ h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profi
   try {
     cfg = await get('/config');
     // на устройстве сменили профиль MAX: прежний вход чужой
-    if (token && max.userId() && store.get('max') !== max.userId()) signOut();
-    if (token) me = await get('/me').catch(e => { if (e.status === 401) return null; throw e; });
+    const saved = tab.get('token') || store.get('token');
+    if (saved) await adopt(saved).catch(e => { if (e.status !== 401) throw e; signOut(); });
+    let active = !!token || (await post('/session')).user;
+    if (active && max.userId() && store.get('max') !== max.userId()) { await post('/logout'); signOut(); active = false; }
+    if (active) me = await get('/me').catch(e => { if (e.status === 401) return null; throw e; });
     const room = /^demo_.{12}/.exec(start)?.[0];
     const code = new URLSearchParams(location.hash.slice(1)).get('demo');
     if (code) history.replaceState(history.state, '', location.pathname + location.search); // код не остаётся в адресе
