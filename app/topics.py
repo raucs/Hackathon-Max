@@ -166,5 +166,7 @@ def deliver_history(db, u) -> None:
 
 
 def titles(db, space: str, grp: str) -> dict[tuple, dict]:
-    return {(t["day"], t["start"], t["subject"], t["sub"]): {"title": t["title"], "source": t["source"], "start_at": t["start_at"], "file": bool(t["body"]), "kind": t["kind"]}
-            for t in db.execute("SELECT * FROM topics WHERE space=? AND grp=?", (space, grp))}
+    # все темы одной строкой: построчное чтение отдаёт управление другим потокам на каждой строке, и сорок человек ждали расписание секундами
+    rows = db.execute("SELECT json_group_array(json_array(day,start,subject,sub,title,source,start_at,body<>'',kind)) j FROM topics WHERE space=? AND grp=?", (space, grp)).fetchone()["j"]
+    return {(day, start, subject, sub): {"title": title, "source": source, "start_at": at, "file": bool(file), "kind": kind}
+            for day, start, subject, sub, title, source, at, file, kind in json.loads(rows)}
