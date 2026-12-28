@@ -105,9 +105,10 @@ def _copy(db, u, subject: str, title: str, at: int, text: str = "") -> int:
 
 
 def own_count(db, uid: int) -> int:
-    """Сколько материалов у студента, не считая тем, которые пришли из истории Moodle."""
+    """Сколько материалов у студента, не считая тем, которые пришли из истории Moodle, и лекций, положенных в демо."""
     return db.execute("SELECT COUNT(*) c FROM shelf s WHERE user_id=? AND NOT EXISTS"
-                      " (SELECT 1 FROM moodle_copies c WHERE c.user_id=s.user_id AND c.material_id=s.material_id)", (uid,)).fetchone()["c"]
+                      " (SELECT 1 FROM moodle_copies c WHERE c.user_id=s.user_id AND c.material_id=s.material_id)"
+                      " AND NOT EXISTS (SELECT 1 FROM auto_notes a WHERE a.material_id=s.material_id AND a.kind='demo')", (uid,)).fetchone()["c"]
 
 
 def deliver(db, u, limit: int) -> None:

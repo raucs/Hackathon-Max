@@ -967,6 +967,7 @@ function exportTopic(m) {
 let fixing = 0; // тема, у которой сейчас убирают лишние связи
 const AUTO = {
   lecture: 'Сделала нейросеть по лекции из Moodle. Полный текст лекции вернёт кнопка «Вернуть прежний текст».',
+  demo: 'Сделала нейросеть по лекции из Moodle.',
   title: 'Черновик нейросети только по названию темы: файла лекции в Moodle не нашлось. Сверьте с учебником или своей лекцией.',
   edited: 'Начала нейросеть по названию темы, без лекции, потом текст правили. Сверьте с учебником.',
 };
@@ -983,7 +984,7 @@ screens.material = {
         m.file && btn('Скачать', () => exportTopic(m))),
       near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
         near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
-      h('h2', {}, 'Конспект'), AUTO[m.auto] && h('p', { class: 'small ' + (m.auto === 'lecture' ? 'soft' : 'late') }, AUTO[m.auto]), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
+      h('h2', {}, 'Конспект'), AUTO[m.auto] && h('p', { class: 'small ' + (['lecture', 'demo'].includes(m.auto) ? 'soft' : 'late') }, AUTO[m.auto]), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
       ai.forMaterial(m),
       h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m),
         m.versions > 0 && btn('Вернуть прежний текст', () => ask('Вернуть прежний текст?', 'Он заменит нынешний. Вернуть нынешний после этого не получится.', 'Вернуть', async () => { await post(`/ai/materials/${m.id}/restore`); await refresh(); toast('Прежний текст вернулся'); }), 'quiet')],

@@ -6,6 +6,7 @@ import pytest
 from app import autonotes, config, llm, main, moodle
 from app.db import connect
 from tests.test_ai import api, c, student  # noqa: F401
+from tests.test_api import demo, head
 
 TEXT = "Стек это структура данных. Стек работает по принципу LIFO. Стек хранит адреса возврата функций."
 NOTE = "## Стек\nСтек — это структура данных, работает по принципу LIFO.\n\nСтек придумал Тьюринг в 1946 году."
@@ -126,3 +127,50 @@ def test_needs_term_and_has_own_limit(world, api, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, "MOODLE_TERM", "")
     autonotes.step()
     assert "MOODLE_TERM" in autonotes.state(db)["text"] and api.sent == []
+
+
+LONG = "Стек — это структура данных, работает по принципу LIFO. " * 6 + "\nЛекцию читал Орлов П.П.\nПочта: orlov@example.org"
+
+
+def test_lectures_reach_demo(world, c):  # noqa: F811
+    db, uid = world
+    guest = demo(c)
+    titles = lambda who: {n["title"]: n for n in c.get("/api/graph", headers=who).json()["nodes"]}  # noqa: E731
+    before = titles(guest)
+    assert not any(n["empty"] for n in before.values())
+    for title, kind in (("Стек", "lecture"), ("Куча", "title")):
+        db.execute("UPDATE materials SET body=?, versions='[\"полный текст\"]' WHERE owner_id=? AND title=?", (LONG, uid, title))
+        autonotes.remember(db, body(db, uid, title)["id"], kind, LONG)
+    autonotes.save(db, demo=False)
+    assert autonotes.share_all(db) == 0 and titles(guest).keys() == before.keys()  # отвязали
+    autonotes.save(db, demo=True)
+    try:
+        assert autonotes.share_all(db) > 0 and autonotes.share_all(db) == 0
+        after = titles(guest)
+        assert after.keys() - before.keys() == {"Стек"}  # черновик и написанное человеком остались дома
+        m = c.get(f"/api/materials/{after['Стек']['id']}", headers=guest).json()
+        assert m["auto"] == "demo" and "LIFO" in m["body"] and "Орлов" not in m["body"] and "@" not in m["body"]
+        assert "полный текст" not in str(m)
+        # вошедший позже получает их сразу, а место под свои материалы они не занимают
+        room = c.get("/api/me", headers=guest).json()["room"]
+        late = head(c.post("/api/login/demo", json={"room": room, "person": "s103"}).json()["token"])
+        assert "Стек" in titles(late)
+        who = db.execute("SELECT id FROM users WHERE space=? AND person='s103'", (room,)).fetchone()["id"]
+        assert main.topics.own_count(db, who) == len(before)
+    finally:
+        assert autonotes.unshare(db) > 0
+    assert titles(guest).keys() == before.keys() and body(db, uid, "Стек")["body"] == LONG
+
+
+def test_ready_lecture_appears_in_demo_by_itself(world, api, monkeypatch, c):  # noqa: F811
+    db, _ = world
+    guest = demo(c)
+    monkeypatch.setattr(moodle, "lecture", lambda *a: LONG)
+    api.answer = LONG
+    autonotes.save(db, on=True, titles=False)
+    autonotes.step()
+    asked = len(api.sent)
+    nodes = {n["title"]: n for n in c.get("/api/graph", headers=guest).json()["nodes"]}
+    assert "Стек" in nodes and len(api.sent) == asked  # гость Moodle и нейросеть не трогает
+    assert c.post(f"/api/lectures/{nodes['Стек']['id']}", headers=guest).status_code in (403, 409)
+    assert not c.get(f"/api/materials/{nodes['Стек']['id']}", headers=guest).json().get("versions")

@@ -70,6 +70,7 @@ def _work(uid: int, mid: int, say) -> str:
         _swap(db, uid, mid, text, "\n\n".join(out))
         if came:
             autonotes.remember(db, mid, "lecture", "\n\n".join(out))
+            autonotes.share_all(db)
         return "Конспект готов" + (f". Лекция длинная, взяли первые {llm.MAX_PARTS * llm.PART // 1000} тысяч знаков" if len(pieces) > len(used) else ", полный текст можно вернуть")
     finally:
         db.close()

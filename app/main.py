@@ -535,6 +535,7 @@ def seed_notes(db, uid: int) -> None:
             quiz = db.execute("INSERT INTO quizzes(user_id,items,created_at) VALUES(?,'[]',?)", (uid, now())).lastrowid
             db.executemany("INSERT INTO answers VALUES(?,?,?,?,?,?)",
                            [(quiz, n, uid, mid, ok, now()) for n, ok in enumerate(results)])
+    autonotes.share(db, uid)
 
 
 @app.post("/api/logout")

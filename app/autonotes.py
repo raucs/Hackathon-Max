@@ -7,9 +7,10 @@
 import hashlib
 import json
 import logging
+import secrets
 import time
 
-from . import ai, config, llm, moodle, topics
+from . import ai, config, demo, llm, moodle, topics
 from .db import connect, tx
 
 log = logging.getLogger("autonotes")
@@ -39,7 +40,7 @@ def remember(db, mid: int, kind: str, body: str) -> None:
 
 
 def mark(db, m) -> str:
-    """Подпись к конспекту. lecture: по лекции, title: только по названию темы, edited: по названию, но потом правил человек."""
+    """Подпись к конспекту. lecture: по лекции, title: только по названию темы, edited: по названию, но потом правил человек, demo: по лекции, копия в демо."""
     r = db.execute("SELECT kind, made FROM auto_notes WHERE material_id=? AND kind<>''", (m["id"],)).fetchone()
     if not r or not m["body"]:
         return ""
@@ -101,6 +102,66 @@ def report(db) -> dict:
         out["total"] += new
         out["left"] += new
     return out
+
+
+# ---------- демо ----------
+def in_demo(db) -> bool:
+    """Демо связано с Moodle, пока его не отвязали командой scripts/demo_lectures.py --off."""
+    return state(db).get("demo", True)
+
+
+def _public(text: str, names: list[str]) -> str:
+    """Демо видят посторонние, поэтому строки с фамилиями, почтой, телефонами и шифрами групп выбрасываем."""
+    mask = llm.Mask(names)
+    return "\n".join(line for line in text.split("\n") if mask.hide(line) == line).strip()
+
+
+def lectures(db) -> list[tuple[str, str, str]]:
+    """Готовые конспекты по лекциям семестра в том виде, в каком их можно показать в демо. Черновики и текст людей не берём."""
+    u, out = owner(db), []
+    if not u or not term():
+        return out
+    names = [n.split()[0] for n in ai.names(db, u) if n.strip()]  # только фамилии: имя «Андрей» бывает и в лекции по истории
+    subjects = {s.lower(): s for s in demo.COURSES}
+    for m in db.execute("SELECT m.*" + _FROM + "AND a.kind='lecture' GROUP BY m.id ORDER BY t.ord, m.id", _who(u)).fetchall():
+        body = _public(m["body"], names) if mark(db, m) == "lecture" else ""
+        if len(body) >= 200 and _public(m["title"], names):
+            out.append((subjects.get(m["subject"].lower(), m["subject"]), m["title"], body))
+    return out
+
+
+def share(db, uid: int, ready: list | None = None) -> int:
+    """Кладёт конспекты на граф студента из демо. Повторный вызов добавляет только новые."""
+    if not in_demo(db):
+        return 0
+    have = {(r["subject"].lower(), r["title"].lower()) for r in db.execute("SELECT subject, title FROM materials WHERE owner_id=?", (uid,))}
+    added, now = 0, int(time.time())
+    for subject, title, body in lectures(db) if ready is None else ready:
+        if (subject.lower(), title.lower()) in have:
+            continue
+        have.add((subject.lower(), title.lower()))
+        mid = db.execute("INSERT INTO materials(owner_id,code,subject,title,kind,body,created_at) VALUES(?,?,?,?,'note',?,?)",
+                         (uid, secrets.token_urlsafe(12), subject, title, body, now)).lastrowid
+        db.execute("INSERT INTO shelf VALUES(?,?,?)", (uid, mid, now))
+        remember(db, mid, "demo", body)
+        added += 1
+    return added
+
+
+def share_all(db) -> int:
+    """Всем, кто уже сидит в демо: заново входить не нужно. Кто войдёт позже, получит при входе."""
+    ready = lectures(db) if in_demo(db) else []
+    if not ready:
+        return 0
+    with tx(db):
+        return sum(share(db, r["id"], ready) for r in db.execute(
+            "SELECT id FROM users WHERE space<>'real' AND role='student' AND EXISTS(SELECT 1 FROM shelf WHERE user_id=users.id)").fetchall())
+
+
+def unshare(db) -> int:
+    save(db, demo=False)
+    return db.execute("DELETE FROM materials WHERE id IN (SELECT a.material_id FROM auto_notes a JOIN materials m ON m.id=a.material_id"
+                      " JOIN users u ON u.id=m.owner_id WHERE a.kind='demo' AND u.space<>'real')").rowcount
 
 
 # ---------- работа ----------
@@ -184,6 +245,8 @@ def step() -> float:
             if db.execute("UPDATE materials SET body=?, versions=?, ai_questions='[]' WHERE id=? AND body=''",
                           (note, json.dumps([lecture] if lecture else [], ensure_ascii=False), t["id"])).rowcount:
                 remember(db, t["id"], kind, note)
+        if kind == "lecture":
+            share_all(db)
         return 1
     finally:
         db.close()
