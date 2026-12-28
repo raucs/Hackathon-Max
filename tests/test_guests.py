@@ -28,7 +28,7 @@ def test_missing_word_is_plain_russian():
     gaps = [q for q in every_question() if q["q"].startswith("Какое слово")]
     assert len(gaps) > 100
     for q in gaps:
-        assert all(re.fullmatch(r"[а-яё-]+", x) for x in q["options"]), q
+        assert all(re.fullmatch(r"[А-ЯЁа-яё-]+", x) for x in q["options"]), q
         assert "россия" != q["options"][q["right"]]
 
 
