@@ -1037,15 +1037,16 @@ screens.quiz = {
       if (after.childElementCount) return;
       const r = await post(`/quiz/${quiz.id}/answer`, { n: quiz.n, choice: i });
       options.forEach((o, k) => { o.setAttribute('aria-disabled', 'true'); if (k === r.right) o.classList.add('right'); else if (k === i) o.classList.add('wrong'); });
+      quiz.worth = r.worth; // цена следующих вопросов могла измениться
       max.buzz(r.ok ? 'success' : 'error');
       quiz.results[quiz.n] = { ok: r.ok, id: q.material_id, title: q.title, subject: q.subject, level: r.level, points: r.points };
-      after.append(h('strong', {}, r.ok ? 'Верно' : 'Неверно'), h('p', {}, r.quote),
+      after.append(h('strong', {}, r.ok ? r.points ? `Верно, +${rating.points(r.points)}` : 'Верно' : 'Неверно'), h('p', {}, r.quote),
         btn(quiz.n + 1 < quiz.items.length ? 'Дальше' : 'Итог', () => { quiz.n++; show(); }, 'main'));
       after.scrollIntoView({ block: 'nearest' });
     }) }, text));
     return h('div', { class: 'stack' }, h('div', { class: 'row between' }, backBtn('Выйти'), h('span', { class: 'soft' }, `${quiz.n + 1} из ${quiz.items.length}`)),
       h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.items.map((_, i) => h('i', { class: i === quiz.n ? 'cur' : quiz.results[i] ? (quiz.results[i].ok ? 'ok' : 'bad') : '' }))),
-      h('p', { class: 'soft small' }, q.title), h('p', { class: 'question' }, q.q), h('div', { class: 'options' }, options), after);
+      h('div', { class: 'row between' }, h('span', { class: 'soft small' }, q.title), quiz.worth && rating.price(quiz.worth[quiz.n])), h('p', { class: 'question' }, q.q), h('div', { class: 'options' }, options), after);
   },
 };
 function quizResult() {
@@ -1053,7 +1054,7 @@ function quizResult() {
   const earned = quiz.results.reduce((n, r) => n + (r.points || 0), 0);
   const topics = [...new Map(quiz.results.map(r => [r.id, r])).values()], gaps = topics.filter(t => t.level === 'gap');
   return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : 'Пробелов не нашлось.'),
-    me.role === 'student' && me.grp && h('div', { class: 'row between wrap' }, h('span', { class: 'lab' }, earned ? `В рейтинг: +${rating.points(earned)}` : 'Новых баллов нет: вопросы уже были, ответы неверные или набран предел'), btn('Рейтинг', () => go('rating'))),
+    me.role === 'student' && me.grp && h('div', { class: 'row between wrap' }, h('span', { class: 'lab' }, earned ? `В рейтинг: +${rating.points(earned)}` : 'В этот раз без новых баллов, набранное осталось'), btn('Рейтинг', () => go('rating'))),
     h('div', { class: 'list' }, topics.map(t => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: t.id }) }, h('span', { class: 'grow' }, t.title), tag(t.level)))),
     btn('Показать на графе', () => { scope = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), gaps.length > 0 && askTeacher(gaps[0].subject), btn('Ещё раз', act(() => startQuiz(quiz.what))));
 }

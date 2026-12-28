@@ -2,6 +2,10 @@
 export function ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, tabs, plural }) {
   const points = n => plural(n, 'балл', 'балла', 'баллов');
 
+  /** Цена вопроса, видна до ответа. */
+  const FREE = { done: 'Уже засчитан, без баллов', spent: 'Три попытки были, без баллов', topic: 'Предел по теме набран', day: 'Предел на сегодня набран' };
+  const price = w => h('span', { class: 'tag' + (w.points ? '' : ' l-none') }, w.points ? `${w.attempt > 1 ? `${w.attempt}-я попытка: ` : ''}+${points(w.points)}` : FREE[w.why]);
+
   const row = (r, scope) => h('div', { class: 'item' + (r.me ? ' mine' : '') }, h('span', { class: 'n' }, String(r.place)),
     h('span', { class: 'grow' }, r.name || h('span', { class: 'soft' }, 'Имя скрыто'), r.me && ', это вы',
       scope === 'stream' && h('span', { class: 'soft small block' }, r.grp)),
@@ -27,7 +31,8 @@ export function ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, 
       h('p', { class: 'soft small' }, `${d.scope === 'group' ? d.grp : d.stream}, ${d.season}`),
       table(d),
       h('h2', {}, 'Как считаются баллы'),
-      h('p', {}, `Верный ответ на новый вопрос даёт 1 балл. Засчитывается только первая попытка, повтор того же вопроса ничего не меняет. За одну тему можно получить до ${d.per_topic} баллов, за день до ${d.per_day}.`)),
+      h('p', {}, `Верный ответ с первой попытки даёт ${points(d.pay[0])}, со второй ${d.pay[1]}, с третьей ${d.pay[2]}, дальше ноль. Засчитанный вопрос второй раз баллов не даёт, даже в другой формулировке. Набранное не отнимается.`),
+      h('p', {}, `За одну тему можно получить до ${points(d.per_topic)}, за день до ${d.per_day}. Знания на графе обновляются при любой попытке.`)),
   };
-  return { screen, points, onQuiz: fn => { startQuiz = fn; } };
+  return { screen, points, price, onQuiz: fn => { startQuiz = fn; } };
 }

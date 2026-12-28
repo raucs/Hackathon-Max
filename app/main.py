@@ -1272,7 +1272,13 @@ def new_quiz(x: NewQuiz, u=Depends(auth.current_user), db=Depends(get_db)):
                      (u["id"], json.dumps(quiz, ensure_ascii=False), now())).lastrowid
     named = {m["id"]: m for m in items}
     return {"id": qid, "items": [{"q": q["q"], "options": q["options"], "material_id": q["material_id"],
-                                  "title": named[q["material_id"]]["title"], "subject": named[q["material_id"]]["subject"]} for q in quiz]}
+                                  "title": named[q["material_id"]]["title"], "subject": named[q["material_id"]]["subject"]} for q in quiz],
+            "worth": quiz_worth(db, u, quiz)}
+
+
+def quiz_worth(db, u, quiz: list[dict]) -> list[dict] | None:
+    """Цена каждого вопроса на эту минуту: студент видит её до ответа."""
+    return [rating.worth(db, u["id"], q, now()) for q in quiz] if u["role"] == "student" and u["grp"] else None
 
 
 @app.post("/api/quiz/{qid}/answer")
@@ -1288,7 +1294,7 @@ def answer(qid: int, x: Answer, u=Depends(auth.current_user), db=Depends(get_db)
     with tx(db):
         new = db.execute("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?,?)", (qid, x.n, u["id"], q["material_id"], int(ok), now())).rowcount
         points = rating.record(db, u["id"], q, ok, now()) if new and u["role"] == "student" else 0
-    return {"ok": ok, "points": points, "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
+    return {"ok": ok, "points": points, "worth": quiz_worth(db, u, items), "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
 
 
 # ---------- «Принимаю сейчас» ----------
