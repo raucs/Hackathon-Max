@@ -22,6 +22,7 @@ GRANTS = SITE + "/studentu-1/stipendial-noe-obespechenie-i-material-naya-podder.
 FAQ = SITE + "/studentu-1/pervokursniku/faq-dlya-pervokursnikov.html"
 RESTORE = SITE + "/uploads/file/1909/instrukciya_po_polucheniyu_ili_vosstanovleniyu_uchetnoy_zapisi_dlya_dostupa_v_eios.pdf"
 CABINET = "https://new.vyatsu.ru/account/doc_creator/templates/"
+PHONES = SITE + "/contacts"
 
 HELP = [
     {"q": "Справка, что я учусь в ВятГУ", "where": "Личный кабинет, раздел «Документы»",
@@ -71,6 +72,18 @@ HELP = [
      "how": "Вопросы по поселению и проживанию.", "form": "", "phones": ["(8332) 53-09-46"], "source": INFO},
     {"q": "Профком студентов", "where": "Московская, 36, каб. 403", "how": "Поддержка и защита прав студентов.",
      "form": "", "phones": ["(8332) 64-02-86"], "source": INFO},
+    {"q": "Библиотека", "where": "Научная библиотека, Московская, 36, каб. 207",
+     "how": "Часы работы уточните по телефону.", "form": "",
+     "phones": ["(8332) 74-28-57"], "source": PHONES},
+    {"q": "Медпункт", "where": "Медицинская и оздоровительная служба, Ломоносова, 16а, корпус 2",
+     "how": "Если помощь нужна срочно, звоните 103 или 112.", "form": "",
+     "phones": ["(8332) 49-38-49"], "source": PHONES},
+    {"q": "Практика и трудоустройство", "where": "Центр карьеры, Московская, 36, каб. 1-440",
+     "how": "Помогает с работой. О местах и сроках практики спросите также на своей кафедре.", "form": "",
+     "phones": ["(8332) 74-25-80"], "source": PHONES},
+    {"q": "Поступление, приёмная комиссия", "where": "Приёмная комиссия ВятГУ",
+     "how": "Вопросы о поступлении, экзаменах и цене обучения для новых студентов.", "form": "",
+     "phones": ["(8332) 74-29-29", "(8332) 64-89-89"], "source": PHONES},
 ]
 
 

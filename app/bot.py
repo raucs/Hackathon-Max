@@ -22,7 +22,7 @@ from datetime import date, timedelta
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 
-from . import ai, alerts, answers, auth, chats, config, llm, places, queue, schedule, split as labs, topics, univer
+from . import ai, alerts, answers, auth, chats, config, llm, places, queue, schedule, split as labs, talk, topics, univer
 from .db import connect
 
 log = logging.getLogger("bot")
@@ -299,6 +299,8 @@ def hello(u) -> tuple[str, list]:
 def private(db, u, text: str, think=None) -> tuple[str, list]:
     if text.startswith(("grp:", "sub:")):
         return choose(db, u, text)
+    if text.startswith("ai:") or re.fullmatch(r"/?(как )?((включ|разреш|выключ|запрет)\w* )?нейросеть", answers.plain(text).strip(" ?!.")):
+        return neural(db, u, text)
     cmd, rest = split(text)
     if cmd == "help":
         return hello(u)
@@ -759,11 +761,31 @@ def ask(db, u, max_id, question: str, chat_id: int | None = None, think=None) ->
             think()
         try:
             with ai.request(db, row):
-                return llm.find(q, answers.DIRECTORY, ai.names(db, row))
+                return talk.ask(q, ai.names(db, row))
         except HTTPException:  # лимит, очередь или сбой: отвечаем обычным поиском
             return None
 
     # вопрос уходит нейросети, только если сам спросивший разрешил это в приложении
     allowed = row is not None and llm.enabled() and ai.consent(row) == "yes"
     text, rows = answers.answer(question, model if allowed else None)
+    if text == answers.unknown(answers.plain(question)) and llm.enabled() and not allowed:
+        if chat_id is None:
+            rows = [[cb("Спрашивать нейросеть", "ai:ask")]]
+        else:
+            text += "\n\nС нейросетью отвечу и на такое. Разрешить её можно в личке со мной: напишите «нейросеть»."
     return text, rows + (menu(True) if chat_id is None else [])
+
+
+def neural(db, u, payload: str) -> tuple[str, list]:
+    """Согласие на отправку вопросов нейросети прямо в личке. Слова те же, что в приложении."""
+    if not llm.enabled():
+        return "Нейросеть сейчас не подключена.", menu(True)
+    if payload in ("ai:yes", "ai:no"):
+        db.execute("UPDATE users SET ai=? WHERE id=?", (llm.label() if payload == "ai:yes" else "no", u["id"]))
+        return ("Готово. Повторите вопрос, теперь отвечу подробнее." if payload == "ai:yes" else "Хорошо, нейросети ничего не отправляю."), menu(True)
+    if ai.consent(u) == "yes":
+        return "Нейросеть разрешена: спрашиваю её, когда готового ответа нет.", [[cb("Запретить", "ai:no")]] + menu(True)
+    return (f"Ответ готовит внешний сервис: {llm.label()}. Туда уйдёт ваш вопрос боту, а в приложении текст конспекта, если попросите о помощи с ним.\n\n"
+            "Имена, логины, телефоны, почту и шифры групп заменяем метками, но программа может что-то пропустить. Не отправляйте личное.\n\n"
+            "По конспектам, которые вы пишете сами, вопросы для теста будут составляться автоматически. Отказаться можно здесь же или в профиле."), [
+        [cb("Согласен", "ai:yes"), cb("Не отправлять", "ai:no")]]

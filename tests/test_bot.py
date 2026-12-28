@@ -387,12 +387,12 @@ def test_bot_keeps_real_queue_first(c, max_api, experts):
 
 
 @pytest.mark.parametrize("question, part", [
-    ("как отчислиться из вятгу", "Заявление об отчислении по инициативе обучающегося"), ("меня отчислили, как восстановиться", "о восстановлении в число"),
+    ("как отчислиться из вятгу", "личное заявление"), ("меня отчислили, как восстановиться", "в течение пяти лет"),
     ("как взять академ", "Академический отпуск"), ("нужна справка в военкомат", "1-330"), ("где общага?", "Студгородок"),
     ("как перевестись в другой вуз", "в порядке перевода в иную"), ("забыл пароль от мудла", "auth/restore"), ("не сдал сессию что делать", "ИГППА"),
     ("где пятый корпус", "Владимирская"), ("где аудитория 1-109", "Московская, д. 36"), ("деканат ФАВТ", "каб. 212"),
     ("деканат юридического института", "Красноармейская"), ("где деканат", "какого факультета"),
-    ("за что могут отчислить", "не нашёл"), ("кто ректор университета", "Пугач Валентин Николаевич"), ("как зовут декана ФАВТ", "Репкин Дмитрий"), ("кто такой Репкин Дмитрий Александрович", "вычислительной техники"), ("когда каникулы", "не нашёл"), ("сколько будет 2+2", "не нашёл")])
+    ("за что могут отчислить", "не сдали в срок"), ("кто ректор университета", "Пугач Валентин Николаевич"), ("как зовут декана ФАВТ", "Репкин Дмитрий"), ("кто такой Репкин Дмитрий Александрович", "вычислительной техники"), ("когда каникулы", "не нашёл"), ("сколько будет 2+2", "не нашёл")])
 def test_answers_from_directory(question, part):
     assert part in answers.answer(question)[0]
 
@@ -420,15 +420,25 @@ def test_questions_in_group_chat(c, max_api):
     assert ask("как отчислиться из вятгу") is None and ask("@se1_bot2 как отчислиться") is None  # спросили не его
 
 
+PICK = {"reply": "", "rules": [], "help": [], "forms": [], "faculties": []}
+
+
 def test_model_only_with_consent_of_the_asker(c, max_api, monkeypatch):
     asked = []
     monkeypatch.setattr(bot.llm, "enabled", lambda: True)
-    monkeypatch.setattr(bot.llm, "find", lambda q, d, names: asked.append(q) or {"help": [13], "forms": [], "faculties": []})
+    monkeypatch.setattr(bot.talk, "ask", lambda q, names: asked.append(q) or {**PICK, "help": [13]})
     text = "@se1_bot негде жить, куда обратиться"
     account(c, 60)
-    assert "не нашёл" in say(c, max_api, text, chat=CHAT)["text"] and not asked
+    r = say(c, max_api, text, chat=CHAT)["text"]
+    assert "не нашёл" in r and "в личке" in r and not asked
+    # согласие можно дать прямо боту, сначала он говорит, что и куда уйдёт
+    offer = say(c, max_api, "нейросеть", 60)
+    assert bot.llm.label() in offer["text"] and "ai:yes" in str(offer["attachments"])
     db = connect()
-    db.execute("UPDATE users SET ai=? WHERE max_id='60'", (bot.llm.label(),))
+    assert bot.ai.consent(db.execute("SELECT * FROM users WHERE max_id='60'").fetchone()) == ""
+    event(c, {"update_type": "message_callback", "callback": {"callback_id": "x", "payload": "ai:yes", "user": {"user_id": 60, "first_name": "М"}},
+              "message": {"recipient": {"chat_id": 60, "chat_type": "dialog"}}})
+    assert bot.ai.consent(db.execute("SELECT * FROM users WHERE max_id='60'").fetchone()) == "yes"
     db.close()
     r = say(c, max_api, text, 60, CHAT)["text"]
     assert "Общежитие" in r and "нейросеть" in r and len(asked) == 1
@@ -437,8 +447,52 @@ def test_model_only_with_consent_of_the_asker(c, max_api, monkeypatch):
 
     def broken(*_):
         raise bot.llm.Trouble("занята")
-    monkeypatch.setattr(bot.llm, "find", broken)
+    monkeypatch.setattr(bot.talk, "ask", broken)
     assert "не нашёл" in say(c, max_api, text, 60, CHAT)["text"]
+    assert "10%" in say(c, max_api, "@se1_bot дадут ли пгас если есть одна тройка в сессии", 60, CHAT)["text"]  # выдержка есть и без нейросети
+
+
+@pytest.mark.parametrize("question, part", [
+    ("что такое ПГАС", "две сессии подряд"), ("какие условия получения повышенной стипендии", "не больше 10%"), ("сколько раз можно пересдать экзамен", "не больше двух раз"),
+    ("можно ли пересдать на пятерку", "диплом с отличием"), ("как получить соц стипендию", "сиротам"), ("какая стипендия", "3 631"),
+    ("на сколько дают академ", "до 12 месяцев"), ("я отчислился, могу ли вернуться", "пяти лет"), ("как получить общежитие", "Красноармейская"),
+    ("сколько можно пропустить пар", "36 часов"), ("проспал экзамен", "неявка"), ("где библиотека", "каб. 207"), ("как пройти практику", "Центр карьеры")])
+def test_rules_from_documents(question, part):
+    text, rows = answers.answer(question)
+    assert part in text and "сточник" in text + str(rows) and answers.intent(question) is None
+
+
+def test_every_rule_has_source_and_known_records():
+    for x in answers.RULES:
+        assert x["docs"] and all(d["url"].startswith("http") and d["name"] for d in x["docs"])
+        assert not x["help"] or any(h["q"].startswith(x["help"]) for h in answers.DIRECTORY["help"])
+        assert not x["form"] or any(f["name"].startswith(x["form"]) for f in answers.DIRECTORY["forms"])
+        assert len(answers.rule_card(x)[0]) < 3000
+
+
+def test_amount_goes_first():
+    assert answers.answer("сколько платят ПГАС")[0].split("\n")[1].startswith("Размер")
+
+
+@pytest.mark.parametrize("question", ["Скажи привет", "ок", "ты бот?", "расскажи анекдот", "почему ты отвечаешь одно и то же", "мне плохо", "тест", "?", "как открыть приём"])
+def test_simple_phrases(c, max_api, question):
+    text = say(c, max_api, question)["text"]
+    assert "нашёл" not in text and "отделе координации" not in text
+
+
+def test_reply_of_model_is_checked(monkeypatch):
+    def reply(text, *rules, question="дадут ли пгас если есть тройка"):
+        monkeypatch.setattr(bot.llm, "_ask", lambda *_, **__: {"reply": text, "rules": list(rules), "help": [999, "1"]})
+        return bot.talk.ask(question)
+    good = reply("Нет: троек быть не должно, получателей не больше 10%.", "pgas", "придумала")
+    assert good["reply"] and good["rules"] == ["pgas"] and good["help"] == []
+    assert reply("Размер 10 672 рубля.", "pgas")["reply"]
+    assert not reply("Нужно набрать 85 баллов.", "pgas")["reply"]  # такого числа в документе нет
+    assert not reply("Позвоните 74-26-57.", "pgas")["reply"] and not reply("Смотрите vyatsu.ru", "pgas")["reply"]
+    assert not reply("В ВятГУ стипендию дают всем.")["reply"]  # о вузе без ссылки на текст
+    assert reply("Интеграл это площадь под графиком.", question="что такое интеграл")["reply"]
+    text, rows = answers.answer("дадут ли пгас если есть тройка", lambda q: good)
+    assert text.startswith("Нет") and "1663" in str(rows) and "нейросеть" in text
 
 
 def test_questions_in_private(c, max_api):
