@@ -22,24 +22,42 @@ def key(space: str, grp: str, x: dict) -> tuple:
     return space, grp, x["date"], x["start"], x["subject"], x["sub"]
 
 
-def put(db, space: str, grp: str, lesson: dict, title: str, source: str, at_once: bool = False) -> None:
+def put(db, space: str, grp: str, lesson: dict, title: str, source: str, at_once: bool = False, kind: str = "") -> None:
     """Ставит или меняет тему. at_once открывает её сразу, не дожидаясь начала пары. Вызывать внутри tx."""
     k = key(space, grp, lesson)
     begin, end = moment(lesson["date"], lesson["start"]), moment(lesson["date"], lesson["end"])
     old = db.execute(f"SELECT * FROM topics WHERE {KEY}", k).fetchone()
+    db.execute(f"DELETE FROM topic_off WHERE {KEY}", k)
     start_at = min(begin, int(time.time()) if at_once else begin, old["start_at"] if old else begin)
     end_at = start_at + end - begin
     if not old:
-        db.execute("INSERT INTO topics(space,grp,day,start,subject,sub,title,source,start_at,end_at)"
-                   " VALUES(?,?,?,?,?,?,?,?,?,?)", (*k, title, source, start_at, end_at))
+        db.execute("INSERT INTO topics(space,grp,day,start,subject,sub,title,source,start_at,end_at,kind)"
+                   " VALUES(?,?,?,?,?,?,?,?,?,?,?)", (*k, title, source, start_at, end_at, kind))
         return
-    db.execute("UPDATE topics SET title=?, source=?, start_at=?, end_at=? WHERE id=?",
-               (title, source, start_at, end_at, old["id"]))
+    db.execute("UPDATE topics SET title=?, source=?, start_at=?, end_at=?, kind=? WHERE id=?",
+               (title, source, start_at, end_at, kind, old["id"]))
+    if old["notice"]:
+        db.execute("UPDATE notices SET text=?, created_at=CASE WHEN ?>created_at OR created_at>? THEN ? ELSE created_at END WHERE id=?",
+                   (notice_text(lesson["subject"], title), start_at, int(time.time()), start_at, old["notice"]))
     if title != old["title"]:  # собственный конспект студента не переименовываем: отвязываем, новая тема придёт отдельно
         db.execute("DELETE FROM topic_copies WHERE topic_id=? AND material_id IN (SELECT id FROM materials WHERE kind<>'lecture')", (old["id"],))
     # название, которое студент поменял сам, не трогаем
     db.execute("UPDATE materials SET title=? WHERE title=? AND id IN (SELECT material_id FROM topic_copies WHERE topic_id=?)",
                (title, old["title"], old["id"]))
+
+
+def notice_text(subject: str, title: str) -> str:
+    return f"Лекция к паре «{subject}»: {title}"
+
+
+def announce(db, space: str, grp: str, lesson: dict, author, name: str, code: str, size: int) -> None:
+    """Файл лекции придёт группе объявлением в начале пары. Прежний файл этой пары заменяем. Вызывать внутри tx."""
+    row = db.execute(f"SELECT * FROM topics WHERE {KEY}", key(space, grp, lesson)).fetchone()
+    db.execute("DELETE FROM notices WHERE id=?", (row["notice"],))
+    nid = db.execute("INSERT INTO notices(space,author_id,author,grp,subgroup,text,created_at) VALUES(?,?,?,?,?,?,?)",
+                     (space, author["id"], author["name"], grp, lesson["sub"], notice_text(lesson["subject"], row["title"]), max(row["start_at"], int(time.time())))).lastrowid
+    db.execute("INSERT INTO notice_files(notice_id,code,name,size) VALUES(?,?,?,?)", (nid, code, name, size))
+    db.execute("UPDATE topics SET notice=? WHERE id=?", (str(nid), row["id"]))
 
 
 def attach(db, space: str, grp: str, lesson: dict, text: str) -> None:
@@ -52,8 +70,10 @@ def attach(db, space: str, grp: str, lesson: dict, text: str) -> None:
 
 def remove(db, space: str, grp: str, lesson: dict) -> None:
     """Убирает тему. Копии, в которые студенты уже что-то записали, остаются у них. Вызывать внутри tx."""
-    row = db.execute(f"SELECT id, body FROM topics WHERE {KEY}", key(space, grp, lesson)).fetchone()
+    row = db.execute(f"SELECT id, body, notice FROM topics WHERE {KEY}", key(space, grp, lesson)).fetchone()
+    db.execute("INSERT OR IGNORE INTO topic_off VALUES(?,?,?,?,?,?)", key(space, grp, lesson))
     if row:
+        db.execute("DELETE FROM notices WHERE id=?", (row["notice"],))
         db.execute("DELETE FROM materials WHERE body IN ('', ?) AND kind='lecture' AND id IN (SELECT material_id FROM topic_copies WHERE topic_id=?)",
                    (row["body"], row["id"]))
         db.execute("DELETE FROM topics WHERE id=?", (row["id"],))
@@ -64,7 +84,7 @@ def waiting(db, u) -> list:
     if not u["grp"]:
         return []
     subs = json.loads(u["subs"])
-    rows = db.execute("SELECT * FROM topics t WHERE space=? AND grp=? AND start_at<=? AND NOT EXISTS"
+    rows = db.execute("SELECT * FROM topics t WHERE space=? AND grp=? AND start_at<=? AND kind='' AND NOT EXISTS"
                       " (SELECT 1 FROM topic_copies c WHERE c.topic_id=t.id AND c.user_id=?) ORDER BY start_at",
                       (u["space"], u["grp"], int(time.time()), u["id"])).fetchall()
     return [t for t in rows if schedule.is_mine(t, u["subgroup"], subs)]
@@ -146,5 +166,5 @@ def deliver_history(db, u) -> None:
 
 
 def titles(db, space: str, grp: str) -> dict[tuple, dict]:
-    return {(t["day"], t["start"], t["subject"], t["sub"]): {"title": t["title"], "source": t["source"], "start_at": t["start_at"], "file": bool(t["body"])}
+    return {(t["day"], t["start"], t["subject"], t["sub"]): {"title": t["title"], "source": t["source"], "start_at": t["start_at"], "file": bool(t["body"]), "kind": t["kind"]}
             for t in db.execute("SELECT * FROM topics WHERE space=? AND grp=?", (space, grp))}

@@ -652,7 +652,7 @@ def group_notices(db, grp: str, u) -> tuple[str, list]:
     if u is not None and not chats.confirmed(u):  # группу мог выбрать кто угодно
         return "Объявления группы вижу только у студентов с учёткой ВятГУ. Привяжите её в приложении.", menu(True)
     found = db.execute("SELECT n.*, (SELECT COUNT(*) FROM notice_files f WHERE f.notice_id=n.id) files FROM notices n WHERE space='real' AND grp=?"
-                       " AND to_person='' AND created_at>? ORDER BY id DESC LIMIT 3", (grp, int(time.time()) - 14 * 86400)).fetchall()
+                       " AND to_person='' AND created_at>? AND created_at<=? ORDER BY created_at DESC LIMIT 3", (grp, int(time.time()) - 14 * 86400, int(time.time()))).fetchall()
     parts = []
     for r in found:
         about = [r["author"], time.strftime("%d.%m в %H:%M", time.gmtime(r["created_at"] + 3 * 3600)), f"подгруппа {r['subgroup']}" if r["subgroup"] else "",

@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, lectures, llm, moodle, places, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -60,9 +60,18 @@ async def watch_moodle():
         try:
             await asyncio.to_thread(moodle.sync)
             await asyncio.to_thread(moodle.load_history)
+            await asyncio.to_thread(plan_topics)
         except Exception:  # одна неудача не должна остановить проверку до перезапуска
             logging.getLogger("moodle").exception("проход не удался")
         await asyncio.sleep(60)
+
+
+def plan_topics() -> None:
+    db = connect()
+    try:
+        planner.ensure(db, "real", config.MOODLE_GROUP)
+    finally:
+        db.close()
 
 
 app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -287,7 +296,7 @@ def reset_room(u=Depends(auth.current_user), authorization: str = Header(""), db
 
 def clear_room(db, space: str) -> None:
     db.execute("DELETE FROM users WHERE space=?", (space,))
-    for table in ("topics", "group_chats", "split_fixes", "split_modes"):
+    for table in ("topics", "topic_off", "group_chats", "split_fixes", "split_modes"):
         db.execute(f"DELETE FROM {table} WHERE space=?", (space,))
 
 
@@ -295,7 +304,7 @@ def drop_old_rooms(db) -> None:
     db.execute("DELETE FROM users WHERE space<>'real' AND created_at<?", (now() - 7 * 86400,))
     db.execute("DELETE FROM users WHERE space IN (SELECT space FROM users WHERE space NOT IN ('real',?) GROUP BY space"
                " ORDER BY MAX(id) DESC LIMIT -1 OFFSET ?)", (shared_room(db), MAX_ROOMS))  # самые давние освобождают место новым
-    for table in ("topics", "group_chats"):
+    for table in ("topics", "topic_off", "group_chats"):
         db.execute(f"DELETE FROM {table} WHERE space<>'real' AND space NOT IN (SELECT space FROM users)")
 
 
@@ -568,6 +577,7 @@ def group_schedule(db, u, day: date | None) -> dict:
     s["subgroups"] = schedule.subgroup_sets(s["lessons"])  # до деления: в эти две недели лаба может быть только у одной
     s["lessons"] = univer.assign(u, split.apply(db, u["space"], u["grp"], s["lessons"]))
     teacher = u["role"] == "teacher"
+    planner.ensure(db, u["space"], u["grp"])
     set_topics = topics.titles(db, u["space"], u["grp"])
     s["lessons"] = [{**x, "mine": univer.owns(u, x) if teacher else schedule.is_mine(x, u["subgroup"], subs),
                      "own": univer.owns(u, x), "groups": [u["grp"]],
@@ -623,7 +633,7 @@ def course(db, u, subject: str) -> dict:
             raise HTTPException(503, "Moodle сейчас не отвечает, тему можно вписать") from e
     else:
         found, source = [], ""
-    used = {r["title"].lower() for r in db.execute("SELECT title FROM topics WHERE space=? AND grp=? AND subject=?",
+    used = {r["title"].lower() for r in db.execute("SELECT title FROM topics WHERE space=? AND grp=? AND subject=? AND source='teacher'",
                                                     (u["space"], u["grp"], subject))}
     return {"source": source, "items": [{"title": t, "used": t.lower() in used} for t in found]}
 
@@ -644,7 +654,7 @@ def coming(db, u, subject: str) -> list[list[tuple[str, dict]]]:
             raise HTTPException(503, "Расписание сейчас недоступно, попробуйте позже") from e
         for x in lessons:
             if x["subject"] == subject and x["kind"].lower().startswith("лекц") and univer.owns(me, x) and topics.moment(x["date"], x["start"]) > now():
-                found.setdefault((x["date"], x["start"], x["sub"]), []).append((grp, x, (x["date"], x["start"], subject, x["sub"]) in known))
+                found.setdefault((x["date"], x["start"], x["sub"]), []).append((grp, x, known.get((x["date"], x["start"], subject, x["sub"]), {}).get("source") == "teacher"))
     return [[(g, x) for g, x, _ in same] for _, same in sorted(found.items()) if not any(busy for *_, busy in same)]
 
 
@@ -681,18 +691,29 @@ def attach_lecture(file: UploadFile, day: Annotated[date, Form()], start: Annota
         raise HTTPException(409, "Сначала выберите группу")
     x = Topic(day=day, start=start, subject=subject, sub=sub)
     ready = [(g, own_lesson({**dict(u), "grp": g}, x)) for g in dict.fromkeys(groups or [u["grp"]])]
+    data = file.file.read(extract.MAX_FILE + 1)
     try:
-        name, _, text = extract.from_file(file.filename or "", file.file.read(extract.MAX_FILE + 1))
+        name, _, text = extract.from_file(file.filename or "", data)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     if u["space"] != "real":
         text = text[:DEMO_LECTURE]
+    file.file.seek(0)
+    try:  # сам файл придёт студентам объявлением в начале пары
+        whole, sent = storable(db, u, [file], len(ready))[0], True
+    except ValueError:
+        whole, sent = ("", b""), False  # для хранения велик или место вышло: текст на графе всё равно будет
+    codes = [files.save(whole[1]) for _ in ready] if sent else []
     with tx(db):
-        for grp, lesson in ready:
+        for i, (grp, lesson) in enumerate(ready):
             old = topics.titles(db, u["space"], grp).get((x.day.isoformat(), start, subject, sub))
             topics.put(db, u["space"], grp, lesson, " ".join(title.split()) or (old and old["title"]) or name, "teacher")
             topics.attach(db, u["space"], grp, lesson, text)
-    return {}
+            if sent:
+                topics.announce(db, u["space"], grp, lesson, u, whole[0], codes[i], len(whole[1]))
+    for grp, _ in ready:
+        planner.ensure(db, u["space"], grp, force=True)
+    return {"file": sent}
 
 
 @app.post("/api/topics")
@@ -710,6 +731,8 @@ def set_topic(x: Topic, u=Depends(auth.current_user), db=Depends(get_db)):
                 topics.put(db, u["space"], grp, lesson, title, "teacher", x.at_once)
             else:
                 topics.remove(db, u["space"], grp, lesson)
+    for grp, _ in ready:  # следующие темы сдвигаются вслед за этой
+        planner.ensure(db, u["space"], grp, force=True)
     return {}
 
 
@@ -764,12 +787,13 @@ def notices_for(db, u, nid: int | None = None) -> list[dict]:
     else:
         where = ("space=? AND grp=? AND (to_person IN (?,?) OR to_person='' AND (subgroup=0 OR ?=0 OR subgroup=?))")
         args = [u["space"], u["grp"], f"user:{u['id']}", u["person"] or "-", u["subgroup"], u["subgroup"]]
+        where, args = where + " AND created_at<=?", [*args, now()]  # файл лекции приходит в начале пары
     if nid is not None:
         where, args = where + " AND n.id=?", [*args, nid]
     return [dict(r) for r in db.execute(
         "SELECT n.*, (SELECT COUNT(*) FROM notice_reads r WHERE r.notice_id=n.id) seen,"
         " EXISTS(SELECT 1 FROM notice_reads r WHERE r.notice_id=n.id AND r.user_id=?) done"
-        f" FROM notices n WHERE {where} ORDER BY id DESC LIMIT 100", (u["id"], *args))]
+        f" FROM notices n WHERE {where} ORDER BY created_at DESC, id DESC LIMIT 100", (u["id"], *args))]
 
 
 @app.get("/api/notices")
@@ -802,6 +826,15 @@ def notice_people(grp: str = Query("", max_length=40), u=Depends(auth.current_us
     return recipients(db, u)
 
 
+def storable(db, u, uploads, copies: int = 1) -> list[tuple[str, bytes]]:
+    """Имя и содержимое файлов, если для них есть место. copies: сколько раз каждый ляжет на диск."""
+    is_demo = u["space"] != "real"
+    size = lambda where, *a: db.execute(f"SELECT COALESCE(SUM(size),0) s FROM notice_files f JOIN notices n ON n.id=f.notice_id WHERE {where}", a).fetchone()["s"]  # noqa: E731
+    extra = (copies - 1) * sum(f.size or 0 for f in uploads)
+    used = (size("space<>'real'") if is_demo else size("author_id=?", u["id"])) + extra
+    return files.read(uploads, is_demo, used, size("space=?", u["space"]) + extra if is_demo else 0)
+
+
 @app.post("/api/notices")
 def add_notice(text: str = Form(min_length=3, max_length=500), subgroup: int = Form(0, ge=0, le=9),
                to: str = Form("", max_length=30), grp: str = Form("", max_length=40), attached: list[UploadFile] = File([]),
@@ -816,13 +849,8 @@ def add_notice(text: str = Form(min_length=3, max_length=500), subgroup: int = F
     if db.execute("SELECT COUNT(*) c FROM notices WHERE author_id=? AND created_at>?",
                   (u["id"], now() - 86400)).fetchone()["c"] >= 50:
         raise HTTPException(429, "Сегодня уже 50 объявлений, продолжите завтра")
-    is_demo = u["space"] != "real"
-    used = db.execute("SELECT COALESCE(SUM(size),0) s FROM notice_files f JOIN notices n ON n.id=f.notice_id WHERE "
-                      + ("space<>'real'" if is_demo else "author_id=?"), () if is_demo else (u["id"],)).fetchone()["s"]
     try:
-        in_room = db.execute("SELECT COALESCE(SUM(size),0) s FROM notice_files f JOIN notices n ON n.id=f.notice_id WHERE space=?",
-                             (u["space"],)).fetchone()["s"] if is_demo else 0
-        ready = files.read(attached, is_demo, used, in_room)
+        ready = storable(db, u, attached)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     saved = [(files.save(data), name, len(data)) for name, data in ready]
@@ -890,7 +918,7 @@ def same_material(db, uid: int, subject: str, title: str, body: str) -> int | No
 
 
 def shelf(db, uid: int) -> list[dict]:
-    rows = db.execute("SELECT m.*, t.start_at, t.end_at, MIN(h.ord) ord, h.term FROM shelf s JOIN materials m ON m.id=s.material_id"
+    rows = db.execute("SELECT m.*, MAX(t.start_at) start_at, MAX(t.end_at) end_at, MIN(h.ord) ord, MAX(h.term) term FROM shelf s JOIN materials m ON m.id=s.material_id"
                       " LEFT JOIN topic_copies c ON c.material_id=m.id AND c.user_id=s.user_id"
                       " LEFT JOIN topics t ON t.id=c.topic_id"
                       " LEFT JOIN moodle_copies k ON k.material_id=m.id AND k.user_id=s.user_id LEFT JOIN moodle_topics h ON h.id=k.topic_id"
@@ -939,6 +967,7 @@ def connections(db, uid: int, items: list[dict]) -> tuple:
 
 @app.get("/api/graph")
 def graph(u=Depends(auth.current_user), db=Depends(get_db)):
+    planner.ensure(db, u["space"], u["grp"])
     if topics.waiting(db, u):
         with tx(db):
             topics.deliver(db, u, MAX_MATERIALS)

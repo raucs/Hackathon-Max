@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS topics(
   subject TEXT NOT NULL, sub INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL,
   source TEXT NOT NULL CHECK(source IN ('teacher','moodle')), start_at INTEGER NOT NULL, end_at INTEGER NOT NULL,
   UNIQUE(space, grp, day, start, subject, sub));
+-- kind (добавляется ниже): пусто у лекции и у темы преподавателя, practice или lab у темы, вставшей на пару сама: на граф она не идёт.
+-- notice: номер объявления с файлом лекции. topic_off: преподаватель убрал тему, сама она на эту пару не вернётся
+CREATE TABLE IF NOT EXISTS topic_off(
+  space TEXT NOT NULL, grp TEXT NOT NULL, day TEXT NOT NULL, start TEXT NOT NULL, subject TEXT NOT NULL, sub INTEGER NOT NULL,
+  PRIMARY KEY(space, grp, day, start, subject, sub));
 CREATE TABLE IF NOT EXISTS topic_copies(
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
   topic_id INTEGER NOT NULL REFERENCES topics ON DELETE CASCADE,
@@ -110,7 +115,7 @@ def init() -> None:
     db = connect()
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    for table, column, default in (("receptions", "grps", ""), ("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]"), ("topics", "body", "")):  # старая база
+    for table, column, default in (("receptions", "grps", ""), ("sessions", "device", ""), ("sessions", "via", ""), ("users", "person", ""), ("users", "ai", ""), ("materials", "versions", "[]"), ("topics", "body", ""), ("topics", "kind", ""), ("topics", "notice", "")):  # старая база
         if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
     if "start_at" not in {r["name"] for r in db.execute("PRAGMA table_info(receptions)")}:

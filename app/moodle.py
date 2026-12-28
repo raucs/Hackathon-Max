@@ -10,6 +10,7 @@
 Файлы лекции скачиваем, только когда студент сам попросил об этом в теме (lecture).
 """
 import html
+import json
 import logging
 import re
 import time
@@ -203,6 +204,30 @@ def course_topics(sections: list[dict]) -> list[tuple[str, str]]:
     return [*parts.values(), *out.values()] if len(parts) > len(out) else list(out.values())
 
 
+_LAB, _PRACTICE = re.compile(r"(?i)\W*(?:ЛР|ЛЗ)\s?\d|\W*лаб"), re.compile(r"(?i)\W*(?:П|P|ПЗ|ПР)\s?\d|\W*(?:практи|семинар)")
+
+
+def course_work(sections: list[dict]) -> dict[str, list[str]]:
+    """Темы практик и лабораторных по порядку курса: из названий разделов с кодом «П1.2», «ЛР3» и из заданий."""
+    out: dict[str, dict[str, None]] = {"practice": {}, "lab": {}}
+    for s in sections:
+        if not s.get("uservisible", True):
+            continue
+        name = _plain(s.get("name", ""))
+        kind = "lab" if _LAB.match(name) else "practice" if _PRACTICE.match(name) else ""
+        title = section_title({"name": _OTHER_CODE.sub("", name, count=1)}) if kind else ""
+        if title and not _SERVICE.match(title):
+            out[kind][title] = None
+            continue
+        for m in s.get("modules") or []:
+            work = " ".join(_plain(m.get("name", "")).split())
+            if m.get("modname") != "assign" or not m.get("uservisible", True) or not work:
+                continue
+            of = "lab" if _LAB.match(work) else "practice" if _PRACTICE.match(work) else kind or "practice"
+            out[of][work[:120]] = None
+    return {k: list(v) for k, v in out.items() if v}
+
+
 def course_name(fullname: str) -> str:
     """Название предмета без шифров групп, кодов направлений и годов."""
     full = " ".join(_plain(fullname).split())
@@ -276,13 +301,16 @@ def load_history() -> None:
         plan = []
     # предмет из расписания называем так же, как в расписании: у него общий цвет и общие темы
     current = {c["id"]: s for s in plan if (c := pick_course(courses, s))}
-    count, failed = 0, 0
+    count, failed, whole = 0, 0, {}
     db = connect()
     try:
         for c in courses:
             try:
                 empty = _NO_LECTURES.search(course_name(c["fullname"]))
-                found = [] if empty else course_topics(patient("core_course_get_contents", courseid=c["id"]))
+                sections = [] if empty else patient("core_course_get_contents", courseid=c["id"])
+                found = course_topics(sections)
+                if c["id"] in current:
+                    whole[current[c["id"]]] = {"lecture": [t for _, t in found], **course_work(sections)}
             except (MoodleError, KeyError, TypeError) as e:  # один закрытый курс не мешает остальным
                 log.warning("курс %s не прочитан: %s", c.get("id"), e)
                 failed += 1
@@ -294,6 +322,8 @@ def load_history() -> None:
                 for i, (item, title) in enumerate(found):
                     topics.put_history(db, config.MOODLE_GROUP, c["id"], item, current.get(c["id"]) or course_name(c["fullname"]),
                                        title, course_term(c, c["id"] in current), max(begin, 1) + i, c["id"] in current)
+        if whole:  # из этого planner расставляет темы по парам
+            db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("course:" + config.MOODLE_GROUP, json.dumps(whole, ensure_ascii=False), int(time.time())))
     finally:
         db.close()
     log.warning("из Moodle: курсов %d, тем %d, не прочитано %d", len(courses), count, failed)

@@ -614,20 +614,20 @@ function topicForm(x, moodle, done) {
     for (const [k, v] of Object.entries({ file: chosen, day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value.trim() })) f.append(k, v);
     x.groups.forEach(g => f.append('groups', g));
     toast('Читаю файл');
-    await api('POST', '/topics/file', f);
-    done(); await refresh(); toast(open ? 'Лекция уже на графе у группы' : 'Лекция приложена, группа увидит её в начале пары');
+    const { file: sent } = await api('POST', '/topics/file', f);
+    done(); await refresh(); toast(`${open ? 'Лекция уже на графе у группы' : 'Лекция приложена, группа увидит её в начале пары'}${sent ? '' : '. Файл большой, поэтому придёт только текст'}`);
   }) });
   /** Остальные лекции курса: сначала показываем, что куда встанет. */
   const fill = act(async () => {
     const plan = await post('/topics/fill', { subject: x.subject });
     if (!plan.length) return toast('Расставлять нечего: свободных тем или будущих лекций нет');
-    const d = sheet('Расставить темы по порядку', h('p', { class: 'soft' }, 'Темы курса встанут на ваши будущие лекции без темы. Практики и лабораторные не меняются.'),
+    const d = sheet('Расставить темы по порядку', h('p', { class: 'soft' }, 'Закрепим темы курса за вашими будущими лекциями. Практики и лабораторные не меняются.'),
       h('div', { class: 'list scroll' }, plan.map(p => h('div', { class: 'item' }, h('span', { class: 'grow' }, p.title), h('span', { class: 'soft small' }, `${human(p.day)}, ${p.start}`)))),
       btn(`Поставить темы: ${plan.length}`, act(async () => { await post('/topics/fill', { subject: x.subject, save: true }); d.close(); done(); await refresh(); toast('Темы расставлены'); }), 'main'));
   });
   return h('form', { class: 'stack', onsubmit: save(false) }, h('label', {}, 'Тема занятия', title), list,
-    h('p', { class: 'small soft' }, open ? 'Тема уже на графе у группы.' : `Появится на графе у группы ${human(x.date)} в ${x.start}.`,
-      moodle && !x.topic && x.kind.toLowerCase() === 'лекция' && ' Если оставить пустой, возьмём из Moodle.'),
+    h('p', { class: 'small soft' }, x.topic?.kind ? 'Тему видно в расписании.' : open ? 'Тема уже на графе у группы.' : `Появится на графе у группы ${human(x.date)} в ${x.start}.`,
+      x.topic?.source === 'moodle' && ' Она встала сама, по порядку тем курса. Впишите другую, если тема не та.'),
     h('div', { class: 'row wrap' }, h('button', { class: 'btn main' }, 'Сохранить'), !open && btn('Показать сейчас', save(true))),
     h('p', { class: 'small soft' }, x.topic?.file ? 'К паре приложена лекция. Новый файл заменит её.' : 'Можно приложить свою презентацию или конспект: pptx, pdf, docx, md, txt.'),
     h('div', { class: 'row wrap' }, file, btn([icon('file'), x.topic?.file ? 'Заменить лекцию' : 'Приложить лекцию'], () => file.click()), filler));
@@ -704,7 +704,7 @@ screens.notices = {
       h('label', {}, 'Файлы', files, h('small', {}, `До 5 файлов, каждый до ${me.demo ? 2 : 20} МБ. Скачать их смогут только получатели.`)),
       h('p', { class: 'small soft' }, 'Студенты увидят объявление на экране «Сегодня». Уведомление на телефон не приходит. В чат группы его можно отправить кнопкой «В чат MAX», она появится у отправленного.'), h('button', { class: 'btn main' }, 'Отправить')),
       list.length > 0 && [h('h2', {}, 'Отправленные'), h('div', { class: 'list' }, list.map(n => noticeRow(n,
-        `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${when(n.created_at)}, прочитали: ${n.seen}`,
+        `${n.to_name || (n.subgroup ? `подгруппа ${n.subgroup}` : 'вся группа')}, ${n.created_at * 1000 > Date.now() ? `придёт группе ${when(n.created_at)}` : `${when(n.created_at)}, прочитали: ${n.seen}`}`,
         h('div', { class: 'acts' }, !n.to_name && toChat(`${n.text}\n${n.author}`), h('button', { type: 'button', class: 'icon', onclick: () => ask('Удалить объявление?', n.files.length ? 'Студенты перестанут видеть его и файлы.' : 'Студенты перестанут его видеть.', 'Удалить', async () => { await api('DELETE', '/notices/' + n.id); await refresh(); }) }, 'Удалить')))))], alerts.past(calls));
   },
 };
