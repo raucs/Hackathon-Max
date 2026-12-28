@@ -704,6 +704,8 @@ def attach_lecture(file: UploadFile, day: Annotated[date, Form()], start: Annota
     except ValueError:
         whole, sent = ("", b""), False  # для хранения велик или место вышло: текст на графе всё равно будет
     codes = [files.save(whole[1]) for _ in ready] if sent else []
+    for grp, _ in ready:  # тема по порядку курса лучше, чем имя файла
+        planner.ensure(db, u["space"], grp)
     with tx(db):
         for i, (grp, lesson) in enumerate(ready):
             old = topics.titles(db, u["space"], grp).get((x.day.isoformat(), start, subject, sub))
