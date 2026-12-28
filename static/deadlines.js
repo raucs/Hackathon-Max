@@ -10,7 +10,7 @@ export function deadlinesUi({ h, btn, icon, act, api, get, post, go, ask, toast,
   const rail = list => {
     const open = list.filter(d => !d.done);
     return !isTeacher() && open.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('deadlines') }, icon('check'),
-      h('span', { class: 'grow line' }, h('b', {}, `Сдать: ${left(open[0])}`), h('span', { class: 'soft small' }, open.length > 1 ? `${open[0].title} и ещё ${open.length - 1}` : open[0].title)), icon('next'));
+      h('span', { class: 'grow line' }, h('b', {}, open[0].late ? 'Срок сдачи прошёл' : left(open[0]) === 'меньше суток' ? 'Сдать: осталось меньше суток' : `Сдать через ${left(open[0])}`), h('span', { class: 'soft small' }, open.length > 1 ? `${open[0].title} и ещё ${open.length - 1}` : open[0].title)), icon('next'));
   };
 
   const row = d => h('div', { class: 'item' + (d.done ? ' isdone' : '') }, h('div', { class: 'grow' }, h('p', {}, d.title),

@@ -202,7 +202,7 @@ def _concepts(bags, vec, df, n) -> list[dict]:
 
 # ---------- вопросы ----------
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z«\"])|\n+")
-_DEF = re.compile(r"^(?P<term>[А-ЯЁA-Z][^—–.:!?]{1,58}?)\s+[—–-]\s+(?:это\s+)?(?P<text>.{20,240}?)[.;]?$")
+_DEF = re.compile(r"^(?P<term>[А-ЯЁA-Z][^—–.:!?]{1,58}?(?:\s[—–]\s[А-ЯЁ][а-яё]+(?=\s+[—–-]\s))?)\s+[—–-]\s+(?:это\s+)?(?P<text>.{20,240}?)[.;]?$")
 _CALLED = re.compile(r"^(?P<text>[А-ЯЁ].{15,200}?)\s+назыв(?:ается|аются|ают)\s+(?P<term>[^,.;:]{3,50})[.;]?$")
 
 
@@ -271,14 +271,17 @@ def _pick(own: list, pool: list, term: str, rng: random.Random) -> list:
 
 def _cloze(material: dict, others: list[dict], used: set[str], rng: random.Random) -> list[dict]:
     bag = terms(material["title"], material["body"])
-    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if " " not in t][:14]
-    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if " " not in t and t not in bag]
+    # одно слово кириллицей: латинский вариант среди русских сразу выдаёт ответ
+    plain = re.compile(r"[а-яё-]+").fullmatch
+    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if plain(t)][:14]
+    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if plain(t) and t not in bag]
     out, taken = [], set()
     for s in sentences(material["body"]):
         if s in used or len(s) > 220 or len(s) < 45:
             continue
         hits = [(w, _tag(w)[1]) for w in _WORD.findall(s) if _tag(w)[0] == "N"]
-        word, lemma = next(((w, l) for w, l in hits if l in key and l not in taken), ("", ""))
+        # слово с большой буквы посреди фразы это имя или название, со строчной среди вариантов оно выглядит ошибкой
+        word, lemma = next(((w, l) for w, l in hits if l in key and l not in taken and not (w[0].isupper() and s.find(w) > 0)), ("", ""))
         inside = {l for _, l in hits}
         wrong = [t for t in key if t != lemma and t not in inside]
         rng.shuffle(wrong)

@@ -155,12 +155,17 @@ const act = fn => async ev => {
   } finally { if (b) b.disabled = false; }
 };
 function sheet(title, ...body) {
-  const d = h('dialog', { 'aria-label': title }, h('div', { class: 'stack' }, h('h2', {}, title), body,
+  // первым выделяем заголовок: иначе на телефоне поле ввода сразу поднимает клавиатуру и закрывает окно
+  const d = h('dialog', { 'aria-label': title }, h('div', { class: 'stack' }, h('h2', { tabindex: '-1', autofocus: true }, title), body,
     btn('Закрыть', () => d.close(), 'quiet')));
-  d.addEventListener('close', () => d.remove());
+  d.addEventListener('close', () => { d.remove(); setTimeout(() => { if (!document.querySelector('dialog[open]')) closeStep(); }); });
   d.addEventListener('click', e => { if (e.target === d) d.close(); });
   document.body.append(d);
   d.showModal();
+  if (!history.state?.sheet) { // «назад» на телефоне закрывает окно, а не уводит с экрана или с сайта
+    history.pushState({ ...history.state, depth: (history.state?.depth || 0) + 1, sheet: true }, '');
+    max.backButton(true, back);
+  }
   return d;
 }
 function ask(title, text, yes, fn, look = 'danger') {
@@ -193,7 +198,8 @@ const mins = t => { const [a, b] = t.split(':'); return a * 60 + +b; };
 // ---------- переходы ----------
 // Адрес не меняем: в нём лежат данные запуска MAX. Экран хранится в history.state и переживает обновление.
 let current, last = '', timer, shownScreen;
-function go(name, args = {}, replace = false) {
+async function go(name, args = {}, replace = false) {
+  await closeStep();
   const depth = replace ? (history.state?.depth || 0) : (history.state?.depth || 0) + 1;
   history[replace ? 'replaceState' : 'pushState']({ name, args, depth }, '');
   return show();
@@ -203,7 +209,24 @@ const back = () => { // открытое окно закрываем первы�
   return top ? top.close() : leave();
 };
 const leave = () => history.state?.depth ? history.back() : go('today', {}, true);
-window.addEventListener('popstate', () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); show(); });
+let stepping = null;
+/** Убирает из истории шаг, который добавило открытое окно. */
+function closeStep() {
+  if (!stepping && history.state?.sheet) stepping = new Promise(done => {
+    const end = () => { window.removeEventListener('popstate', end); clearTimeout(late); stepping = null; max.backButton((history.state?.depth || 0) > 0, back); done(); };
+    const late = setTimeout(end, 500);
+    window.addEventListener('popstate', end);
+    history.back();
+  });
+  return stepping;
+}
+window.addEventListener('popstate', () => {
+  if (stepping) return;
+  const open = document.querySelectorAll('dialog[open]');
+  open.forEach(d => d.close());
+  if (open.length && !history.state?.sheet) { max.backButton((history.state?.depth || 0) > 0, back); return; }
+  show();
+});
 
 const OFFICE = ['chats', 'broadcast', 'directory', 'places', 'profile', 'welcome', 'link']; // всё, что есть у чисто административной учётки
 const STUDY = ['graph', 'material', 'add', 'edit', 'quiz', 'rating']; // граф, конспекты и тесты есть только у студентов
@@ -421,6 +444,8 @@ screens.profile = {
     const teacher = u.role === 'teacher', part = (title, ...items) => { const own = items.flat(9).filter(Boolean); return own.length > 0 && h('section', { class: 'stack part' }, h('h2', {}, title), own); };
     const pickGroup = then => { const d = sheet('Группа', groupPicker(async g => { d.close(); await then(g); })); };
     if (!u.grp && !u.office) return h('div', { class: 'stack' }, h('h1', {}, 'Выберите группу'), teacher && h('p', { class: 'soft' }, 'Любую, у которой ведёте пары: по ней откроется расписание.'),
+      // из MAX сюда попадает и эксперт: без этой кнопки логин с листка вводить негде
+      cfg.test && max.inMax && !u.demo && h('div', { class: 'stack tight' }, btn('Тестовый вход для экспертов', testForm, 'main wide'), h('p', { class: 'small soft' }, 'Если команда дала вам логин и пароль. Свою группу можно выбрать ниже.')),
       groupPicker(async g => { await api('PATCH', '/me', { grp: g }); me = await get('/me'); return go('today', {}, true); }),
       cfg.account && max.inMax && !u.account && !u.demo && btn('Привязать учётку ВятГУ', () => go('link')),
       btn('Выйти', act(async () => { await post('/logout'); signOut(); return go('welcome', {}, true); }), 'quiet'));
@@ -522,11 +547,12 @@ screens.today = {
         !everywhere() && round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
         round('user', 'Профиль', () => go('profile'))),
       s.missing ? h('div', { class: 'next' }, h('span', { class: 'what' }, 'Расписания пока нет')) : upcoming(s, dirs)),
-      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', { class: 'live' }, live.map(liveRow)), pulse.rail(asked), deadlines.rail(due), !everywhere() && chat.button(groupChat),
-        !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
-        !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
-        teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide write'),
-        gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next'))),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), gaps.length > 0 && h('button', { type: 'button', class: 'todo', onclick: () => go('graph') }, icon('graph'), h('span', { class: 'grow line' }, h('b', {}, 'Повторить'), h('span', { class: 'soft small' }, gaps.map(g => g.title).join(', '))), icon('next')),
+        studies() && h('button', { type: 'button', class: 'todo', onclick: () => go('rating') }, icon('repeat'), h('span', { class: 'grow line' }, h('b', {}, 'Рейтинг по тестам'), h('span', { class: 'soft small' }, 'Ваше место в группе и на потоке')), icon('next')),
+        live.length > 0 && h('section', { class: 'live' }, live.map(liveRow)), pulse.rail(asked), deadlines.rail(due), !everywhere() && chat.button(groupChat),
+        !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread.slice(0, 2))),
+        !teacher && (notes.length > Math.min(unread.length, 2) || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, unread.length > 2 ? `Все объявления, непрочитанных ещё ${unread.length - 2}` : 'Прошлые объявления'),
+        teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide write')),
       h('div', { class: 'plan' }, s.missing ? this.noPlan(s, args) : this.plan(s, args, live.map(inPlan)))),
     ];
   },
@@ -641,7 +667,7 @@ function topicForm(x, moodle, done) {
     const f = new FormData(), chosen = file.files[0];
     file.value = '';
     if (!chosen) return;
-    if (!/\.(pptx|pdf|docx|md|txt)$/i.test(chosen.name)) throw new ApiError(400, 'Подходят файлы pptx, pdf, docx, md и txt');
+    if (!/\.(pptx?|pdf|docx?|odt|odp|md|txt)$/i.test(chosen.name)) throw new ApiError(400, 'Подходят файлы pptx, ppt, pdf, docx, doc, odt, odp, md и txt');
     if (chosen.size > 20 * 1024 * 1024) throw new ApiError(400, 'Файл больше 20 МБ');
     for (const [k, v] of Object.entries({ file: chosen, day: x.date, start: x.start, subject: x.subject, sub: x.sub, title: title.value.trim() })) f.append(k, v);
     x.groups.forEach(g => f.append('groups', g));
@@ -966,6 +992,9 @@ function exportTopic(m) {
     btn('Скачать архив', act(async () => { await exportGraph(`?material=${m.id}&depth=${depth}`); d.close(); }), 'main'));
 }
 let fixing = 0; // тема, у которой сейчас убирают лишние связи
+let allLinks = 0; // тема, у которой раскрыли все связи, иначе они отодвигают конспект за край экрана
+/** Название темы уже стоит над конспектом, второй раз подряд оно лишнее. */
+const untitled = m => { const [first, ...rest] = m.body.split('\n'); return /^#\s/.test(first) && first.slice(1).trim().toLowerCase() === m.title.trim().toLowerCase() ? rest.join('\n').trim() || m.body : m.body; };
 const AUTO = {
   lecture: 'Сделала нейросеть по лекции из Moodle. Полный текст лекции вернёт кнопка «Вернуть прежний текст».',
   demo: 'Сделала нейросеть по лекции из Moodle.',
@@ -983,9 +1012,10 @@ screens.material = {
       h('div', { class: 'row wrap gap' }, m.body && btn('Тест по теме', act(() => startQuiz({ material_id: m.id })), 'main'), btn('На графе', () => { scope = ''; go('graph', { id: m.id }); }),
         m.body && btn('Поделиться', act(() => shareLink(`Материал «${m.title}», ${m.subject}`, m.link))),
         m.file && btn('Скачать', () => exportTopic(m))),
-      near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, near.map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
+      near.length > 0 && [h('h2', {}, 'Связанные темы'), h('div', { class: 'list' }, (fixing === m.id || allLinks === m.id ? near : near.slice(0, 3)).map(l => linkRow(l, m.id, title, id => go('material', { id }), fixing === m.id))),
+        near.length > 3 && ![fixing, allLinks].includes(m.id) && btn(`Все связанные темы: ${near.length}`, () => { allLinks = m.id; refresh(); }, 'quiet'),
         near.some(l => l.kind === 'auto') && btn(fixing === m.id ? 'Готово' : 'Есть лишняя связь?', () => { fixing = fixing === m.id ? 0 : m.id; refresh(); }, 'quiet')],
-      h('h2', {}, 'Конспект'), AUTO[m.auto] && h('p', { class: 'small ' + (['lecture', 'demo'].includes(m.auto) ? 'soft' : 'late') }, AUTO[m.auto]), m.body ? h('article', { class: 'answer' }, render(m.body, wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
+      h('h2', {}, 'Конспект'), AUTO[m.auto] && h('p', { class: 'small ' + (['lecture', 'demo'].includes(m.auto) ? 'soft' : 'late') }, AUTO[m.auto]), m.body ? h('article', { class: 'answer' }, render(untitled(m), wiki)) : h('p', {}, 'Пока пусто. Запишите главное или загрузите презентацию: по тексту найдутся связи и соберётся тест.'),
       ai.forMaterial(m),
       h('div', { class: 'row wrap gap' }, m.mine && [btn(m.body ? 'Изменить' : 'Написать', () => go('edit', { id: m.id }), m.body ? '' : 'main'), fileButton(m),
         m.versions > 0 && btn('Вернуть прежний текст', () => ask('Вернуть прежний текст?', 'Он заменит нынешний. Вернуть нынешний после этого не получится.', 'Вернуть', async () => { await post(`/ai/materials/${m.id}/restore`); await refresh(); toast('Прежний текст вернулся'); }), 'quiet')],
@@ -1025,24 +1055,40 @@ screens.shared = {
 
 // ---------- тест ----------
 let quiz;
+/** Начатый тест переживает обновление страницы. Хранится до закрытия вкладки и только для того, кто его начал. */
+const keepQuiz = () => tab.set('quiz', JSON.stringify({ who: me.id, quiz }));
+function lostQuiz() {
+  try {
+    const old = JSON.parse(tab.get('quiz'));
+    if (old?.who !== me.id) return;
+    quiz = old.quiz;
+    if (quiz.results[quiz.n]) quiz.n++; // на этот вопрос уже ответили
+  } catch { /* испорченная запись: начнут заново */ }
+}
 async function startQuiz(what) {
-  quiz = { ...await post('/quiz', what), n: 0, results: [], what };
+  quiz = { ...await post('/quiz', what), who: me.id, n: 0, results: [], what };
+  keepQuiz();
   return go('quiz');
 }
 screens.quiz = {
   view() {
+    if (quiz?.who !== me.id) { quiz = null; lostQuiz(); }
     if (!quiz) return h('div', { class: 'stack' }, h('h1', {}, 'Тест не начат'), btn('К графу', () => go('graph', {}, true), 'main'));
     if (quiz.n >= quiz.items.length) return quizResult();
-    const q = quiz.items[quiz.n], after = h('div', { class: 'stack', role: 'status' });
+    const q = quiz.items[quiz.n], after = h('div', { class: 'stack', role: 'status' }), shownAt = Date.now();
+    let sent = false;
     const options = q.options.map((text, i) => h('button', { type: 'button', class: 'option', onclick: act(async () => {
-      if (after.childElementCount) return;
-      const r = await post(`/quiz/${quiz.id}/answer`, { n: quiz.n, choice: i });
+      if (sent || Date.now() - shownAt < 250) return; // второе касание «Дальше» не должно ответить за человека
+      sent = true;
+      options[i].classList.add('picked');
+      const r = await post(`/quiz/${quiz.id}/answer`, { n: quiz.n, choice: i }).catch(e => { sent = false; options[i].classList.remove('picked'); throw e; });
       options.forEach((o, k) => { o.setAttribute('aria-disabled', 'true'); if (k === r.right) o.classList.add('right'); else if (k === i) o.classList.add('wrong'); });
       quiz.worth = r.worth; // цена следующих вопросов могла измениться
       max.buzz(r.ok ? 'success' : 'error');
       quiz.results[quiz.n] = { ok: r.ok, id: q.material_id, title: q.title, subject: q.subject, level: r.level, points: r.points };
+      keepQuiz();
       after.append(h('strong', {}, r.ok ? r.points ? `Верно, +${rating.points(r.points)}` : 'Верно' : 'Неверно'), h('p', {}, r.quote),
-        btn(quiz.n + 1 < quiz.items.length ? 'Дальше' : 'Итог', () => { quiz.n++; show(); }, 'main'));
+        btn(quiz.n + 1 < quiz.items.length ? 'Дальше' : 'Итог', () => { quiz.n++; keepQuiz(); show(); }, 'main'));
       after.scrollIntoView({ block: 'nearest' });
     }) }, text));
     return h('div', { class: 'stack' }, h('div', { class: 'row between' }, backBtn('Выйти'), h('span', { class: 'soft' }, `${quiz.n + 1} из ${quiz.items.length}`)),
@@ -1054,7 +1100,7 @@ function quizResult() {
   const good = quiz.results.filter(r => r.ok).length;
   const earned = quiz.results.reduce((n, r) => n + (r.points || 0), 0);
   const topics = [...new Map(quiz.results.map(r => [r.id, r])).values()], gaps = topics.filter(t => t.level === 'gap');
-  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : 'Пробелов не нашлось.'),
+  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : good < quiz.items.length ? 'Есть ошибки, но в целом тема идёт хорошо. Перечитайте конспект и попробуйте ещё раз.' : 'Всё верно, пробелов нет.'),
     me.role === 'student' && me.grp && h('div', { class: 'row between wrap' }, h('span', { class: 'lab' }, earned ? `В рейтинг: +${rating.points(earned)}` : 'В этот раз без новых баллов, набранное осталось'), btn('Рейтинг', () => go('rating'))),
     h('div', { class: 'list' }, topics.map(t => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: t.id }) }, h('span', { class: 'grow' }, t.title), tag(t.level)))),
     btn('Показать на графе', () => { scope = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), gaps.length > 0 && askTeacher(gaps[0].subject), btn('Ещё раз', act(() => startQuiz(quiz.what))));
@@ -1286,6 +1332,7 @@ h('button', { type: 'button', class: 'me', id: 'navme', onclick: () => go('profi
     return;
   }
   ready = true;
+  if (history.state?.sheet) history.replaceState({ ...history.state, sheet: false }, ''); // страницу обновили при открытом окне
   if (!me) return go('welcome', {}, true);
   if (max.inMax && cfg.account && !me.account && !me.demo && me.role === 'student' && store.get('asked') !== max.userId()) {
     store.set('asked', max.userId());

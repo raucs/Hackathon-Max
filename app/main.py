@@ -1298,6 +1298,8 @@ def answer(qid: int, x: Answer, u=Depends(auth.current_user), db=Depends(get_db)
     with tx(db):
         new = db.execute("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?,?)", (qid, x.n, u["id"], q["material_id"], int(ok), now())).rowcount
         points = rating.record(db, u["id"], q, ok, now()) if new and u["role"] == "student" else 0
+        if not new:  # повтор после обрыва связи: показываем то, что засчитано
+            ok = bool(db.execute("SELECT ok FROM answers WHERE quiz_id=? AND n=?", (qid, x.n)).fetchone()["ok"])
     return {"ok": ok, "points": points, "worth": quiz_worth(db, u, items), "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
 
 
