@@ -821,7 +821,7 @@ screens.graph = {
     const view = web ? drawWeb(canvas, shown, { key: me.person + at + nodes.length, subject: onlySubject, selected: picked, filter: findTopic, layout: 'rays',
       terms: at === 'all' && many && terms.length ? [...terms.map(t => [t, cap(t)]), ...(rest ? [['', 'Остальные предметы']] : [])] : [],
       inset: () => wide.matches ? { top: 176, bottom: 20, right: 380 } : { top: seeking ? 172 : 118, bottom: panel.offsetHeight || 150, right: 0 },
-      onSelect: n => { picked = n?.id ?? null; details(n); if (n && !n.folder) view.select(n.id); }, onState: s => tools.show(s), onError: () => { webDown = true; toast('Новый вид графа не загрузился, показываем прежний'); refresh(); } }) : drawGraph(canvas, shown, { selected: picked, hue,
+      onSelect: n => { picked = n?.id ?? null; details(n); if (n && !n.folder) view.select(n.id); }, onState: s => tools.show(s), onFold: names => toast(names.length > 1 ? `Свернули прежние ветки: ${names.length}, чтобы граф читался` : `Свернули «${names[0]}», чтобы граф читался`), onError: () => { webDown = true; toast('Новый вид графа не загрузился, показываем прежний'); refresh(); } }) : drawGraph(canvas, shown, { selected: picked, hue,
       inset: () => wide.matches ? { top: 70, bottom: 20, right: 380 } : { top: 60, bottom: panel.offsetHeight || 150, right: 50 },
       mode, onSubject: s => { scope = 's:' + s; picked = null; refresh(); },
       onSelect: n => { picked = n?.id ?? null; details(n); if (n) view.select(n.id); } });
@@ -831,6 +831,7 @@ screens.graph = {
       const kinds = [['rays', 'Лучами от центра'], ['tree', 'Деревом'], ['grid', 'Сеткой']].map(([name, label]) => [name, tool(name, label, () => webView.layout(name))]);
       const act1 = { expand: tool('expand', 'Развернуть соседей', () => webView.expand()), collapse: tool('collapse', 'Свернуть', () => webView.collapse()), hide: tool('hide', 'Скрыть узел', () => webView.hide()), pin: tool('pin', 'Закрепить на месте', () => webView.pin()) };
       const again = h('button', { type: 'button', class: 'link', hidden: true, onclick: () => webView.unhide() });
+      const all = h('button', { type: 'button', class: 'link', hidden: true, onclick: () => webView.collapseAll() }, 'Свернуть всё');
       const none = h('span', { class: 'soft small', role: 'status' });
       const find = h('input', { type: 'search', placeholder: 'Фильтр по лекциям', 'aria-label': 'Фильтр по лекциям', value: findTopic, oninput: e => { findTopic = e.target.value; const n = webView.filter(findTopic); none.textContent = findTopic.trim() && !n ? 'Ничего не нашлось' : ''; } });
       const line = h('div', { class: 'seek', hidden: !seeking && !wide.matches }, find, none);
@@ -846,13 +847,13 @@ screens.graph = {
       let last = {};
       const el = h('div', { class: 'webtools' }, h('div', { class: 'groups' }, wide.matches
         ? [h('div', {}, kinds.map(k => k[1])), h('div', {}, fit, tool('center', 'В центр', () => webView.center())), h('div', {}, Object.values(act1))]
-        : h('div', {}, fit, act1.collapse, seek, tool('more', 'Ещё', more))), line, again);
+        : h('div', {}, fit, act1.collapse, seek, tool('more', 'Ещё', more)), all), line, again);
       return { el, show(s) {
         last = s;
         for (const [name, b] of kinds) b.setAttribute('aria-pressed', String(name === s.layout));
         act1.expand.disabled = !s.can; act1.collapse.disabled = !s.shut; act1.hide.disabled = act1.pin.disabled = !s.picked;
         act1.pin.setAttribute('aria-pressed', String(s.pinned));
-        again.hidden = !s.hidden; again.textContent = `Вернуть скрытое, ${s.hidden}`;
+        all.hidden = !s.many; again.hidden = !s.hidden; again.textContent = `Вернуть скрытое, ${s.hidden}`;
       } };
     }
     if (web) webView = view;
@@ -879,15 +880,15 @@ screens.graph = {
         const about = n?.subject || onlySubject, brief = n?.folder && !wide.matches, // на телефоне граф важнее подробностей
            own = n?.folder && n.folder !== 'root' ? n.own : nodes;
         const intro = !n && store.get('graphHint') !== '1' && h('div', { class: 'hint' }, h('b', {}, 'Зачем нужен граф'),
-          h('p', { class: 'small' }, 'Видно, какие темы связаны и что повторить перед зачётом. Нажмите на тему: откроются конспект, тест и связанные лекции.'),
+          h('p', { class: 'small' }, 'Кольцо у предмета показывает, сколько тем вы уже знаете. Нажмите на предмет, потом на тему: откроются конспект, тест и связанные темы других предметов.'),
           h('button', { type: 'button', class: 'link', onclick: e => { store.set('graphHint', '1'); e.target.parentElement.remove(); } }, 'Понятно'));
         const gaps = own.filter(x => x.level === 'gap'), near = about && !(brief && n.folder === 'group') ? g.bridges.filter(b => b.a === about || b.b === about).slice(0, brief ? 2 : 3) : [];
         return panel.replaceChildren(...(n?.folder && n.folder !== 'root' ? [h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'soft small' }, n.folder === 'group' ? `${n.subject}, ` : '', plural(own.length, 'тема', 'темы', 'тем'))] : []),
           intro || '', h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => own.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || (web ? 'dark' : 'none')) }), LEVEL[l])),
-          own.some(n => n.empty) && h('span', {}, h('i', { class: web ? 'dot pale' : 'dot hollow' }), 'нет конспекта'), own.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
+          own.some(n => n.empty) && h('span', {}, h('i', { class: web ? 'dot pale' : 'dot hollow' }), 'нет конспекта'), own.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас'), web && !onlySubject && !n?.subject && g.bridges.length > 0 && h('span', {}, h('i', { class: 'dash' }), 'связь предметов')),
         fromMoodle ? h('p', { class: 'small' }, fromMoodle) : '',
         !about && g.lectures?.length ? h('p', { class: 'small' }, h('b', {}, 'Конспекты по лекциям Moodle: '), g.lectures.map((x, i) => [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', onclick: () => { scope = 's:' + x.subject; picked = null; refresh(); } }, `${x.subject}, ${x.n}`)])) : '',
-        gaps.length ? h('p', {}, h('b', {}, 'Повторить: '), gaps.map(x => x.title).join(', ')) : '',
+        gaps.length ? h('p', {}, h('b', {}, 'Начните с пробелов: '), gaps.slice(0, 4).map((x, i) => [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', onclick: () => choose(x.id) }, x.title)]), gaps.length > 4 && ` и ещё ${gaps.length - 4}`) : '',
         near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === about ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), !brief && b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
         own.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add', about ? { subject: about } : {}), 'wide')
           : btn(about ? 'Тест по предмету' : 'Пройти тест', act(() => startQuiz(about ? { subject: about } : {})), 'main wide'),
@@ -899,7 +900,9 @@ screens.graph = {
         return panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, `«${c.name}»`), close), h('p', { class: 'soft small' }, 'Встречается в материалах'),
           h('div', { class: 'list' }, c.materials.map(id => h('button', { type: 'button', class: 'item', onclick: () => choose(id) }, title(id)))));
       }
-      const near = g.links.filter(l => l.a === n.id || l.b === n.id);
+      const subject = id => g.nodes.find(x => x.id === id)?.subject;
+      const far = l => subject(l.a) !== subject(l.b); // связь с другим предметом важнее соседней лекции
+      const near = g.links.filter(l => l.a === n.id || l.b === n.id).sort((a, b) => far(b) - far(a));
       panel.replaceChildren(h('div', { class: 'row between' }, h('strong', { class: 'big' }, n.title), close), h('p', { class: 'row small' }, h('span', { class: 'soft' }, n.subject), nodeTag(n)),
         h('div', { class: 'row wrap' }, btn('Открыть', () => go('material', { id: n.id }), 'main'), !n.empty && btn('Тест', act(() => startQuiz({ material_id: n.id })))),
         n.level === 'gap' ? askTeacher(n.subject) : '', // replaceChildren напечатал бы false

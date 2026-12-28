@@ -560,7 +560,7 @@ def keep_queue(db, space: str) -> None:
 def seed_notes(db, uid: int) -> None:
     ready = demo.from_moodle(db, db.execute("SELECT space FROM users WHERE id=?", (uid,)).fetchone()["space"])
     for subject, title, body in demo.NOTES:
-        if subject in ready:
+        if subject in ready and title not in demo.KEEP:
             continue
         mid = add_material(db, uid, subject, title, "note", body)
         demo.seed_answers(db, uid, mid, title)
