@@ -302,6 +302,7 @@ def clear_room(db, space: str) -> None:
     db.execute("DELETE FROM users WHERE space=?", (space,))
     for table in ("topics", "topic_off", "group_chats", "split_fixes", "split_modes"):
         db.execute(f"DELETE FROM {table} WHERE space=?", (space,))
+    planner.forget(space)
 
 
 def drop_old_rooms(db) -> None:

@@ -4,6 +4,7 @@
 Автоматическая тема хранится с source='moodle': если во время лекции в курсе найдётся тема с датой, moodle.sync её уточнит.
 """
 import json
+import threading
 import time
 
 from . import config, demo, schedule, split, topics
@@ -11,6 +12,7 @@ from .db import tx
 
 EVERY = 300  # секунд между пересчётами одной группы
 _done: dict[tuple, float] = {}
+_lock = threading.Lock()  # экран просит расписание и граф разом: второй запрос ждёт темы, а не показывает пары без них
 
 
 def group_of(kind: str) -> str:
@@ -56,8 +58,21 @@ def ready(db, grp: str) -> bool:
 
 def ensure(db, space: str, grp: str, force: bool = False) -> None:
     """Ставит темы на пары семестра. Без force не чаще раза в пять минут."""
-    if not grp or not force and time.time() - _done.get((space, grp), 0) < EVERY:
+    fresh = lambda: not force and time.time() - _done.get((space, grp), 0) < EVERY  # noqa: E731
+    if not grp or fresh() and not _lock.locked():
         return
+    with _lock:
+        if not fresh():
+            _plan(db, space, grp)
+
+
+def forget(space: str) -> None:
+    """Комнату очистили: темы нужно поставить заново сразу, а не через пять минут."""
+    for k in [k for k in _done if k[0] == space]:
+        _done.pop(k, None)
+
+
+def _plan(db, space: str, grp: str) -> None:
     _done[space, grp] = time.time()
     known = courses(db, space, grp)
     if not known:

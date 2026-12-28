@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from app import config, planner, schedule, split, topics
+from app import config, main, planner, schedule, split, topics
 from app.db import connect
 from app.moodle import course_work
 from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
@@ -107,3 +107,22 @@ def test_course_work():
     sec = lambda name, *work: {"name": name, "section": 1, "modules": [{"modname": "assign", "name": w} for w in work]}  # noqa: E731
     got = course_work([sec("Л1.1 Матрицы"), sec("П1.2 Решение систем"), sec("ЛР3 Сортировка"), sec("Лабораторные работы", "Лабораторная 1. Массивы", "Отчёт"), sec("Общее", "Практическая работа 2")])
     assert got == {"practice": ["Решение систем", "Практическая работа 2"], "lab": ["Сортировка", "Лабораторная 1. Массивы", "Отчёт"]}
+
+
+def test_new_room_shows_topics_at_once(c, term, monkeypatch):
+    """Телефон просит расписание и граф одновременно, а жюри сбрасывает комнату: пары без тем показывать нельзя."""
+    from concurrent.futures import ThreadPoolExecutor
+    term(at(0), at(7))
+    slow = split.semester
+    monkeypatch.setattr(split, "semester", lambda g: (time.sleep(.3), slow(g))[1])
+    student = demo(c)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(c.get, "/api/graph", headers=student)
+        time.sleep(.1)
+        assert shown(c, student)[day(0), "Лек", 0]
+        first.result()
+    db = connect()
+    space = db.execute("SELECT space FROM users ORDER BY id DESC LIMIT 1").fetchone()["space"]
+    main.clear_room(db, space)
+    db.close()
+    assert not any(k[0] == space for k in planner._done)
