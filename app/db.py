@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS cache(key TEXT PRIMARY KEY, value TEXT NOT NULL, at I
 
 
 def connect() -> sqlite3.Connection:
-    db = sqlite3.connect(config.DB_PATH, isolation_level=None, check_same_thread=False, timeout=10)
+    db = sqlite3.connect(config.DB_PATH, isolation_level=None, check_same_thread=False, timeout=30)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     return db
