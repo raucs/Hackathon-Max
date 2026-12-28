@@ -754,7 +754,7 @@ screens.graph = {
     const fresh = known && g.nodes.filter(n => n.kind === 'lecture' && !known.has(n.id));
     known = new Set(g.nodes.map(n => n.id));
     if (fresh?.length) toast(fresh.length > 1 ? `Добавлено тем: ${fresh.length}` : `Новая тема: ${fresh[0].title}`);
-    const fromMoodle = g.moodle && g.moodle.state !== 'ok' && (g.moodle.state === 'loading' ? 'Загружаем темы ваших курсов из Moodle…' : `Темы из Moodle не загрузились. ${g.moodle.text}`);
+    const fromMoodle = g.moodle && g.moodle.state !== 'ok' && (g.moodle.state === 'loading' ? 'Загружаем темы ваших курсов из Moodle…' : g.moodle.state === 'old' ? g.moodle.text : `Темы из Moodle не загрузились. ${g.moodle.text}`);
     const pickedNew = pickedFor !== args;
     if (pickedNew) { pickedFor = args; picked = args.id ?? null; }
     if (!g.nodes.length) return h('div', { class: 'catalog' }, h('h1', {}, 'Граф'), h('div', { class: 'empty' }, icon('graph'),

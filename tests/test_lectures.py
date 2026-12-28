@@ -157,3 +157,33 @@ def test_only_own_and_only_from_moodle(student, topic):  # noqa: F811
     plain = add(student)
     assert student.get(f"/api/materials/{plain}").json()["moodle"] is False
     assert lectures.source(connect(), 0, topic) is None and json.dumps(student.get(f"/api/lectures/{plain}").json())
+
+
+@pytest.mark.parametrize("status, word", [(503, "технические работы"), (404, "неверный адрес"), (302, "другой адрес"), (403, "не пускает"), (200, "неверный адрес")])
+def test_moodle_failure_is_named(monkeypatch, status, word):
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(status, text="<html>", headers={"location": "https://x.test/"} if status == 302 else {})))
+    monkeypatch.setattr(moodle.httpx, "post", client.post)
+    monkeypatch.setattr(config, "MOODLE_URL", "https://moodle.test")
+    with pytest.raises(moodle.MoodleError) as e:
+        moodle._post("/login/token.php", {})
+    assert word in moodle.reason(e.value)
+
+
+def test_loaded_topics_hide_the_failure(student, topic, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(config, "MOODLE_GROUP", "Г")
+    monkeypatch.setattr(moodle, "_history", {"next": 0.0, "state": "error", "text": "беда"})
+    db, uid = connect(), student.get("/api/me").json()["id"]
+    u = {"id": uid, "space": "real", "role": "student", "grp": "Г"}
+    assert main.moodle_state(db, u)["state"] == "old" and main.moodle_state(db, {**u, "id": 0})["text"] == "беда"
+
+
+def test_gateway_timeout_is_retried(monkeypatch):
+    seen = []
+
+    def answer(r):
+        seen.append(r)
+        return httpx.Response(504) if len(seen) == 1 else httpx.Response(200, json=[{"id": 1}])
+    monkeypatch.setattr(moodle.httpx, "post", httpx.Client(transport=httpx.MockTransport(answer)).post)
+    monkeypatch.setattr(config, "MOODLE_URL", "https://moodle.test")
+    monkeypatch.setattr(moodle, "_state", {"token": "t", "user": 7})
+    assert moodle.patient("core_enrol_get_users_courses") == [{"id": 1}] and len(seen) == 2

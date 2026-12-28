@@ -1055,16 +1055,19 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
                        "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
                        "day": time.strftime("%Y-%m-%d", time.gmtime(m["start_at"] + 3 * 3600)) if m["start_at"] else "",  # дата пары по Москве
                        "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
-            "links": links, "concepts": concepts, "bridges": bridges, "moodle": moodle_state(u)}
+            "links": links, "concepts": concepts, "bridges": bridges, "moodle": moodle_state(db, u)}
 
 
-def moodle_state(u) -> dict | None:
+def moodle_state(db, u) -> dict | None:
     """Что с темами из Moodle. Показываем только тем, для кого они загружаются: в демо и у чужих групп None."""
     if u["space"] != "real" or u["role"] != "student" or u["grp"] != config.MOODLE_GROUP or not config.MOODLE_GROUP:
         return None
     if not moodle.enabled():
         return {"state": "off", "text": "Moodle не подключён: на сервере не указан его адрес."}
-    return moodle.history_state()
+    s = moodle.history_state()
+    if s["state"] in ("error", "empty") and db.execute("SELECT 1 FROM moodle_copies WHERE user_id=? AND material_id IS NOT NULL LIMIT 1", (u["id"],)).fetchone():
+        return {"state": "old", "text": "Показаны темы с прошлой загрузки. " + s["text"]}
+    return s
 
 
 @app.post("/api/materials")

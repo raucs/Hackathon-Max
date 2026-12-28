@@ -41,13 +41,22 @@ def enabled() -> bool:
                 and (config.MOODLE_TOKEN or (config.VYATSU_LOGIN and config.VYATSU_PASSWORD)))
 
 
+def _code(e: Exception) -> str:
+    """Название сбоя. У ответа с ошибкой важен код: 503 это техработы, а 404 неверный адрес."""
+    if not isinstance(e, httpx.HTTPStatusError):
+        return type(e).__name__
+    log.warning("Moodle ответил кодом %s%s", e.response.status_code, f", перенаправляет на {urlsplit(e.response.headers['location']).netloc or 'другую страницу'}"
+                if e.response.headers.get("location") else "")
+    return f"http{e.response.status_code}"
+
+
 def _post(path: str, data: dict, wait: int = 60):
     try:
-        r = httpx.post(config.MOODLE_URL + path, data=data, timeout=wait)
+        r = httpx.post(config.MOODLE_URL + path, data=data, timeout=wait, headers={"User-Agent": "vyatguru"})
         r.raise_for_status()
         out = r.json()
     except (httpx.HTTPError, ValueError) as e:
-        raise MoodleError(type(e).__name__) from e
+        raise MoodleError(_code(e)) from e
     if isinstance(out, dict) and (out.get("exception") or out.get("error")):
         raise MoodleError(str(out.get("errorcode") or "отказ"))
     return out
@@ -260,8 +269,14 @@ def reason(e: Exception) -> str:
         return "Moodle ВятГУ не пускает к себе приложения: вход для них закрыт или нужен ключ доступа."
     if code in ("ConnectError", "ConnectTimeout", "ReadTimeout", "ReadError", "RemoteProtocolError", "ProxyError"):
         return "Moodle не отвечает с нашего сервера."
-    if code in ("HTTPStatusError", "JSONDecodeError"):
-        return "По адресу Moodle нет входа для приложений."
+    if code.startswith("http5") or code == "sitemaintenance":
+        return "Moodle ВятГУ сейчас не работает: сбой или технические работы. Скоро попробуем ещё раз."
+    if code in ("http401", "http403", "http429"):
+        return "Moodle ВятГУ не пускает к себе наш сервер."
+    if code.startswith("http3"):
+        return "Moodle ВятГУ переехал на другой адрес, на сервере указан старый."
+    if code == "http404" or code == "JSONDecodeError":
+        return "Moodle ответил обычной страницей вместо данных: на сервере указан неверный адрес или вход для приложений закрыт."
     return "Moodle ответил ошибкой."
 
 
@@ -269,7 +284,8 @@ def history_state() -> dict:
     return {"state": _history["state"], "text": _history["text"]}
 
 
-SLOW = ("ReadTimeout", "ConnectTimeout", "ReadError", "RemoteProtocolError")
+# 502–504: Moodle думает слишком долго, и его собственный веб-сервер отвечает ошибкой за него
+SLOW = ("ReadTimeout", "ConnectTimeout", "ReadError", "RemoteProtocolError", "http502", "http503", "http504")
 
 
 def patient(function: str, **params):
@@ -358,7 +374,7 @@ def _download(url: str) -> bytes:
                 if len(data) > extract.MAX_FILE:
                     raise ValueError("файл больше 20 МБ")
     except httpx.HTTPError as e:
-        raise MoodleError(type(e).__name__) from e
+        raise MoodleError(_code(e)) from e
     if data[:1] == b"{" and b'"errorcode"' in data[:2000]:  # отказ приходит с кодом 200
         raise MoodleError("accessexception")
     return data

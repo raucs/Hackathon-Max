@@ -1,5 +1,6 @@
 """Настройки из окружения и файла .env."""
 import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +39,8 @@ VYATSU_PASSWORD = os.getenv("VYATSU_PASSWORD", "")
 # Кто ведёт список чатов. По умолчанию владелец учётки из .env.
 ADMIN_LOGINS = {x.strip().lower() for x in (os.getenv("ADMIN_LOGINS") or VYATSU_LOGIN).split(",") if x.strip()}
 MAX_API_URL = (os.getenv("MAX_API_URL") or "https://platform-api2.max.ru").rstrip("/")
-MOODLE_URL = os.getenv("MOODLE_URL", "").rstrip("/")
+# адрес часто копируют из браузера вместе со страницей входа
+MOODLE_URL = re.sub(r"(?:/+(?:login|my))?(?:/+(?:index|token)\.php)?/*$", "", os.getenv("MOODLE_URL", "").strip().split("?")[0])
 MOODLE_TOKEN = os.getenv("MOODLE_TOKEN", "")
 MOODLE_GROUP = (os.getenv("MOODLE_GROUP") or os.getenv("VYATSU_GROUP", "")).strip()
 SCHEDULE_HOST = "https://old.vyatsu.ru"
