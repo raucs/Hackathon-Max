@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS auto_notes(
   material_id INTEGER PRIMARY KEY REFERENCES materials ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT '',
   made TEXT NOT NULL DEFAULT '', tries INTEGER NOT NULL DEFAULT 0, why TEXT NOT NULL DEFAULT '');
 """
+SHORT = 1900  # короче этого конспект лекции выходит перечнем заголовков, в демо такой не показываем
+_STUDY = re.compile(r"##.*(вопросы для самоконтроля|контрольные вопросы|литература|список источников)", re.I)
+_SERVICE = re.compile(r"\bпособи|для обсуждения|страниц", re.I)
 PAUSE = 120  # Moodle сбоит часто, но ненадолго: дольше двух минут не ждём
 _fails = 0  # неудачи подряд: чем их больше, тем дольше ждём
 
@@ -131,6 +134,12 @@ def _public(text: str, names: list[str]) -> str:
     return "\n".join(line for line in text.split("\n") if mask.hide(line) == line).strip()
 
 
+def _core(text: str) -> str:
+    """Без списков литературы, вопросов для самопроверки и отсылок к пособиям: к содержанию лекции они не относятся."""
+    parts = [p for p in re.split(r"\n(?=## )", text) if not _STUDY.match(p.strip())]
+    return "\n".join(line for line in "\n".join(parts).split("\n") if not _SERVICE.search(line)).strip()
+
+
 def lectures(db) -> list[tuple[str, str, str]]:
     """Готовые конспекты по лекциям семестра в том виде, в каком их можно показать в демо. Черновики и текст людей не берём."""
     u, out = owner(db), []
@@ -139,8 +148,8 @@ def lectures(db) -> list[tuple[str, str, str]]:
     names = [n.split()[0] for n in ai.names(db, u) if n.strip()]  # только фамилии: имя «Андрей» бывает и в лекции по истории
     subjects = {s.lower(): s for s in demo.COURSES}
     for m in db.execute("SELECT m.*" + _FROM + "AND a.kind='lecture' GROUP BY m.id ORDER BY t.ord, m.id", _who(u)).fetchall():
-        body = _public(m["body"], names) if mark(db, m) == "lecture" else ""
-        if len(body) >= 200 and _public(m["title"], names):
+        body = _core(_public(m["body"], names)) if mark(db, m) == "lecture" else ""
+        if len(body) >= SHORT and _public(m["title"], names):
             title = re.sub(r"\s(в|вв|г|гг)$", r"\g<0>.", m["title"])  # «в XIII в»: точку в конце названия срезала загрузка
             out.append((subjects.get(m["subject"].lower(), m["subject"]), title, body))
     return out

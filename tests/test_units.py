@@ -40,6 +40,32 @@ def test_quiz_answers_come_from_material():
     assert len({q["material_id"] for q in knowledge.make_quiz(ITEMS[:6], ITEMS, 6)}) == 6
 
 
+HISTORY = {"id": 900, "subject": "История", "title": "Александр Невский", "body": """## Победы
+- Боярин — представитель родовой знати, приближённый князя.
+- Погост — пункт временного нахождения князя и дружины.
+- Полюдье — ежегодный объезд земель и сбор дани князем.
+- Причина — спор вокруг принципов престолонаследия в княжеской семье.
+- Стрельцы делились на выборных (позднее — московских) и городовых людей.
+- Введён новый налог — его платили деньгами все дворы без исключения.
+- Полукруглое завершение стены собора называется закомарой.
+- В 1223 году русско-половецкое войско разгромлено на реке Калке.
+- В 1237 году войско Батыя осадило и разорило Рязань.
+- В 1240 году Александр Ярославич разбил шведов в устье Ижоры.
+- В 1242 году рыцари разбиты на льду Чудского озера.
+- Приведите примеры проявления героизма русских людей в борьбе с врагом.
+"""}
+
+
+def test_quiz_asks_dates_and_skips_scraps():
+    assert {d[0] for d in knowledge.definitions(HISTORY["body"])} == {"Боярин", "Погост", "Полюдье", "Закомара"}
+    quiz = knowledge.make_quiz([HISTORY], [HISTORY, *ITEMS], 30, 1)
+    years = [q for q in quiz if q["q"].startswith("Какой год")]
+    assert len(years) == 4 and all(set(q["options"]) == {"1223", "1237", "1240", "1242"} and q["options"][q["right"]] in q["quote"] and q["options"][q["right"]] not in q["q"] for q in years)
+    assert not any("Приведите" in q["q"] for q in quiz) and len({q["key"] for q in quiz}) == len(quiz)
+    own = [q for q in quiz if q["q"].startswith(("Что такое", "О чём речь"))]
+    assert len(own) == 4 and not any("Стек" in o for q in own for o in q["options"])  # варианты из той же темы
+
+
 def test_level():
     assert [knowledge.level(x) for x in ([], [0], [1], [1, 1, 1], [1, 1, 0, 0], [0, 0, 1, 1, 1, 1, 1, 1, 1, 1])] == \
         ["", "gap", "ok", "strong", "gap", "strong"]

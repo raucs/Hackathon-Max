@@ -129,7 +129,7 @@ def test_needs_term_and_has_own_limit(world, api, monkeypatch):  # noqa: F811
     assert "MOODLE_TERM" in autonotes.state(db)["text"] and api.sent == []
 
 
-LONG = "Стек — это структура данных, работает по принципу LIFO. " * 6 + "\nЛекцию читал Орлов П.П.\nПочта: orlov@example.org"
+LONG = "Стек — это структура данных, работает по принципу LIFO. " * 40 + "\nЛекцию читал Орлов П.П.\nПочта: orlov@example.org"
 
 
 def test_lectures_reach_demo(world, c):  # noqa: F811
@@ -198,3 +198,13 @@ def test_moodle_lectures_replace_samples(world, c):  # noqa: F811
     assert g["lectures"] == [{"subject": "Информатика", "n": 3}, {"subject": "История России", "n": 3}, {"subject": "Физика", "n": 1}]
     room = c.get("/api/me", headers=guest).json()["room"]
     assert sample.program(db, room)["История России"] == titles and sample.program(db, room)["Информатика"] == sample.COURSES["Информатика"]
+
+
+def test_weak_lectures_stay_out_of_demo(world):  # noqa: F811
+    db, uid = world
+    good = LONG + "\nТрадиции раскрываются по указанным страницам пособий.\n\n## Вопросы для самоконтроля\n\n- Что такое стек?\n\n## Литература\n- Учебник"
+    for title, text in (("Стек", good), ("Куча", "## План\n- Проводились реформы.\n" * 20)):
+        db.execute("UPDATE materials SET body=? WHERE owner_id=? AND title=?", (text, uid, title))
+        autonotes.remember(db, body(db, uid, title)["id"], "lecture", text)
+    ready = {t: b for _, t, b in autonotes.lectures(db)}
+    assert set(ready) == {"Стек"} and not any(x in ready["Стек"] for x in ("пособий", "самоконтроля", "Учебник"))
