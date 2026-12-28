@@ -84,6 +84,33 @@ HELP = [
     {"q": "Поступление, приёмная комиссия", "where": "Приёмная комиссия ВятГУ",
      "how": "Вопросы о поступлении, экзаменах и цене обучения для новых студентов.", "form": "",
      "phones": ["(8332) 74-29-29", "(8332) 64-89-89"], "source": PHONES},
+    {"q": "Оплата обучения", "where": "Отдел по расчётам с обучающимися, Московская, 36, каб. 1-110а",
+     "how": "Вопросы об оплате учёбы и задолженности по ней.", "form": "",
+     "phones": ["(8332) 32-74-74"], "source": PHONES},
+    {"q": "Не работает Moodle, кабинет или почта", "where": "Техническая поддержка, Московская, 36, каб. 4-405в",
+     "how": "По странице вуза работает с понедельника по пятницу с 8 до 20, в субботу с 8 до 16. Почта tech_support@vyatsu.ru.", "form": "",
+     "phones": ["(8332) 742-996"], "source": PHONES},
+    {"q": "Психологическая помощь", "where": "Психологическая служба ВятГУ, Ленина, 198, каб. 244",
+     "how": "О записи к психологу спросите по телефону. Если есть опасность для жизни, звоните 112.", "form": "",
+     "phones": ["(8332) 742-965"], "source": PHONES},
+    {"q": "Спортивный клуб и секции", "where": "Студенческий спортивный клуб, Орловская, 12, каб. 164",
+     "how": "О секциях и соревнованиях спросите по телефону.", "form": "",
+     "phones": ["(8332) 742-827"], "source": PHONES},
+    {"q": "Архив", "where": "Архив ВятГУ, Студенческий проезд, 9, каб. 6-103",
+     "how": "Документы бывшего ВятГГУ хранятся отдельно, туда ведёт второй телефон: Ленина, 198, каб. 15-215.",
+     "form": "из архива", "phones": ["(8332) 53-46-42", "(8332) 20-85-25"], "source": PHONES},
+    {"q": "Аспирантура", "where": "Отдел аспирантуры, докторантуры и НИРС, Московская, 36, каб. 225",
+     "how": "Вопросы об аспирантуре и научной работе студентов.", "form": "",
+     "phones": ["(8332) 742-895"], "source": PHONES},
+    {"q": "Учёба с инвалидностью или ОВЗ", "where": "Ресурсный учебно-методический центр, Московская, 36, каб. 123",
+     "how": "Есть бланк заявления об обучении по адаптированной программе.", "form": "адаптированной",
+     "phones": ["(8332) 742-587"], "source": PHONES},
+    {"q": "Международный отдел", "where": "Отдел международной деятельности, Московская, 39, каб. 2-101",
+     "how": "Иностранным студентам поможет ещё факультет международного образования, Красноармейская, 26, каб. 201.", "form": "",
+     "phones": ["(8332) 742-861"], "source": PHONES},
+    {"q": "Отдел кадров", "where": "Московская, 36, каб. 1-208 и 1-210",
+     "how": "Занимается работниками вуза. Справки студентам оформляет ОКР.", "form": "",
+     "phones": ["(8332) 74-29-15"], "source": PHONES},
 ]
 
 
@@ -130,6 +157,57 @@ def contacts(rows: list[str]) -> tuple[list[dict], list[dict]]:
                 f["phone"] = re.sub(r"^Тел\w*\.?:\s*", "", row)
             f["email"] += re.findall(r"[\w.]+@vyatsu\.ru", row)
     return buildings, faculties
+
+
+def offices(page: str) -> dict[str, list[list[str]]]:
+    """Страница «Контакты»: подразделение и его строки (должность, имя, телефоны, почта, адрес)."""
+    text = lambda x: " ".join(html.unescape(re.sub("<[^>]+>", " ", x)).split())  # noqa: E731
+    out, rows = {}, []
+    for m in re.finditer(r'<tr id="(dep|pos)_\d+".*?</tr>', page, re.S):
+        if m[1] == "dep":
+            name = re.search(r"<h4>(.*?)</h4>", m[0], re.S)
+            rows = out.setdefault(text(name[1] if name else m[0]), [])
+        else:
+            rows.append([text(x) for x in re.findall(r"<td[^>]*>(.*?)</td>", m[0], re.S)])
+    return out
+
+
+def short(place: str) -> str:
+    """«610000, г. Киров, ул. Московская, д.36, каб.: 1-305 Режим работы…» → «Московская, 36, каб. 1-305»."""
+    place = re.split(r"Режим работы|Адрес сайта", place)[0]
+    place = re.sub(r"^.*?Киров\s*,\s*", "", place)
+    place = re.sub(r"\s+,", ",", re.sub(r"\b(ул|д)\.\s*", "", place))
+    place = re.sub(r"\b(каб|ауд)[.:№\s]*", r"каб. ", place)
+    place = re.sub(r"\bкорп\.\s*", "корпус ", re.sub(r",(?=\S)", ", ", place)).replace("пр-Студенческий", "Студенческий проезд")
+    return re.sub(r"(\d)- (\d)", r"\1-\2", " ".join(place.split())).strip(" ,.")
+
+
+def phone(value: str) -> str:
+    value = re.sub(r",?\s*вн\.[\s\d:-]*|,\s*\d-\d+(?=,|$)", "", re.sub(r"\s*-\s*", "-", value))  # внутренние номера снаружи не набрать
+    value = re.sub(r"\(каф(едра)?\.?\)", "(кафедра)", re.sub(r"\(зав[^)]*\)", "(заведующий)", value))
+    value = re.sub(r"\) (?=\d)", "), ", re.sub(r"\+?[78]?\s*\(8332\)\s*", "", value))
+    return "(8332) " + re.sub(r"\+?[78]?\s*\(8332\)\s*", "", value).replace(";", ",").strip(" ,")
+
+
+def chairs(all_: dict) -> list[dict]:
+    """Кафедры с телефоном: заведующий, адрес, почта."""
+    out = []
+    for name, rows in all_.items():
+        if name.startswith("Кафедра") and rows and len(rows[0]) > 4 and rows[0][2]:
+            post, head, call, mail, place = rows[0][:5]
+            out.append({"name": name, "post": "И. о. заведующего" if re.match(r"и\.\s*о", post, re.I) else "Заведующий кафедрой", "head": "" if "подбор" in head else head,
+                        "where": short(place), "phone": phone(call), "email": sorted(set(re.findall(r"[\w.-]+@vyatsu\.ru", mail)))})
+    return out
+
+
+def dorms(all_: dict) -> list[dict]:
+    rows = next(v for k, v in all_.items() if "общежити" in k.lower())
+    return [{"n": int(m[1]), "address": short(r[4]), "phone": phone(r[2])} for r in rows if (m := re.search(r"общежитием\s*№\s*(\d+)", r[0]))]
+
+
+def bosses(all_: dict) -> dict[str, dict]:
+    """Фамилия → телефон и кабинет ректората."""
+    return {r[1]: {"phone": phone(r[2]), "email": r[3].split(",")[0].split(";")[0], "where": short(r[4])} for r in all_["Ректорат"]}
 
 
 def forms(page: str) -> list[dict]:
@@ -183,15 +261,20 @@ VICE = {"source": "https://new.vyatsu.ru/sveden/managers/", "people": [
 
 def main() -> None:
     buildings, faculties = contacts(lines(get(CONTACTS)))
+    all_ = offices(get(PHONES))
+    calls = bosses(all_)
     for f in faculties:
         if f["name"] in HEADS:
             f["post"], f["head"] = HEADS[f["name"]]
     data = {"checked": date.today().isoformat(), "help": HELP, "faculties": faculties, "buildings": buildings,
-            "forms": forms(get(FORMS)), "cabinet": CABINET, "rector": RECTOR, "vice": VICE,
-            "sources": {"contacts": CONTACTS, "forms": FORMS, "okr": OKR_CONTACTS, "heads": STRUCTURE},
+            "forms": forms(get(FORMS)), "cabinet": CABINET,
+            "chairs": chairs(all_), "dorms": dorms(all_),
+            "rector": {**RECTOR, **calls.get(RECTOR["name"], {})},
+            "vice": {**VICE, "people": [{**x, **calls.get(x["name"], {})} for x in VICE["people"]]},
+            "sources": {"contacts": CONTACTS, "forms": FORMS, "okr": OKR_CONTACTS, "heads": STRUCTURE, "phones": PHONES},
             "okr": {"name": "Отдел координации работы со студентами (ОКР)", "room": "каб. 5-108", "building": 5,
                     "phone": "(8332) 74-26-57", "email": "okr@vyatsu.ru"}}
-    assert len(buildings) > 15 and len(faculties) > 15 and len(data["forms"]) > 30, "страница ВятГУ изменилась"
+    assert len(buildings) > 15 and len(faculties) > 15 and len(data["forms"]) > 30 and len(data["chairs"]) > 30 and len(data["dorms"]) > 5, "страница ВятГУ изменилась"
     for h in HELP:
         assert not h["form"] or any(h["form"] in f["name"] for f in data["forms"]), h
     path = Path(__file__).resolve().parent.parent / "app" / "directory.json"

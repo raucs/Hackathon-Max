@@ -1281,16 +1281,31 @@ screens.directory = {
       f.head && h('p', {}, `${f.post}: ${f.head}`), h('p', {}, `Корпус ${f.building}${b ? `, ${b.address}` : ''}${f.room ? `, каб. ${f.room}` : ''}`), h('p', { class: 'row wrap gap' }, f.phone.split(/,\s*/).map(phone)),
       h('p', {}, f.email.map((m, i) => [i ? ', ' : '', h('a', { href: 'mailto:' + m }, m)])))); };
     const nothing = () => h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`));
+    const chair = x => h('details', {}, h('summary', {}, x.name), h('div', { class: 'stack' }, x.head && h('p', {}, `${x.post}: ${x.head}`), h('p', {}, x.where),
+      h('p', { class: 'row wrap gap' }, x.phone.split(/,\s*/).map(phone)), x.email.length > 0 && h('p', {}, x.email.map((m, i) => [i ? ', ' : '', h('a', { href: 'mailto:' + m }, m)]))));
+    const fold = (title, items, view) => items.length > 0 && h('details', {}, h('summary', {}, `${title} (${items.length})`), h('div', { class: 'list' }, items.map(view)));
+    let wait;
     const paint = q => {
       const words = norm(q).split(/\s+/).filter(Boolean).map(w => w.length > 5 ? w.slice(0, -2) : w), hit = (...s) => words.every(w => norm(s.join(' ')).includes(w));
-      const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, x.head || '', 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
+      const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, x.head || '', 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address)),
+        K = (d.chairs || []).filter(x => hit(x.name, x.head)), O = (d.dorms || []).filter(x => hit(`общежитие общага ${x.n}`, x.address));
       const part = (title, items, view) => items.length > 0 && h('section', {}, h('h2', {}, title), items.map(view));
       const all = [part('Что нужно сделать', H, help), part('Факультеты и институты', F, faculty),
+        q ? part('Кафедры', K, chair) : fold('Кафедры', K, chair), q ? part('Общежития', O, buildingRow) : fold('Общежития', O, buildingRow),
         q ? part('Бланки заявлений', Z, form) : h('section', {}, h('h2', {}, 'Заявления и корпуса'), h('p', {}, 'В личном кабинете откройте раздел «Документы»: там шаблоны, которые подают онлайн.'), ext('Открыть шаблоны в кабинете', d.cabinet, 'btn main wide'),
           h('details', {}, h('summary', {}, `Бланки на сайте ВятГУ (${Z.length})`), h('div', { class: 'list' }, Z.map(form)))),
         q ? part('Корпуса', B, buildingRow) : h('details', {}, h('summary', {}, `Адреса корпусов (${B.length})`), h('div', { class: 'list' }, B.map(buildingRow)))].filter(Boolean);
       out.replaceChildren(...all.flat(9).filter(Boolean));
-      if (!out.childElementCount) out.replaceChildren(nothing());
+      clearTimeout(wait);
+      if (out.childElementCount) return;
+      out.replaceChildren(nothing());
+      if (q.length > 2) wait = setTimeout(() => more(q), 400);
+    };
+    // своих записей нет: правила, ректорат и вопросы словами знает бот, показываем его готовый ответ
+    const more = async q => {
+      const r = await get('/directory/answer?q=' + encodeURIComponent(q)).catch(() => null);
+      if (!r?.text || search.value.trim() !== q) return;
+      out.replaceChildren(h('div', { class: 'stack' }, r.text.split('\n\n').map(p => h('p', { class: 'lines' }, p.split(/(\(8332\) [\d-]+)/).map((s, i) => i % 2 ? phone(s) : s))), r.links.map(x => ext(x.text, x.url))));
     };
     const buildingRow = b => h('div', { class: 'item' }, h('span', { class: 'n' }, String(b.n)), h('span', { class: 'grow' }, b.address), phone(b.phone));
     paint('');
