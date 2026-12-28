@@ -1,9 +1,8 @@
 """Темы курсовых: выбор до срока, своя тема, жребий, который можно пересчитать."""
-import hashlib
 
 import pytest
 
-from app import coursework, demo as data, queue
+from app import coursework, demo as data
 from app.db import connect
 from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
 
@@ -28,26 +27,25 @@ def test_whole_way(c, room):
     code, w = work(c, s)
     url = "/api/coursework/" + code
     ids = [x["id"] for x in w["topics"]]
-    assert w["state"] == "open" and w["entries"] == [] and w["secret"] == "" and "Расписание тренировок" not in str(w)
+    assert w["state"] == "open" and w["entries"] == [] and not {"secret", "commitment", "number"} & set(w) and "Расписание тренировок" not in str(w)
     assert c.post(url + "/wishes", json={"topics": [ids[1], ids[4]]}, headers=s).status_code == 200
     assert c.post(url + "/wishes", json={"topics": ids[:4]}, headers=s).status_code == 422
     assert c.post(url + "/wishes", json={"topics": [ids[1]]}, headers=other).status_code == 200  # другая группа того же списка
     assert c.post(url + "/wishes", json={"topics": [ids[1]]}, headers=t).status_code == 403
-    assert c.post(url + "/draw", json={"number": "7"}, headers=t).status_code == 409  # срок не вышел
+    assert c.post(url + "/draw", headers=t).status_code == 409  # срок не вышел
     assert c.post(url + "/close", headers=s).status_code == 403
     assert c.post(url + "/close", headers=t).status_code == 200
     assert c.post(url + "/wishes", json={"topics": []}, headers=s).status_code == 409
-    assert "Сначала ответьте" in c.post(url + "/draw", json={"number": "7"}, headers=t).text
+    assert "Сначала ответьте" in c.post(url + "/draw", headers=t).text
     own = next(x for x in work(c, t)[1]["topics"] if x["state"] == "wait")
     assert c.post(f"{url}/topics/{own['id']}", json={"ok": True}, headers=s).status_code == 403
     assert c.post(f"{url}/topics/{own['id']}", json={"ok": True}, headers=t).status_code == 200
-    assert c.post(url + "/draw", json={"number": "2612"}, headers=t).status_code == 200
-    assert c.post(url + "/draw", json={"number": "1"}, headers=t).status_code == 409
+    assert c.post(url + "/draw", headers=t).status_code == 200
+    assert c.post(url + "/draw", headers=t).status_code == 409
 
     w = work(c, s)[1]
-    assert hashlib.sha256(w["secret"].encode()).hexdigest() == w["commitment"]
     drawn = [e for e in w["entries"] if e["drawn_pos"]]
-    assert [e["ticket"] for e in drawn] == [e["ticket"] for e in queue.draw(drawn, w["secret"], "2612")] and len(drawn) == 5
+    assert [e["drawn_pos"] for e in drawn] == [1, 2, 3, 4, 5]
     assert drawn[0]["topic"] == ids[1]  # первому досталась его первая тема
     got = [e["topic"] for e in w["entries"] if e["topic"]]
     assert len(got) == len(set(got)) and own["id"] in got

@@ -80,7 +80,7 @@ def test_forgotten_and_empty_receptions_keep_priority(c):
     for x in (a, b):
         c.post(url + "/join", json={}, headers=x)
     c.post(url + "/close", json={}, headers=host)
-    r = c.post(url + "/draw/number", json={"number": "5"}, headers=host).json()
+    r = c.post(url + "/draw", headers=host).json()
     waiting = r["entries"][1]["name"]
     c.post(url + "/finished", json={}, headers=host)
     c.post(url + "/skip", json={}, headers=host)

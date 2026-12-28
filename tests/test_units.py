@@ -1,5 +1,4 @@
 import io
-import random
 from datetime import date
 
 import pytest
@@ -69,13 +68,11 @@ def test_index():
         {"id": "27032_1_21122026_03012027", "from": "2026-12-21", "to": "2027-01-03"}]}
 
 
-def test_draw_is_fair_and_reproducible():
+def test_draw_is_random_and_keeps_priority():
     people = [{"ticket": str(i), "prio": int(i == 7)} for i in range(8)]
-    secret, commit = queue.new_secret()
-    assert queue.commitment(secret) == commit
-    order = queue.draw(people, secret, "42")
-    assert order == queue.draw(random.sample(people, 8), secret, "42") and order[0]["ticket"] == "7"
-    first = [queue.draw(people[:4], secret, str(n))[0]["ticket"] for n in range(4000)]
+    order = queue.draw(people)
+    assert order[0]["ticket"] == "7" and sorted(e["ticket"] for e in order) == [str(i) for i in range(8)]
+    first = [queue.draw(people[:4])[0]["ticket"] for _ in range(4000)]
     assert all(850 < first.count(str(i)) < 1150 for i in range(4))
 
 

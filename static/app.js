@@ -471,7 +471,7 @@ const pulse = pulseUi({ h, btn, icon, act, get, post, go, toast, refresh, backBt
 screens.questions = pulse.screen;
 const deadlines = deadlinesUi({ h, btn, icon, act, api, get, post, go, ask, toast, refresh, backBtn, plural, when: ts => when(ts), shortGroup: g => shortGroup(g), me: () => me });
 screens.deadlines = deadlines.screen;
-const coursework = courseworkUi({ h, btn, icon, act, api, get, post, go, back: () => back(), sheet, ask, toast, refresh, backBtn, plural, when: ts => when(ts), shortGroup: g => shortGroup(g), verify: (...a) => verify(...a), me: () => me });
+const coursework = courseworkUi({ h, btn, icon, act, api, get, post, go, back: () => back(), sheet, ask, toast, refresh, backBtn, plural, when: ts => when(ts), shortGroup: g => shortGroup(g), me: () => me });
 screens.coursework = coursework.screen; screens.newCoursework = coursework.create;
 screens.rating = rating.screen;
 const alerts = alertsUi({ h, btn, icon, act, get, post, api, ask, toast, refresh, backBtn, when: ts => when(ts), toChat: text => toChat(text), me: () => me });
@@ -1069,7 +1069,7 @@ screens.receptions = {
         : h('div', { class: 'empty' }, icon('receptions'), h('p', { class: 'big' }, 'Сейчас никто не принимает'), h('p', { class: 'soft' }, 'Когда преподаватель откроет приём, он появится здесь и на экране «Сегодня».')),
       canOpen() ? btn(me.role === 'teacher' ? 'Начать приём' : 'Открыть очередь к преподавателю', act(() => startReception({})), 'main wide') : h('p', { class: 'soft' }, 'Приём открывает преподаватель или староста группы.'),
       h('h2', {}, 'Как определяется порядок'),
-      h('p', {}, 'Записываются только на защиту практик и лабораторных. Время записи не влияет: когда список закрыт, порядок решает жребий. Первыми идут те, кого не успели принять в прошлый раз. Результат можно пересчитать на своём телефоне.')];
+      h('p', {}, 'Записываются только на защиту практик и лабораторных. Время записи не влияет: когда список закрыт, порядок решает жребий. Первыми идут те, кого не успели принять в прошлый раз.')];
   },
 };
 const shortGroup = g => g.split('-').slice(0, 2).join('-');
@@ -1163,7 +1163,6 @@ screens.reception = {
             : place ? place === 1 ? big('Вы следующий', now ? `Сейчас отвечает: ${now.name}` : '') : big(String(place - 1 + (now ? 1 : 0)), `перед вами. ${now ? `Сейчас отвечает: ${now.name}` : ''}`)
               : big(now ? now.name : 'Очередь пуста', now ? 'Сейчас отвечает' : r.refusal ? 'Сейчас никто не ждёт' : 'Можно записаться');
     const work = h('input', { maxlength: 80, placeholder: 'Лабораторная 3', 'aria-label': 'Что сдаёте' });
-    const number = h('input', { inputmode: 'numeric', pattern: '[0-9]{1,18}', required: true, placeholder: 'Например, 2612', 'aria-label': 'Число' });
     const why = e => [e.grp && shortGroup(e.grp), e.unknown ? 'без учётки ВятГУ' : '', e.prio ? 'не успели в прошлый раз' : '', { 1: 'записался после жребия', 2: 'уступил место', 3: 'не подошёл' }[e.late], e.work].filter(Boolean).join(', ');
     return [h('section', { class: 'hero wait' + (mineNow ? ' go' : '') }, h('div', { class: 'top' }, h('span', { class: 'grow' }, backBtn()),
       r.state !== 'done' && round('share', 'Позвать группу', act(() => shareLink(`${r.teacher} принимает: ${r.subject}, ауд. ${r.room}, ${span(r)}`, r.link)))),
@@ -1183,30 +1182,16 @@ screens.reception = {
       r.host && r.state !== 'done' && h('section', { class: 'stack' }, h('h2', {}, 'Управление'),
         over(r) && h('p', { class: 'late' }, `Время вышло. В ${clock(r.until_at + 3600)} приём закроется сам, если его не продлить.`),
         r.state === 'signup' && (r.entries.length ? btn('Закрыть запись', act1('close'), 'main') : h('p', { class: 'soft' }, 'Закрыть запись и провести жребий можно, когда кто-нибудь запишется.')),
-        r.state === 'closed' && h('form', { class: 'stack', onsubmit: act(async () => { await post(`/receptions/${r.code}/draw/number`, { number: number.value }); number.blur(); await refresh(); }) },
-          h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Провести жребий')),
+        r.state === 'closed' && btn('Провести жребий', act1('draw'), 'main'),
         r.state === 'live' && now && [btn('Принято, следующий', act1('finished', now), 'main'), btn('Не подошёл, в конец', act1('skip', now))],
         btn('Продлить на 30 минут', act(async () => { await post(`/receptions/${r.code}/extend`); await refresh(); toast('Приём продлён'); })),
         btn('Завершить приём', () => ask('Завершить приём?', 'Кто не успел, в следующий раз пойдёт первым.', 'Завершить', async () => { await post(`/receptions/${r.code}/end`); await refresh(); }), 'quiet')),
-      ), h('div', {}, h('h2', {}, r.number ? 'Очередь' : 'Записались, по алфавиту'),
+      ), h('div', {}, h('h2', {}, r.drawn ? 'Очередь' : 'Записались, по алфавиту'),
       h('div', { class: 'list' }, r.entries.map(e => h('div', { class: 'item' + (e.state === 'done' ? ' isdone' : '') + (e.state === 'now' ? ' isnow' : '') },
-        r.number && h('span', { class: 'n' }, e.state === 'done' ? '✓' : e.state === 'now' ? '' : String(wait.indexOf(e) + 1)),
-        h('span', { class: 'grow' }, h('span', { class: 'title' }, e.name + (e.me ? ' (вы)' : '')), h('span', { class: 'soft small block' }, why(e)))))),
-      h('details', { class: 'gap' }, h('summary', {}, 'Проверить жребий'), h('div', { class: 'stack small' },
-        h('p', {}, 'Секрет загадан до записи. Его отпечаток виден с самого начала:'), h('code', { class: 'hash' }, r.commitment),
-        r.number ? [h('p', {}, `Названное число: ${r.number}. Раскрытый секрет:`), h('code', { class: 'hash' }, r.secret), btn('Пересчитать порядок', act(() => verify(r)))]
-          : h('p', { class: 'soft' }, 'После жребия секрет раскроется, и порядок можно будет пересчитать.')))))];
+        r.drawn && h('span', { class: 'n' }, e.state === 'done' ? '✓' : e.state === 'now' ? '' : String(wait.indexOf(e) + 1)),
+        h('span', { class: 'grow' }, h('span', { class: 'title' }, e.name + (e.me ? ' (вы)' : '')), h('span', { class: 'soft small block' }, why(e))))))))];
   },
 };
-const sha = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => p2(b.toString(16))).join('');
-async function verify(r, first = 'Сначала те, кого не приняли в прошлый раз.') {
-  if (!crypto.subtle) throw new ApiError(0, 'Проверка работает только по HTTPS');
-  const list = await Promise.all(r.entries.filter(e => e.drawn_pos).map(async e => ({ ...e, hash: await sha(`${r.secret}|${r.number}|${e.ticket}`) })));
-  const sorted = [...list].sort((a, b) => b.prio - a.prio || (a.hash < b.hash ? -1 : 1));
-  const ok = await sha(r.secret) === r.commitment && sorted.every((e, i) => e.drawn_pos === i + 1);
-  sheet(ok ? 'Порядок верный' : 'Порядок не сошёлся', h('p', {}, `SHA-256 от «секрет|число|номер записи», по возрастанию. ${first}`),
-    h('ol', { class: 'small' }, sorted.map(e => h('li', {}, e.name, h('code', { class: 'hash' }, `${e.ticket} → ${e.hash.slice(0, 16)}…`)))));
-}
 
 // ---------- сервисы и справочник ----------
 /** Каталог сервисов на экране «Справка». Новый сервис добавляется одной строкой: who решает, кому он виден. */

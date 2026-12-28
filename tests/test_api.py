@@ -7,7 +7,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, config, files, main, queue, schedule, split
+from app import auth, config, files, main, schedule, split
 from app.db import connect
 
 REAL_DEFENDED = split.defended
@@ -174,19 +174,18 @@ def test_honest_queue(c):
     code = c.get("/api/receptions", headers=teacher).json()[0]["code"]
     url, student = "/api/receptions/" + code, demo(c, room)
     r = c.post(url + "/join", json={"work": "Лаба"}, headers=student).json()
-    commit = r["commitment"]
-    assert r["secret"] is None and len(r["entries"]) == 4
+    assert not r["drawn"] and len(r["entries"]) == 4 and not {"secret", "commitment", "number"} & set(r)
     assert c.post(url + "/close", json={}, headers=student).status_code == 403
-    assert c.post(url + "/draw/number", json={"number": "7"}, headers=teacher).status_code == 409
+    assert c.post(url + "/draw", headers=teacher).status_code == 409
     c.post(url + "/close", json={}, headers=teacher)
-    assert c.get(url, headers=teacher).json()["secret"] is None
+    assert c.post(url + "/draw", headers=student).status_code == 403
     assert c.post(url + "/join", json={}, headers=demo(c, room)).status_code == 409
-    r = c.post(url + "/draw/number", json={"number": "7"}, headers=teacher).json()
-    assert c.post(url + "/draw/number", json={"number": "8"}, headers=teacher).status_code == 409
-    assert queue.commitment(r["secret"]) == commit
+    r = c.post(url + "/draw", headers=teacher).json()
+    assert c.post(url + "/draw", headers=teacher).status_code == 409
+    order = [e["name"] for e in r["entries"]]
+    assert r["drawn"] and order == [e["name"] for e in c.get(url, headers=student).json()["entries"]]  # порядок сразу у всех один
     assert r["entries"][0]["name"] == SECOND and r["entries"][0]["state"] == "now"  # не приняли в прошлый раз
-    again = queue.draw(r["entries"], r["secret"], r["number"])
-    assert [e["drawn_pos"] for e in again] == [1, 2, 3, 4]
+    assert [e["drawn_pos"] for e in r["entries"]] == [1, 2, 3, 4]
     late = demo(c, room)
     assert c.post(url + "/join", json={}, headers=late).json()["entries"][-1]["me"]
     assert c.post(url + "/finished", json={}, headers=late).status_code == 409
@@ -433,7 +432,7 @@ def test_one_reception_for_all_groups(c):
     assert "ИНБб-1301, ИНБб-1302" in step(three, code, "join").json()["detail"]
     step(t, code, "close")
     assert new(t, a, b, d).status_code == 409  # список закрыт, менять состав поздно
-    assert c.post(f"/api/receptions/{code}/draw/number", json={"number": "7"}, headers=t).status_code == 200
+    assert c.post(f"/api/receptions/{code}/draw", headers=t).status_code == 200
     step(t, code, "finished"), step(t, code, "end")
     left = next(e for e in c.get(f"/api/receptions/{code}", headers=t).json()["entries"] if e["state"] != "done")
     # непринятый идёт первым и в следующем приёме для всех, остальные нет

@@ -240,7 +240,6 @@ main[data-screen=graph]{max-width:none;padding:0 0 calc(var(--nav) + env(safe-ar
 .answer h3{font-size:1.1875rem;font-weight:700}
 .answer ul,.rules{margin:0;padding-left:1.25em}
 .answer .link{padding:0;display:inline}
-.hash{display:block;overflow-wrap:anywhere;font-size:.8125rem;color:var(--soft);margin-top:2px}
 
 /* приём */
 .place{margin-top:6px}

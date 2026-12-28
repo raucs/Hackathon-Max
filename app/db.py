@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS receptions(
     CHECK(state IN ('signup','closed','live','done')),
   secret TEXT NOT NULL, commitment TEXT NOT NULL, number TEXT, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS receptions_grp ON receptions(space, grp);
--- pos: место в очереди, ticket: неизменный номер записи, по нему пересчитывают жребий
+-- pos: место в очереди, ticket: случайный номер записи. ticket и secret, commitment, number у приёма остались от прежнего жребия и не читаются
 CREATE TABLE IF NOT EXISTS entries(
   id INTEGER PRIMARY KEY, reception_id INTEGER NOT NULL REFERENCES receptions ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, name TEXT NOT NULL, work TEXT NOT NULL DEFAULT '',

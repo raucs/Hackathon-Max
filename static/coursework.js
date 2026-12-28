@@ -1,5 +1,5 @@
 // Темы курсовых: выбор до срока, своя тема, жребий. Помощники приходят из app.js.
-export function courseworkUi({ h, btn, icon, act, api, get, post, go, back, sheet, ask, toast, refresh, backBtn, plural, when, shortGroup, verify, me }) {
+export function courseworkUi({ h, btn, icon, act, api, get, post, go, back, sheet, ask, toast, refresh, backBtn, plural, when, shortGroup, me }) {
   const WISHES = 3;
   const groups = w => w.groups.map(shortGroup).join(', ');
   const lines = t => t.split('\n').map(s => s.replace(/^\s*(?:\d+[.)]|[-–—•*])\s*/, '').trim()).filter(Boolean); // список копируют вместе с номерами
@@ -17,7 +17,7 @@ export function courseworkUi({ h, btn, icon, act, api, get, post, go, back, shee
         : h('p', {}, teacher ? 'Опубликуйте список тем: его увидят все выбранные группы.' : 'Преподаватель ещё не опубликовал темы.'),
       teacher && btn('Опубликовать темы', () => go('newCoursework'), 'main wide'),
       h('h2', {}, 'Как распределяются темы'),
-      h('p', {}, 'До срока студент отмечает до трёх тем по желанию или предлагает свою. Время выбора не влияет. После срока жребий ставит всех по порядку, и каждый получает первую свободную тему из своего списка. Жребий можно пересчитать самому.')];
+      h('p', {}, 'До срока студент отмечает до трёх тем по желанию или предлагает свою. Время выбора не влияет. После срока жребий ставит всех по порядку, и каждый получает первую свободную тему из своего списка.')];
   }
 
   /** Студент отмечает темы по порядку: первая отмеченная самая желанная. */
@@ -65,7 +65,6 @@ export function courseworkUi({ h, btn, icon, act, api, get, post, go, back, shee
             btn('Взять', () => ask('Взять эту тему?', `${t.title}. Поменять её потом нельзя.`, 'Взять', async () => { await post(`/coursework/${w.code}/take`, { topic: t.id }); await refresh(); toast('Тема ваша'); }, 'main')))))), propose(w)];
 
   function teacher(w) {
-    const number = h('input', { inputmode: 'numeric', pattern: '[0-9]{1,18}', required: true, placeholder: 'Например, 2612' });
     const more = h('textarea', { required: true, class: 'short', placeholder: 'Каждая с новой строки' });
     const reply = (t, ok) => act(async () => { await post(`/coursework/${w.code}/topics/${t.id}`, { ok }); await refresh(); toast(ok ? 'Тема закреплена за студентом' : 'Отказ отправлен'); });
     const asked = w.topics.filter(t => t.state === 'wait');
@@ -73,8 +72,8 @@ export function courseworkUi({ h, btn, icon, act, api, get, post, go, back, shee
       h('div', { class: 'grow' }, h('p', {}, t.title), h('p', { class: 'soft small' }, t.by), h('div', { class: 'row wrap' }, btn('Одобрить', reply(t, true), 'main'), btn('Отказать', reply(t, false))))))) ),
     w.state === 'open' && h('section', { class: 'stack tight' }, h('p', {}, `Выбрали: ${w.people_count}. Срок до ${when(w.until_at)}.`),
       btn('Закрыть выбор сейчас', () => ask('Закрыть выбор?', 'После этого студенты не смогут менять темы. Останется провести жребий.', 'Закрыть', async () => { await post(`/coursework/${w.code}/close`); await refresh(); }, 'main'), 'main')),
-    w.state === 'closed' && h('section', { class: 'stack tight' }, h('h2', {}, 'Жребий'), h('form', { class: 'stack', onsubmit: act(async () => { await post(`/coursework/${w.code}/draw`, { number: number.value }); await refresh(); toast('Темы распределены'); }) },
-      h('label', {}, 'Попросите кого-нибудь назвать число', number), h('button', { class: 'btn main' }, 'Распределить темы'))),
+    w.state === 'closed' && h('section', { class: 'stack tight' }, h('h2', {}, 'Жребий'), h('p', { class: 'soft' }, 'Случай поставит студентов по порядку, и каждый получит первую свободную тему из своего списка. Повторить жребий нельзя.'),
+      btn('Провести жребий', act(async () => { await post(`/coursework/${w.code}/draw`); await refresh(); toast('Темы распределены'); }), 'main')),
     w.state !== 'done' && btn('Продлить срок на сутки', act(async () => { await post(`/coursework/${w.code}/extend`); await refresh(); toast('Срок продлён'); })),
     h('details', {}, h('summary', {}, 'Добавить темы'), h('form', { class: 'stack', onsubmit: act(async () => { const r = await post(`/coursework/${w.code}/topics`, { topics: lines(more.value) }); await refresh(); toast(`Добавлено: ${r.added}`); }) },
       h('label', {}, 'Новые темы', more), h('button', { class: 'btn' }, 'Добавить')))];
@@ -84,21 +83,18 @@ export function courseworkUi({ h, btn, icon, act, api, get, post, go, back, shee
     h('div', { class: 'grow' }, h('p', {}, t.title), h('p', { class: 'soft small' }, t.who || (t.taken ? 'Занята' : w.state === 'done' ? 'Свободна' : t.first ? `Первой выбрали: ${t.first}` : 'Пока не выбрали'))),
     w.host && !t.taken && h('button', { type: 'button', class: 'icon', onclick: () => ask('Убрать тему?', t.title, 'Убрать', async () => { await api('DELETE', `/coursework/${w.code}/topics/${t.id}`); await refresh(); }) }, 'Убрать')))));
 
-  const proof = w => {
+  /** Кто каким оказался по жребию и что просил: видно всем, кому открыт список. */
+  const order = w => {
     const name = id => w.topics.find(t => t.id === id)?.title || 'убранная тема', drawn = w.entries.filter(e => e.drawn_pos);
-    return h('details', { class: 'gap' }, h('summary', {}, 'Проверить жребий'), h('div', { class: 'stack small' },
-      h('p', {}, 'Секрет загадан, когда темы опубликовали. Его отпечаток виден с самого начала:'), h('code', { class: 'hash' }, w.commitment),
-      w.state !== 'done' ? h('p', { class: 'soft' }, 'После жребия секрет раскроется, и порядок можно будет пересчитать.')
-        : [h('p', {}, `Названное число: ${w.number}. Раскрытый секрет:`), h('code', { class: 'hash' }, w.secret),
-          h('ol', {}, drawn.map(e => h('li', {}, `${e.name}${e.me ? ' (вы)' : ''}. Просил: ${e.wishes.map(name).join('; ')}. Тема: ${e.topic ? name(e.topic) : 'не досталась'}.`))),
-          btn('Пересчитать порядок', act(() => verify(w, 'Каждый получает первую свободную тему из своего списка.')))]));
+    return drawn.length > 0 && h('details', { class: 'gap' }, h('summary', {}, 'Порядок по жребию'),
+      h('ol', { class: 'small' }, drawn.map(e => h('li', {}, `${e.name}${e.me ? ' (вы)' : ''}. Просил: ${e.wishes.map(name).join('; ')}. Тема: ${e.topic ? name(e.topic) : 'не досталась'}.`))));
   };
 
   const screen = {
     tab: 'directory',
     load: ({ code }) => get('/coursework' + (code ? '/' + code : '')),
     view: w => h('div', { class: 'stack' }, Array.isArray(w) ? list(w) : [backBtn(), h('h1', {}, w.subject), h('p', { class: 'soft' }, `Темы курсовых, ${w.host ? groups(w) : w.teacher}`),
-      w.host ? teacher(w) : student(w), (w.host || w.state !== 'open') && topicList(w), proof(w),
+      w.host ? teacher(w) : student(w), (w.host || w.state !== 'open') && topicList(w), order(w),
       w.host && btn('Удалить список', () => ask('Удалить список тем?', 'Темы и выбор студентов исчезнут у всех.', 'Удалить', async () => { await api('DELETE', '/coursework/' + w.code); back(); }), 'quiet')]),
   };
 

@@ -17,7 +17,7 @@ def test_two_taps_at_once_accept_one_student(c):
     for x in (demo(c, room), demo(c, room), demo(c, room)):
         c.post(url + "/join", json={}, headers=x)
     c.post(url + "/close", json={}, headers=host)
-    line = c.post(url + "/draw/number", json={"number": "5"}, headers=host).json()["entries"]
+    line = c.post(url + "/draw", headers=host).json()["entries"]
     seen = {"entry": next(e["id"] for e in line if e["state"] == "now")}
     assert c.post(url + "/finished", json=seen, headers=host).status_code == 200
     # второе нажатие пришло с экрана, где отвечает ещё прежний студент

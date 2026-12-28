@@ -1307,10 +1307,6 @@ class Join(BaseModel):
     work: str = Field("", max_length=80)
 
 
-class Number(BaseModel):
-    number: str = Field(pattern=r"^\d{1,18}$")
-
-
 OVERTIME = queue.OVERTIME
 EXTRA = 30 * 60  # на столько продлевает приём одно нажатие
 FOR_GROUP = "(grp=? OR instr(grps, ','||?||',')>0)"  # приём для этой группы, своей или в числе нескольких
@@ -1325,12 +1321,11 @@ def short(grps: list[str]) -> str:
 
 
 def add_reception(db, space, host, by_teacher, grp, subgroup, teacher, subject, room, until) -> int:
-    secret, commit = queue.new_secret()
     return db.execute(
         "INSERT INTO receptions(space,code,host_id,by_teacher,grp,subgroup,teacher,subject,room,until_at,secret,commitment,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " VALUES(?,?,?,?,?,?,?,?,?,?,'','',?)",
         (space, secrets.token_urlsafe(9), host, int(by_teacher), grp, subgroup, teacher, subject, room, until,
-         secret, commit, now())).lastrowid
+         now())).lastrowid
 
 
 def expire(db, space: str) -> None:
@@ -1383,14 +1378,13 @@ def refusal(r: dict, u) -> tuple[int, str] | None:
 
 def public(db, r: dict, u) -> dict:
     entries, grps = line(db, r["id"]), groups_in(r)
-    out = {k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "until_at", "state", "grp", "subgroup",
-                             "commitment", "number")}
+    out = {k: r[k] for k in ("code", "teacher", "subject", "room", "start_at", "until_at", "state", "grp", "subgroup")}
     # до жребия порядок записи не показываем как очередь: сортируем по имени
     if r["state"] in ("signup", "closed"):
         entries.sort(key=lambda e: e["name"])
     out |= {"groups": grps, "by_teacher": bool(r["by_teacher"]), "host": r["host_id"] == u["id"], "link": link("q_" + r["code"], u["space"]),
-            "secret": r["secret"] if r["number"] else None, "refusal": (refusal(r, u) or (0, ""))[1],
-            "entries": [{"id": e["id"], "name": e["name"], "grp": e["grp"] if len(grps) > 1 else "", "work": e["work"], "ticket": e["ticket"], "prio": e["prio"],
+            "drawn": r["state"] == "live" or any(e["drawn_pos"] for e in entries), "refusal": (refusal(r, u) or (0, ""))[1],
+            "entries": [{"id": e["id"], "name": e["name"], "grp": e["grp"] if len(grps) > 1 else "", "work": e["work"], "prio": e["prio"],
                          "late": e["late"], "unknown": bool(e["unknown"]), "state": e["state"], "drawn_pos": e["drawn_pos"],
                          "me": e["user_id"] == u["id"]} for e in entries]}
     return out
@@ -1590,6 +1584,21 @@ def join(code: str, x: Join, u=Depends(auth.current_user), db=Depends(get_db)):
         return public(db, r, u)
 
 
+@app.post("/api/receptions/{code}/draw")
+def draw(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
+    with tx(db):
+        r = reception(db, code, u)
+        if r["host_id"] != u["id"]:
+            raise HTTPException(403, "Это может только тот, кто открыл приём")
+        if r["state"] != "closed":
+            raise HTTPException(409, "Жребий бывает один раз, после закрытия записи")
+        for i, e in enumerate(queue.draw(line(db, r["id"])), 1):
+            db.execute("UPDATE entries SET pos=?, drawn_pos=? WHERE id=?", (i, i, e["id"]))
+        db.execute("UPDATE receptions SET state='live' WHERE id=?", (r["id"],))
+        advance(db, r["id"])
+        return public(db, reception(db, code, u), u)
+
+
 @app.post("/api/receptions/{code}/{action}")
 def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip", "end", "extend"],
         entry: Annotated[int | None, Body(embed=True)] = None, u=Depends(auth.current_user), db=Depends(get_db)):
@@ -1647,21 +1656,6 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
         if r["state"] == "live":
             advance(db, r["id"])
         return public(db, r, u)
-
-
-@app.post("/api/receptions/{code}/draw/number")
-def draw(code: str, x: Number, u=Depends(auth.current_user), db=Depends(get_db)):
-    with tx(db):
-        r = reception(db, code, u)
-        if r["host_id"] != u["id"]:
-            raise HTTPException(403, "Это может только тот, кто открыл приём")
-        if r["state"] != "closed":
-            raise HTTPException(409, "Жребий бывает один раз, после закрытия записи")
-        for i, e in enumerate(queue.draw(line(db, r["id"]), r["secret"], x.number), 1):
-            db.execute("UPDATE entries SET pos=?, drawn_pos=? WHERE id=?", (i, i, e["id"]))
-        db.execute("UPDATE receptions SET state='live', number=? WHERE id=?", (x.number, r["id"]))
-        advance(db, r["id"])
-        return public(db, reception(db, code, u), u)
 
 
 # ---------- справочник и страница ----------

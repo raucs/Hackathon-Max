@@ -1,6 +1,6 @@
 """Темы курсовых: преподаватель публикует список и срок, студенты отмечают до трёх тем по желанию.
 
-Время выбора ни на что не влияет. Когда срок вышел, студентов расставляет тот же проверяемый жребий, что и очередь на защиту
+Время выбора ни на что не влияет. Когда срок вышел, студентов расставляет тот же жребий, что и очередь на защиту
 (`queue.py`), и каждый по порядку получает первую свободную тему из своего списка. Кому не досталось, берёт свободную сам.
 Свою тему студент предлагает преподавателю: одобренная закрепляется сразу и в жребии не участвует.
 """
@@ -18,7 +18,7 @@ from .db import connect, get_db, tx
 router = APIRouter(prefix="/api/coursework")
 WISHES = 3
 SCHEMA = """
--- state: open выбирают, done темы распределены. number: число, названное вслух после срока
+-- state: open выбирают, done темы распределены. secret, commitment, number остались от прежнего жребия и не читаются
 CREATE TABLE IF NOT EXISTS courseworks(
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, space TEXT NOT NULL, host_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
   teacher TEXT NOT NULL, subject TEXT NOT NULL, grps TEXT NOT NULL, until_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
@@ -68,10 +68,6 @@ class Title(BaseModel):
 
 class Answer(BaseModel):
     ok: bool
-
-
-class Number(BaseModel):
-    number: str = Field(pattern=r"^[0-9]{1,18}$")
 
 
 class Pick(BaseModel):
@@ -154,7 +150,7 @@ def brief(db, u, w) -> dict:
     mine = db.execute("SELECT p.*, t.title FROM coursework_people p LEFT JOIN coursework_topics t ON t.id=p.topic_id"
                       " WHERE p.work_id=? AND p.user_id=?", (w["id"], u["id"])).fetchone()
     count = lambda sql: db.execute(sql, (w["id"],)).fetchone()[0]  # noqa: E731
-    return {**{k: w[k] for k in ("code", "teacher", "subject", "until_at", "commitment", "number")}, "groups": groups_in(w), "host": w["host_id"] == u["id"],
+    return {**{k: w[k] for k in ("code", "teacher", "subject", "until_at")}, "groups": groups_in(w), "host": w["host_id"] == u["id"],
             "state": "closed" if w["state"] == "open" and w["until_at"] <= now() else w["state"],
             "topics_count": count("SELECT COUNT(*) FROM coursework_topics WHERE work_id=? AND state='ok'"),
             "people_count": count("SELECT COUNT(*) FROM coursework_people WHERE work_id=? AND (wishes<>'[]' OR topic_id IS NOT NULL)"),
@@ -193,9 +189,8 @@ def show(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
                               "taken": bool(who), "who": who["name"] if who and (done or host) else "", "me": bool(who and who["user_id"] == u["id"]),
                               "first": first.count(t["id"]) if host else 0})
     # до жребия чужой выбор студентам не показываем: угадывать, где меньше желающих, незачем
-    out["entries"] = [{"name": p["name"], "grp": p["grp"], "me": p["user_id"] == u["id"], "ticket": p["ticket"], "drawn_pos": p["pos"], "prio": 0,
+    out["entries"] = [{"name": p["name"], "grp": p["grp"], "me": p["user_id"] == u["id"], "drawn_pos": p["pos"],
                        "wishes": json.loads(p["wishes"]), "topic": p["topic_id"]} for p in people if p["pos"] or p["topic_id"]] if done else []
-    out["secret"] = w["secret"] if done else ""
     return out
 
 
@@ -226,10 +221,9 @@ def publish(x: New, u=Depends(auth.current_user), db=Depends(get_db)):
 
 
 def create(db, u, subject: str, grps: list[str], names: list[str], until: int) -> str:
-    secret, commit = queue.new_secret()
     code = secrets.token_urlsafe(6)
-    wid = db.execute("INSERT INTO courseworks(code,space,host_id,teacher,subject,grps,until_at,secret,commitment,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                     (code, u["space"], u["id"], u["name"], subject, f",{','.join(grps)},", until, secret, commit, now())).lastrowid
+    wid = db.execute("INSERT INTO courseworks(code,space,host_id,teacher,subject,grps,until_at,secret,commitment,created_at) VALUES(?,?,?,?,?,?,?,'','',?)",
+                     (code, u["space"], u["id"], u["name"], subject, f",{','.join(grps)},", until, now())).lastrowid
     db.executemany("INSERT INTO coursework_topics(work_id,title) VALUES(?,?)", [(wid, t) for t in names])
     tell(db, db.execute("SELECT * FROM courseworks WHERE id=?", (wid,)).fetchone(),
          f"Темы курсовых, {subject}. Отметьте до трёх тем до {deadline(until)}: «Справка», «Темы курсовых». Кто раньше выбрал, не важно.")
@@ -299,26 +293,26 @@ def extend(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
 
 
 @router.post("/{code}/draw")
-def draw(code: str, x: Number, u=Depends(auth.current_user), db=Depends(get_db)):
+def draw(code: str, u=Depends(auth.current_user), db=Depends(get_db)):
     with tx(db):
         w = find(db, u, code, host=True)
         if w["state"] != "open":
             raise HTTPException(409, "Темы уже распределены")
         if w["until_at"] > now():
-            raise HTTPException(409, "Сначала закройте выбор: пока он идёт, число называть нельзя")
+            raise HTTPException(409, "Сначала закройте выбор")
         waiting = db.execute("SELECT COUNT(*) FROM coursework_topics WHERE work_id=? AND state='wait'", (w["id"],)).fetchone()[0]
         if waiting:
             raise HTTPException(409, f"Сначала ответьте на темы, которые предложили студенты: {waiting}")
         rows = db.execute("SELECT * FROM coursework_people WHERE work_id=?", (w["id"],)).fetchall()
         taken = {r["topic_id"] for r in rows if r["topic_id"]}
-        people = [{"user_id": r["user_id"], "ticket": r["ticket"], "prio": 0, "wishes": json.loads(r["wishes"])} for r in rows if not r["topic_id"] and r["wishes"] != "[]"]
+        people = [{"user_id": r["user_id"], "prio": 0, "wishes": json.loads(r["wishes"])} for r in rows if not r["topic_id"] and r["wishes"] != "[]"]
         if not people and not taken:
             raise HTTPException(409, "Темы ещё никто не выбрал. Продлите срок")
-        order = queue.draw(people, w["secret"], x.number)
+        order = queue.draw(people)
         got = allocate(order, taken)
         for pos, p in enumerate(order, 1):
             db.execute("UPDATE coursework_people SET pos=?, topic_id=? WHERE work_id=? AND user_id=?", (pos, got.get(p["user_id"]), w["id"], p["user_id"]))
-        db.execute("UPDATE courseworks SET state='done', number=? WHERE id=?", (x.number, w["id"]))
+        db.execute("UPDATE courseworks SET state='done' WHERE id=?", (w["id"],))
         tell(db, w, f"Темы курсовых распределены, {w['subject']}. Посмотрите свою: «Справка», «Темы курсовых». Если темы нет, возьмите свободную.")
     return {}
 
