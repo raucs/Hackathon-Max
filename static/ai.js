@@ -8,7 +8,7 @@ export function aiUi({ h, btn, act, get, post, sheet, toast, refresh, render, st
     return new Promise(done => {
       const answer = ok => act(async () => { await post('/ai/consent', { ok }); me().ai = ok ? 'yes' : 'no'; done(ok); d.close(); });
       const d = sheet('Отправлять текст нейросети?',
-        h('p', {}, `Ответ готовит внешний сервис: ${cfg().llm}. Туда уйдёт текст конспекта или вопрос.`),
+        h('p', {}, `Ответ готовит внешний сервис: ${cfg().llm}. Туда уйдёт текст конспекта, лекции или вопрос.`),
         h('p', {}, 'Имена, логины, телефоны, почту и шифры групп мы заменяем метками, но программа может что-то пропустить. Не отправляйте личное и чужие тексты без согласия автора.'),
         h('p', {}, 'Если согласитесь, по конспектам, которые вы пишете сами, вопросы для теста будут составляться автоматически. Отказаться можно в профиле, без нейросети всё остальное работает.'),
         btn('Согласен', answer(true), 'main'), btn('Не отправлять', answer(false)));
@@ -50,9 +50,32 @@ export function aiUi({ h, btn, act, get, post, sheet, toast, refresh, render, st
     if (await wait('Составляю вопросы', `/ai/materials/${m.id}/questions`)) await startQuiz({ material_id: m.id });
   });
 
+  /** Лекция из Moodle и конспект по длинному тексту. Идёт на сервере и продолжается, если окно закрыть. */
+  const lecture = m => act(async () => {
+    if (on()) await allow(); // без согласия придёт сам текст лекции
+    const path = `/lectures/${m.id}`, line = h('p', { role: 'status' }, 'Начинаю');
+    await post(path);
+    const d = sheet(m.body ? 'Делаю конспект' : 'Беру лекцию из Moodle', line, h('p', { class: 'small soft' }, 'Большая лекция занимает несколько минут. Окно можно закрыть, конспект появится в этой теме.'));
+    let open = true;
+    d.addEventListener('close', () => { open = false; });
+    for (;;) {
+      await new Promise(done => setTimeout(done, 2000));
+      if (!open) return;
+      const s = await get(path).catch(e => { if (e.status) throw e; return { state: 'work', text: 'Нет связи, жду' }; });
+      if (!open) return;
+      line.textContent = s.text;
+      if (s.state === 'work') continue;
+      d.close();
+      await refresh();
+      return s.state === 'done' ? toast(s.text) : sheet('Не получилось', h('p', {}, s.text));
+    }
+  });
+  const LONG = 12000; // такой текст целиком в порядок не приводим, а делаем по нему конспект
+
   /** Кнопки под конспектом. Чужой материал нейросети не отправляем. */
-  const forMaterial = m => m.mine && m.body && on() && [h('h2', {}, 'Нейросеть'),
-    h('div', { class: 'row wrap' }, btn('Привести в порядок', tidy(m)), btn('Тест с новыми вопросами', questions(m)))];
+  const forMaterial = m => m.mine && !m.body && m.moodle ? h('div', { class: 'row wrap' }, btn(on() ? 'Сделать конспект из лекции Moodle' : 'Взять лекцию из Moodle', lecture(m), 'main'))
+    : m.mine && m.body && on() && [h('h2', {}, 'Нейросеть'),
+    h('div', { class: 'row wrap' }, m.body.length > LONG ? btn('Сделать конспект', lecture(m)) : btn('Привести в порядок', tidy(m)), btn('Тест с новыми вопросами', questions(m)))];
 
   const forProfile = () => on() && btn(me().ai === 'yes' ? 'Запретить отправку нейросети' : 'Разрешить нейросеть', act(async () => {
     if (me().ai !== 'yes') await allow();

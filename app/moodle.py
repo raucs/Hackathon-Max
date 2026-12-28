@@ -5,17 +5,21 @@
 
 Пока идёт лекция, раз в минуту смотрим в курс этого предмета. Тема берётся из раздела, у которого
 в названии или описании стоит дата лекции, а если такого нет, из раздела, который преподаватель
-выделил в курсе («Выделить» в меню раздела). Из курса берём только название темы, не материалы.
+выделил в курсе («Выделить» в меню раздела).
+
+Файлы лекции скачиваем, только когда студент сам попросил об этом в теме (lecture).
 """
 import html
 import logging
 import re
 import time
 from datetime import datetime
+from pathlib import PurePath
+from urllib.parse import urlsplit
 
 import httpx
 
-from . import config, schedule, topics
+from . import config, extract, schedule, topics
 from .db import connect, tx
 
 log = logging.getLogger("moodle")
@@ -299,6 +303,102 @@ def load_history() -> None:
         _history.update(next=time.time() + 600, state="empty", text="В Moodle у учётки нет курсов." if not courses else
                         "Курсы в Moodle есть, но открыть их не получилось." if failed == len(courses) else
                         "Курсы в Moodle есть, но названий тем в них не нашлось.")
+
+
+# ---------- текст лекции ----------
+MAX_FILES = 6
+_NOT_LECTURE = re.compile(r"(?i)задани|практич|лаборатор|семинар|вопрос|тест|литератур|методич|рабочая программа|\bрпд\b|\bфос\b")
+
+
+class NoLecture(Exception):
+    """Лекцию взять не вышло. Текст можно показать человеку."""
+
+
+def _download(url: str) -> bytes:
+    """Файл курса. Ключ доступа отправляем только самому Moodle."""
+    here, there = urlsplit(config.MOODLE_URL), urlsplit(url)
+    if there.scheme != "https" or there.netloc != here.netloc:
+        raise MoodleError("чужой адрес")
+    try:
+        data = b""
+        with httpx.stream("GET", url, params={**dict(httpx.QueryParams(there.query)), "token": _state["token"]}, timeout=90) as r:
+            r.raise_for_status()
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > extract.MAX_FILE:
+                    raise ValueError("файл больше 20 МБ")
+    except httpx.HTTPError as e:
+        raise MoodleError(type(e).__name__) from e
+    if data[:1] == b"{" and b'"errorcode"' in data[:2000]:  # отказ приходит с кодом 200
+        raise MoodleError("accessexception")
+    return data
+
+
+def lecture_files(sections: list[dict], item: str) -> list[tuple[str, str]]:
+    """[(имя, адрес)] файлов темы. item: «s» и номер раздела или «m» и номер материала, как в course_topics."""
+    modules = [m for s in sections for m in s.get("modules") or [] if m.get("uservisible", True)
+               and (f"s{s.get('id', s.get('section'))}" == item or f"m{m.get('id')}" == item)]
+    found = []
+    for m in modules:
+        name = _plain(m.get("name", "")).strip()
+        if item[0] == "s" and _OTHER_CODE.match(name):
+            continue
+        for f in m.get("contents") or []:
+            if f.get("type") == "file" and f.get("fileurl") and m.get("modname") in ("resource", "folder", "page", "book"):
+                file = f.get("filename") or ""
+                if m["modname"] in ("page", "book"):
+                    if not file.lower().endswith((".html", ".htm")):
+                        continue
+                    found.append((name, f"{name}.html", f["fileurl"]))
+                else:
+                    found.append((name if m["modname"] == "resource" else file, file, f["fileurl"]))
+    lectures = [x for x in found if not _NOT_LECTURE.search(x[0])] or found
+    # одну лекцию часто кладут и презентацией, и в PDF: берём один файл, причём тот, который умеем читать
+    best: dict[str, tuple[str, str]] = {}
+    for i, (_, file, url) in enumerate(lectures):
+        path = PurePath(file)
+        stem = f"{i}" if path.suffix == ".html" else path.stem.lower()
+        if stem not in best or PurePath(best[stem][0]).suffix.lower() not in extract.KINDS:
+            best[stem] = (file, url)
+    return list(best.values())
+
+
+def lecture(course: int, item: str) -> str:
+    """Текст лекции из файлов курса. NoLecture с объяснением, если взять нечего."""
+    try:
+        if not _state["token"]:
+            _login()
+        only = {"options[0][name]": "sectionid" if item[0] == "s" else "cmid", "options[0][value]": item[1:]}
+        try:
+            sections = patient("core_course_get_contents", courseid=course, **only)
+        except MoodleError as e:
+            if str(e) != "invalidtoken":
+                raise
+            sections = patient("core_course_get_contents", courseid=course, **only)  # срок ключа вышел, вошли заново
+    except (MoodleError, KeyError, TypeError) as e:
+        log.warning("тема %s курса %s не прочитана: %s", item, course, e)
+        raise NoLecture(reason(e)) from e
+    files = lecture_files(sections, item)
+    if not files:
+        raise NoLecture("В этой теме курса нет файлов лекции: только название, ссылки или видео.")
+    texts, errors = [], []
+    for name, url in files[:MAX_FILES]:
+        try:
+            data = _download(url)
+            if name.endswith(".html"):
+                text = "\n".join(x for line in _plain(re.sub(r"(?is)<(script|style)\b.*?</\1>", "", data.decode("utf-8", "replace"))).split("\n") if (x := " ".join(line.split())))
+                if len(text) < 40:
+                    raise ValueError("на странице почти нет текста")
+            else:
+                text = extract.from_file(name, data)[2]
+            texts.append(text)
+        except (MoodleError, ValueError) as e:
+            log.warning("файл курса %s не взят: %s", course, e)
+            why = (reason(e) if isinstance(e, MoodleError) else str(e)).rstrip(".")
+            errors.append(f"«{name}»: {why[:1].lower() + why[1:]}")
+    if not texts:
+        raise NoLecture("Лекция в Moodle есть, но прочитать её не вышло. " + "; ".join(errors[:3]) + ".")
+    return "\n\n".join(texts)[:extract.MAX_TEXT]
 
 
 def choices(subject: str) -> list[str]:

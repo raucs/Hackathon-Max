@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, llm, moodle, places, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, bot, chats, config, demo, extract, files, knowledge, lectures, llm, moodle, places, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -72,6 +72,7 @@ app.include_router(rating.router)
 app.include_router(alerts.router)
 app.include_router(bot.router)
 app.include_router(ai.router)
+app.include_router(lectures.router)
 app.include_router(places.router)
 login_fails = auth.Limiter(20, 600)  # вся аудитория сидит за одним адресом, поэтому порог не слишком строгий
 account_fails = auth.Limiter(10, 600)
@@ -1008,7 +1009,7 @@ def upload(files: list[UploadFile], subject: Annotated[Line, Form()],
 def get_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
     m = one_material(db, u["id"], mid)
     return {"id": mid, "title": m["title"], "subject": m["subject"], "kind": m["kind"], "body": m["body"],
-            "mine": m["owner_id"] == u["id"], "versions": len(json.loads(m["versions"])), "link": link("m_" + m["code"], u["space"]),
+            "mine": m["owner_id"] == u["id"], "moodle": m["owner_id"] == u["id"] and lectures.source(db, u["id"], mid) is not None, "versions": len(json.loads(m["versions"])), "link": link("m_" + m["code"], u["space"]),
             "file": {"name": files.note_name(m["title"]), "url": files.note_url(db, mid, u["id"])} if m["body"] else None}
 
 
