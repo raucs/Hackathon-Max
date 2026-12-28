@@ -15,12 +15,12 @@ export function ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, 
     if (d.locked) return [h('p', {}, 'Рейтинг видят студенты с привязанной учёткой ВятГУ: так в него не попадут люди из чужих групп.'), btn('Открыть профиль', () => go('profile'), 'main')];
     return [
       d.me ? h('div', {}, h('p', { class: 'score' }, String(d.me.place), h('small', {}, `-е место из ${d.total}`)),
-        h('p', { class: 'gap' }, `У вас ${points(d.me.points)}. `, d.ahead ? `До места выше не хватает ${d.ahead}.` : 'Выше никого нет.'))
+        h('p', { class: 'gap' }, `У вас ${points(d.me.points)}. `, d.ahead ? `До места выше не хватает ${plural(d.ahead, 'балла', 'баллов', 'баллов')}.` : 'Выше никого нет.'))
         : h('p', {}, 'У вас пока нет баллов. Они появятся после первого верного ответа в тесте.'),
       d.rows.length > 0 && h('div', { class: 'list' }, d.rows.map(r => row(r, d.scope))),
       h('div', { class: 'row wrap' }, btn('Пройти тест', act(() => startQuiz()), 'main'),
-        btn(d.shown ? 'Скрыть моё имя' : 'Показать моё имя', act(async () => { await post('/rating/name', { show: !d.shown }); toast(d.shown ? 'Имя скрыто' : 'Имя видно однокурсникам'); await refresh(); }))),
-      h('p', { class: 'soft small' }, d.shown ? 'Однокурсники видят ваше имя.' : 'Однокурсники видят ваши баллы без имени.', d.demo && ' Люди и их баллы в демо вымышлены.')];
+        !d.demo && btn(d.shown ? 'Скрыть моё имя' : 'Показать моё имя', act(async () => { await post('/rating/name', { show: !d.shown }); toast(d.shown ? 'Имя скрыто' : 'Имя видно однокурсникам'); await refresh(); }))),
+      h('p', { class: 'soft small' }, d.demo ? 'Люди и начальные баллы в демо вымышлены, поэтому имена видны. В настоящей группе имя появится, только если студент сам разрешит.' : d.shown ? 'Однокурсники видят ваше имя.' : 'Однокурсники видят ваши баллы без имени.')];
   }
 
   let startQuiz;

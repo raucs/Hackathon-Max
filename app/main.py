@@ -193,10 +193,20 @@ class DemoLogin(BaseModel):
     device: str = Field("", max_length=64)
 
 
+class Guest(BaseModel):
+    role: Literal["student", "elder", "teacher"] = "student"
+    init_data: str = Field("", max_length=8000)
+    device: str = Field("", max_length=64)
+
+
+def guests_welcome() -> bool:
+    return config.GUEST_LOGIN and bool(auth.test_accounts())
+
+
 @app.get("/api/config")
 def get_config():
     return {"demo": config.DEMO_MODE, "max": bool(config.BOT_TOKEN),
-            "bot": config.BOT_NAME, "account": bool(auth.accounts()), "test": bool(auth.test_accounts()),
+            "bot": config.BOT_NAME, "account": bool(auth.accounts()), "test": bool(auth.test_accounts()), "guest": guests_welcome(),
             "llm": llm.label() if llm.enabled() else "", "teacher": bool(config.TEACHER_CODE), "graph": config.GRAPH_VIEW}
 
 
@@ -250,13 +260,7 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
         limit.add(ip)
         if not pid:
             raise HTTPException(401, "Логин или пароль не подошли")
-        who = "max:" + str(max_user(x.init_data)["id"]) if x.init_data and config.BOT_TOKEN else "device:" + (x.device or secrets.token_hex(16))
-        with tx(db):
-            space = test_room(db)
-            who = auth.device_mark(who)
-            mine = seat(db, space, pid, who)
-            token = auth.new_session(db, enter_room(db, space, mine), who, pid)
-        return {"token": token, "instead": univer.person(pid)["name"] if mine != pid else ""}
+        return open_test_room(db, pid, x)
     if not auth.accounts():
         raise HTTPException(503, "Вход по цифровому аккаунту ещё не настроен на сервере")
     # с ботом учётку можно только привязать к профилю MAX: одного пароля в браузере мало
@@ -297,6 +301,28 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
         if found.get("role") == "teacher":
             db.execute("UPDATE users SET role='teacher', person=? WHERE id=?", (univer.initials(found.get("name") or ""), uid))
     return {"token": auth.new_session(db, uid)}
+
+
+def open_test_room(db, pid: str, x: Account | Guest) -> dict:
+    who = "max:" + str(max_user(x.init_data)["id"]) if x.init_data and config.BOT_TOKEN else "device:" + (x.device or secrets.token_hex(16))
+    with tx(db):
+        space = test_room(db)
+        who = auth.device_mark(who)
+        mine = seat(db, space, pid, who)
+        token = auth.new_session(db, enter_room(db, space, mine), who, pid)
+    return {"token": token, "instead": univer.person(pid)["name"] if mine != pid else ""}
+
+
+@app.post("/api/login/guest")
+def login_guest(x: Guest, request: Request, db=Depends(get_db)):
+    """Вход без пароля в ту же общую комнату, что и по тестовому логину. Администратора среди ролей нет."""
+    if not guests_welcome():
+        raise HTTPException(403, "Вход без пароля выключен")
+    ip = client_ip(request)
+    demo_logins.check(ip)
+    demo_logins.add(ip)
+    elder = next(p["id"] for p in univer.students(demo.GROUP) if univer.is_elder(p["id"], demo.GROUP))
+    return open_test_room(db, {"student": demo.STUDENT, "elder": elder, "teacher": demo.TEACHER}[x.role], x)
 
 
 @app.get("/api/demo/people")
@@ -1309,6 +1335,8 @@ def answer(qid: int, x: Answer, u=Depends(auth.current_user), db=Depends(get_db)
     with tx(db):
         new = db.execute("INSERT OR IGNORE INTO answers VALUES(?,?,?,?,?,?)", (qid, x.n, u["id"], q["material_id"], int(ok), now())).rowcount
         points = rating.record(db, u["id"], q, ok, now()) if new and u["role"] == "student" else 0
+        if not new:  # повтор после обрыва связи: показываем то, что засчитано
+            ok = bool(db.execute("SELECT ok FROM answers WHERE quiz_id=? AND n=?", (qid, x.n)).fetchone()["ok"])
     return {"ok": ok, "points": points, "worth": quiz_worth(db, u, items), "right": q["right"], "quote": q["quote"], "level": levels(db, u["id"])[q["material_id"]]}
 
 

@@ -204,7 +204,7 @@ def _concepts(bags, vec, df, n) -> list[dict]:
 
 # ---------- вопросы ----------
 _SENT = re.compile(r"(?<=[.!?])(?<!\sр\.)(?<!\sсв\.)(?<!\sим\.)\s+(?=[А-ЯЁA-Z«\"])|\n+")
-_DEF = re.compile(r"^(?P<term>[А-ЯЁA-Z][^—–.:!?]{1,58}?)\s+[—–-]\s+(?:это\s+)?(?P<text>.{20,240}?)[.;]?$")
+_DEF = re.compile(r"^(?P<term>[А-ЯЁA-Z][^—–.:!?]{1,58}?(?:\s[—–]\s[А-ЯЁ][а-яё]+(?=\s+[—–-]\s))?)\s+[—–-]\s+(?:это\s+)?(?P<text>.{20,240}?)[.;]?$")
 VAGUE = {"причина", "причины", "цель", "цели", "задача", "задачи", "итог", "итоги", "результат", "результаты", "значение", "последствие", "последствия",
          "особенность", "особенности", "основа", "основные", "пример", "примеры"}  # без уточнения «чего» вопрос о них не решить
 _YEAR = re.compile(r"(?<![\d–—-])(1\d{3}|20[0-2]\d)(?=\s?(?:г\.|год))|^(1\d{3}|20[0-2]\d)(?=\s[—–-]\s)")
@@ -346,8 +346,10 @@ def _shown(lemma: str) -> str:
 
 def _cloze(material: dict, others: list[dict], used: set[str], rng: random.Random) -> list[dict]:
     bag = terms(material["title"], material["body"])
-    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if " " not in t and not _ROMAN.fullmatch(t)][:14]
-    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if " " not in t and t not in bag and not _ROMAN.fullmatch(t)]
+    # одно слово кириллицей: латинский вариант среди русских сразу выдаёт ответ
+    plain = re.compile(r"[а-яё-]+").fullmatch
+    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if plain(t) and not _ROMAN.fullmatch(t)][:14]
+    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if plain(t) and t not in bag]
     out, taken = [], set()
     for s in sentences(material["body"]):
         if s in used or len(s) > 220 or len(s) < 45 or _CUT.search(s) or not _whole(s):
@@ -355,7 +357,8 @@ def _cloze(material: dict, others: list[dict], used: set[str], rng: random.Rando
         if _morph.parse(s.split()[0])[0].tag.mood == "impr":  # «Приведите примеры…» это задание, а не факт
             continue
         hits = [(w, _tag(w)[1]) for w in _WORD.findall(s) if _tag(w)[0] == "N"]
-        word, lemma = next(((w, l) for w, l in hits if l in key and l not in taken), ("", ""))
+        # имя посреди фразы пропускаем, если в вариантах оно вышло бы со строчной буквы
+        word, lemma = next(((w, l) for w, l in hits if l in key and l not in taken and not (w[0].isupper() and s.find(w) > 0 and _shown(l)[0].islower())), ("", ""))
         inside = {l for _, l in hits}
         wrong = [t for t in key if t != lemma and t not in inside]
         rng.shuffle(wrong)

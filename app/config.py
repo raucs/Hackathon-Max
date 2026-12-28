@@ -24,6 +24,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 BOT_NAME = os.getenv("BOT_NAME", "").lstrip("@")
 DEMO_MODE = _flag("DEMO_MODE", True)
 DEMO_CODE = os.getenv("DEMO_CODE", "")
+GUEST_LOGIN = _flag("GUEST_LOGIN", True)  # вход в общую демо-комнату кнопкой, без логина и пароля
 TEACHER_CODE = os.getenv("TEACHER_CODE", "")
 ACCOUNTS_CSV = ROOT / (os.getenv("ACCOUNTS_CSV") or "accounts.csv")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()
