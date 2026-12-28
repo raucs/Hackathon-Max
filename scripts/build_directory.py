@@ -169,6 +169,16 @@ HEADS = {
     "Колледж": ("Директор", "Вахрушева Людмила Викторовна"),
 }
 RECTOR = {"post": "Ректор ВятГУ", "name": "Пугач Валентин Николаевич", "source": "https://www.vyatsu.ru/contacts/15"}
+VICE = {"source": "https://new.vyatsu.ru/sveden/managers/", "people": [
+    {"post": "Проректор по образованию", "name": "Никулин Сергей Викторович"},
+    {"post": "Проректор по науке и инновациям", "name": "Литвинец Сергей Геннадьевич"},
+    {"post": "Проректор по молодежной политике и воспитательной деятельности", "name": "Кувалдин Юрий Иванович"},
+    {"post": "Проректор по информатизации и цифровому развитию", "name": "Седов Дмитрий Владимирович"},
+    {"post": "Проректор по международной деятельности", "name": "Фомин Сергей Валерьевич"},
+    {"post": "Проректор по стратегическому развитию и проектной деятельности", "name": "Бажин Константин Сергеевич"},
+    {"post": "Проректор по хозяйственной деятельности и комплексной безопасности образовательного процесса", "name": "Бучков Георгий Николаевич"},
+    {"post": "Проректор по управлению имущественным комплексом", "name": "Перескоков Александр Викторович"},
+]}  # список с сайта на 28.12.2026
 
 
 def main() -> None:
@@ -177,7 +187,7 @@ def main() -> None:
         if f["name"] in HEADS:
             f["post"], f["head"] = HEADS[f["name"]]
     data = {"checked": date.today().isoformat(), "help": HELP, "faculties": faculties, "buildings": buildings,
-            "forms": forms(get(FORMS)), "cabinet": CABINET, "rector": RECTOR,
+            "forms": forms(get(FORMS)), "cabinet": CABINET, "rector": RECTOR, "vice": VICE,
             "sources": {"contacts": CONTACTS, "forms": FORMS, "okr": OKR_CONTACTS, "heads": STRUCTURE},
             "okr": {"name": "Отдел координации работы со студентами (ОКР)", "room": "каб. 5-108", "building": 5,
                     "phone": "(8332) 74-26-57", "email": "okr@vyatsu.ru"}}
