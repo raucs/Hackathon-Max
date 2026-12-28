@@ -9,7 +9,7 @@ import time
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from . import ai, auth, llm, moodle
+from . import ai, auth, autonotes, llm, moodle
 from .db import connect, get_db, tx
 
 log = logging.getLogger("lectures")
@@ -68,6 +68,8 @@ def _work(uid: int, mid: int, say) -> str:
         except HTTPException as e:
             raise HTTPException(e.status_code, f"{came}Конспект не получился: {e.detail}") from e
         _swap(db, uid, mid, text, "\n\n".join(out))
+        if came:
+            autonotes.remember(db, mid, "lecture", "\n\n".join(out))
         return "Конспект готов" + (f". Лекция длинная, взяли первые {llm.MAX_PARTS * llm.PART // 1000} тысяч знаков" if len(pieces) > len(used) else ", полный текст можно вернуть")
     finally:
         db.close()

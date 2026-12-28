@@ -478,7 +478,11 @@ _NOT_LECTURE = re.compile(r"(?i)задани|практич|лаборатор|�
 
 
 class NoLecture(Exception):
-    """Лекцию взять не вышло. Текст можно показать человеку."""
+    """Лекцию взять не вышло. Текст можно показать человеку. later: сбой, позже может получиться."""
+
+    def __init__(self, text: str, later: bool = False):
+        super().__init__(text)
+        self.later = later
 
 
 def _download(url: str) -> bytes:
@@ -544,11 +548,11 @@ def lecture(course: int, item: str) -> str:
             sections = patient("core_course_get_contents", courseid=course, **only)  # срок ключа вышел, вошли заново
     except (MoodleError, KeyError, TypeError) as e:
         log.warning("тема %s курса %s не прочитана: %s", item, course, e)
-        raise NoLecture(reason(e)) from e
+        raise NoLecture(reason(e), True) from e
     files = lecture_files(sections, item)
     if not files:
         raise NoLecture("В этой теме курса нет файлов лекции: только название, ссылки или видео.")
-    texts, errors = [], []
+    texts, errors, later = [], [], False
     for name, url in files[:MAX_FILES]:
         try:
             data = _download(url)
@@ -561,10 +565,11 @@ def lecture(course: int, item: str) -> str:
             texts.append(text)
         except (MoodleError, ValueError) as e:
             log.warning("файл курса %s не взят: %s", course, e)
+            later = later or isinstance(e, MoodleError)
             why = (reason(e) if isinstance(e, MoodleError) else str(e)).rstrip(".")
             errors.append(f"«{name}»: {why[:1].lower() + why[1:]}")
     if not texts:
-        raise NoLecture("Лекция в Moodle есть, но прочитать её не вышло. " + "; ".join(errors[:3]) + ".")
+        raise NoLecture("Лекция в Moodle есть, но прочитать её не вышло. " + "; ".join(errors[:3]) + ".", later)
     return "\n\n".join(texts)[:extract.MAX_TEXT]
 
 

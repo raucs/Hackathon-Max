@@ -47,7 +47,7 @@ def request(db, u, background: bool = False):
         with tx(db):
             day = int(time.time()) - 86400
             db.execute("DELETE FROM ai_use WHERE at<?", (day,))
-            mine, common, shown = db.execute("SELECT COALESCE(SUM(user_id=?),0), COUNT(*), COALESCE(SUM(demo),0) FROM ai_use", (u["id"],)).fetchone()
+            mine, common, shown = db.execute("SELECT COALESCE(SUM(user_id=?),0), COUNT(*), COALESCE(SUM(demo),0) FROM ai_use WHERE user_id<>0", (u["id"],)).fetchone()
             if mine >= config.LLM_PER_USER:
                 raise HTTPException(429, f"За сутки можно {config.LLM_PER_USER} запросов к нейросети, вы их использовали")
             if common >= config.LLM_DAILY or demo and shown >= config.LLM_DAILY // 2:

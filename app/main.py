@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import ai, alerts, auth, bot, chats, config, coursework, deadlines, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, pulse, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, autonotes, bot, chats, config, coursework, deadlines, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, pulse, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, prepared, tx
 
 MAX_MATERIALS = 300
@@ -44,6 +44,7 @@ async def lifespan(_: FastAPI):
     coursework.init()
     pulse.init()
     deadlines.init()
+    autonotes.init()
     db = connect()
     files.sweep(db)
     close_foreign_queues(db)
@@ -51,11 +52,12 @@ async def lifespan(_: FastAPI):
         seed_chats(db, r["space"])
     db.close()
     job = asyncio.create_task(watch_moodle()) if moodle.enabled() else None
+    notes = asyncio.create_task(watch_notes()) if moodle.enabled() else None
     asyncio.get_running_loop().run_in_executor(None, split.warm, [config.MOODLE_GROUP, *univer.groups()])
     asyncio.get_running_loop().run_in_executor(None, places.warm)
     hook = asyncio.create_task(bot.keep_subscribed()) if bot.enabled() else None
     yield
-    for task in filter(None, (job, hook)):
+    for task in filter(None, (job, hook, notes)):
         task.cancel()
 
 
@@ -68,6 +70,17 @@ async def watch_moodle():
         except Exception:  # одна неудача не должна остановить проверку до перезапуска
             logging.getLogger("moodle").exception("проход не удался")
         await asyncio.sleep(60)
+
+
+async def watch_notes():
+    """Конспекты нейросетью по всем темам, если их включили командой."""
+    while True:
+        try:
+            pause = await asyncio.to_thread(autonotes.step)
+        except Exception:
+            logging.getLogger("autonotes").exception("тема не сделана")
+            pause = 60
+        await asyncio.sleep(pause)
 
 
 def plan_topics() -> None:
@@ -1115,7 +1128,7 @@ def upload(files: list[UploadFile], subject: Annotated[Line, Form()],
 @app.get("/api/materials/{mid}")
 def get_material(mid: int, u=Depends(auth.current_user), db=Depends(get_db)):
     m = one_material(db, u["id"], mid)
-    return {"id": mid, "title": m["title"], "subject": m["subject"], "kind": m["kind"], "body": m["body"],
+    return {"id": mid, "title": m["title"], "subject": m["subject"], "kind": m["kind"], "body": m["body"], "auto": autonotes.mark(db, m),
             "mine": m["owner_id"] == u["id"], "moodle": m["owner_id"] == u["id"] and lectures.source(db, u["id"], mid) is not None, "versions": len(json.loads(m["versions"])), "link": link("m_" + m["code"], u["space"]),
             "file": {"name": files.note_name(m["title"]), "url": files.note_url(db, mid, u["id"])} if m["body"] else None}
 
@@ -1128,7 +1141,8 @@ def export_material(mid: int, uid: int, until: int, sign: str, db=Depends(get_db
     m = one_material(db, uid, mid)
     if not m["body"]:
         raise HTTPException(404, "Конспект пока пустой")
-    return Response(files.note_text(m["title"], m["subject"], m["body"]), media_type="application/octet-stream",
+    draft = "Черновик нейросети по названию темы, без лекции. Сверьте с учебником.\n\n" if autonotes.mark(db, m) in ("title", "edited") else ""
+    return Response(files.note_text(m["title"], m["subject"], draft + m["body"]), media_type="application/octet-stream",
                     headers={"Content-Disposition": f"attachment; filename*=utf-8''{quote(files.note_name(m['title']))}"})
 
 

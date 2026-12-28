@@ -34,6 +34,7 @@ LLM_KEY = os.getenv("LLM_KEY", "").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
 LLM_PER_USER = int(os.getenv("LLM_PER_USER") or 40)
 LLM_DAILY = int(os.getenv("LLM_DAILY") or 600)
+LLM_NOTES_DAILY = int(os.getenv("LLM_NOTES_DAILY") or 600)  # отдельный запас для конспектов по всем темам
 VYATSU_LOGIN = os.getenv("VYATSU_LOGIN", "").strip()
 VYATSU_PASSWORD = os.getenv("VYATSU_PASSWORD", "")
 # Кто ведёт список чатов. По умолчанию владелец учётки из .env.
