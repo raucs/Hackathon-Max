@@ -1,4 +1,4 @@
-"""Рейтинг по тестам: место студента в своей группе и на факультете.
+"""Рейтинг по тестам: место студента в своей группе и на потоке.
 
 Вопросы у всех разные, потому что строятся по личным конспектам, поэтому сравниваем не тесты, а баллы.
 Балл даёт верный ответ на вопрос, который человек видит впервые. Повторы баллов не дают, а потолок на тему
@@ -28,25 +28,6 @@ CREATE INDEX IF NOT EXISTS rating_at ON rating(user_id, at);
 -- кто разрешил показывать своё имя однокурсникам
 CREATE TABLE IF NOT EXISTS rating_names(user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE);
 """
-# Буквы шифра и факультет, по странице расписания ВятГУ на 26.12.2026.
-# ЛВб нет намеренно: такой шифр есть сразу у двух факультетов.
-FACULTIES = {
-    "Факультет автоматики и вычислительной техники": "ИВТб ИКТб ИНБб УТб ИНБс",
-    "Факультет компьютерных и физико-математических наук": "МКб ПМИб ФИб",
-    "Институт биологии и биотехнологии": "Бб БТб",
-    "Институт химии и экологии": "ГГб ЛДб ХМб ХТб",
-    "Факультет истории, политических наук и культурологии": "ИСб ОРМб СЦб",
-    "Факультет русского языка, литературы и медиакоммуникаций": "ЖКб РСОб ФЛб",
-    "Факультет менеджмента и сервиса": "ГМб ИНб МНб ТРб УПб",
-    "Факультет экономики и финансов": "БИб ЭКНб ЭБс",
-    "Факультет педагогики и психологии": "ПЛб СДОб",
-    "Факультет строительства и архитектуры": "СТб ТБб ГСб",
-    "Факультет технологий, инжиниринга и дизайна": "МЛб МСб МТб ТХОб Дб ПТКс",
-    "Факультет физической культуры и спорта": "ФКб АФКб",
-    "Электротехнический факультет": "МРб ТиТб ЭиЭб",
-    "Юридический институт": "ЮРб ПНБс ТАДс",
-}
-_BY_CODE = {code: name for name, codes in FACULTIES.items() for code in codes.split()}
 # Баллы вымышленных студентов демо. У остальных людей эмулятора число выводится из номера.
 DEMO = {"s101": 24, "s102": 33, "s103": 21, "s104": 41, "s105": 17, "s106": 29, "s107": 26, "s108": 9}
 
@@ -63,8 +44,10 @@ def init() -> None:
     db.close()
 
 
-def faculty(grp: str) -> str:
-    return _BY_CODE.get(grp.split("-")[0], "")
+def stream(grp: str) -> str:
+    """Поток: группы одного направления и курса. ИВТб-1301-06-00 и ИВТб-1303-06-00 дают «ИВТб, 1 курс»."""
+    m = re.match(r"([А-ЯЁа-яё]+)-(\d)", grp)
+    return f"{m[1]}, {m[2]} курс" if m else grp
 
 
 def season(at: float) -> tuple[int, str]:
@@ -95,10 +78,10 @@ def record(db, uid: int, q: dict, ok: bool, at: int) -> int:
 
 
 def people(db, u, scope: str) -> list[dict]:
-    """Студенты группы или факультета и их баллы за семестр."""
+    """Студенты группы или потока и их баллы за семестр."""
     real = u["space"] == "real"
-    home = faculty(u["grp"])
-    inside = (lambda g: g == u["grp"]) if scope == "group" else (lambda g: bool(home) and faculty(g) == home)
+    home = stream(u["grp"])
+    inside = (lambda g: g == u["grp"]) if scope == "group" else (lambda g: stream(g) == home)
     rows = [dict(r) for r in db.execute(
         "SELECT u.id, u.name, u.grp, u.person, u.account, EXISTS(SELECT 1 FROM rating_names n WHERE n.user_id=u.id) named,"
         " (SELECT COALESCE(SUM(points),0) FROM rating r WHERE r.user_id=u.id AND r.at>=?) points"
@@ -121,12 +104,12 @@ def people(db, u, scope: str) -> list[dict]:
 
 
 @router.get("/rating")
-def rating(scope: str = Query("group", pattern="^(group|faculty)$"), u=Depends(auth.current_user), db=Depends(get_db)):
+def rating(scope: str = Query("group", pattern="^(group|stream)$"), u=Depends(auth.current_user), db=Depends(get_db)):
     if u["role"] != "student" or chats.only_admin(u):
         raise HTTPException(403, "Рейтинг видят только студенты")
     if not u["grp"]:
         raise HTTPException(409, "Сначала выберите группу")
-    out = {"scope": scope, "grp": u["grp"], "faculty": faculty(u["grp"]), "season": season(time.time())[1], "demo": u["space"] != "real",
+    out = {"scope": scope, "grp": u["grp"], "stream": stream(u["grp"]), "season": season(time.time())[1], "demo": u["space"] != "real",
            "per_topic": PER_TOPIC, "per_day": PER_DAY, "locked": not chats.confirmed(u), "rows": [], "total": 0, "me": None,
            "shown": bool(db.execute("SELECT 1 FROM rating_names WHERE user_id=?", (u["id"],)).fetchone())}
     if out["locked"]:

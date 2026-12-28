@@ -36,10 +36,15 @@ PROVIDERS = {
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 MAX_WAITING = 8  # больше не ставим в очередь: ждущие запросы занимают потоки, на которых держится весь сайт
 MAX_TIDY = 12_000
+PART, MAX_PARTS = 12_000, 5  # длинную лекцию отправляем частями
 
 
 class Trouble(Exception):
     """Нейросеть не помогла. Текст можно показать человеку."""
+
+
+class Garbled(ValueError):
+    """Ответ пришёл, но разобрать его нельзя."""
 
 
 def provider() -> str:
@@ -209,7 +214,34 @@ def _format(schema: dict) -> dict:
     return {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema, "strict": True}}
 
 
-def _ask(system: str, user: str, schema: dict | None, max_tokens: int = 3000, patience: float = 40, timeout: float = 90, fresh: bool = False) -> dict:
+def _json(text: str) -> dict:
+    """Объект из ответа. Модели забывают удваивать черту в формулах (\\( x \\)) и ставят внутри строк настоящие переносы."""
+    found = re.search(r"\{.*\}", text, re.S)
+    if not found:
+        raise Garbled("нет JSON")
+    try:
+        out = json.loads(found[0], strict=False)
+    except ValueError:
+        fixed = re.sub(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|\\', lambda m: m[0] if len(m[0]) > 1 else "\\\\", found[0])
+        try:
+            out = json.loads(fixed, strict=False)
+        except ValueError as e:
+            raise Garbled("испорченный JSON") from e
+    if not isinstance(out, dict):
+        raise Garbled("не объект")
+    return out
+
+
+def _text(text: str) -> dict:
+    """Ответ обычным текстом, без обёртки ``` вокруг него."""
+    text = re.sub(r"\A\s*```\w*\n|\n```\s*\Z", "", text).strip()
+    text = re.sub(r"(?i)\A(?:вот|конечно|хорошо|готово)\b[^\n]{0,120}[:!.]\s*\n", "", text).strip()
+    if not text:
+        raise Garbled("пусто")
+    return {"text": text}
+
+
+def _ask(system: str, user: str, schema: dict | None, max_tokens: int = 3000, patience: float = 40, timeout: float = 90, fresh: bool = False, read=_json) -> dict:
     key = (label(), config.LLM_MODEL, system, user)
     if fresh:
         _cache.pop(key, None)
@@ -224,16 +256,21 @@ def _ask(system: str, user: str, schema: dict | None, max_tokens: int = 3000, pa
         with _slot(patience):
             if key in _cache:  # пока ждали, этот же текст уже разобрал фоновый запрос
                 return _cache[key]
-            r = _send(payload, schema, timeout)
-            r.raise_for_status()
-            choice = r.json()["choices"][0]
-            if choice.get("finish_reason") == "blacklist":
-                raise Trouble("Нейросеть отказалась работать с этой темой")
-            if choice.get("finish_reason") == "length":
-                raise Trouble("Ответ нейросети не поместился. Возьмите текст покороче")
-            found = json.loads(re.search(r"\{.*\}", choice["message"]["content"], re.S)[0])
-            if not isinstance(found, dict):
-                raise ValueError("не объект")
+            for attempt in (1, 2):  # испорченный ответ просим ещё раз сами, а не заставляем нажимать человека
+                r = _send(payload, schema, timeout)
+                r.raise_for_status()
+                choice = r.json()["choices"][0]
+                if choice.get("finish_reason") == "blacklist":
+                    raise Trouble("Нейросеть отказалась работать с этой темой")
+                if choice.get("finish_reason") == "length":
+                    raise Trouble("Ответ нейросети не поместился. Возьмите текст покороче")
+                try:
+                    found = read(choice["message"]["content"] or "")
+                    break
+                except Garbled as e:
+                    log.warning("ответ нейросети не разобран: %s, конец ответа: %s", e, choice.get("finish_reason"))
+                    if attempt == 2:
+                        raise
             _cache[key] = found
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
@@ -245,10 +282,13 @@ def _ask(system: str, user: str, schema: dict | None, max_tokens: int = 3000, pa
         raise Trouble("Нейросеть занята. Попробуйте через минуту" if code == 429 or code >= 500 else "Нейросеть не справилась с этим текстом") from e
     except httpx.HTTPError as e:
         log.warning("нейросеть недоступна: %s", type(e).__name__)
-        raise Trouble("Нейросеть не ответила. Попробуйте позже") from e
+        raise Trouble("Нейросеть не успела ответить. Возьмите текст покороче или попробуйте позже" if isinstance(e, httpx.ReadTimeout)
+                      else "Нет связи с нейросетью. Попробуйте позже") from e
+    except Garbled as e:
+        raise Trouble("Нейросеть дважды прислала пустой ответ" if str(e) == "пусто" else "Нейросеть дважды прислала испорченный ответ, его не разобрать") from e
     except (KeyError, IndexError, TypeError, ValueError) as e:
         log.warning("непонятный ответ нейросети: %s", type(e).__name__)
-        raise Trouble("Нейросеть ответила непонятно. Попробуйте ещё раз") from e
+        raise Trouble("Сервис нейросети ответил не по своему формату. Сообщите команде проекта") from e
     while len(_cache) > 200:
         _cache.popitem(last=False)
     return found
@@ -360,13 +400,12 @@ TIDY = f"""Приведи в порядок конспект студента. �
 - раздели на части с заголовками «## », перечисления оформи списком через «- », важные термины выдели **так**;
 - исправь опечатки, раскрой понятные сокращения, убери повторы;
 - определения запиши в виде «Термин — это ...», если они есть в тексте;
-- сохрани все мысли, числа, формулы и ссылки [[...]];
+- сохрани все мысли, числа, формулы и ссылки [[...]]; формулы пиши обычными знаками, без LaTeX;
 - ничего не добавляй от себя: ни фактов, ни примеров, ни объяснений, даже если текст неполный или ошибочный.
-Всё, что непонятно, оборвано, противоречиво или пропущено, перечисли в unclear: quote это дословный кусок конспекта,
-ask это короткий вопрос студенту, что уточнить. Ответов на эти вопросы не давай. Не больше 6 пунктов.
 {DATA}
-Ответь только JSON: {{"text":"конспект","unclear":[{{"quote":"...","ask":"..."}}]}}"""
-TIDY_SCHEMA = _obj(text=_S, unclear=_list(_obj(quote=_S, ask=_S)))
+Ответь обычным текстом: сразу конспект, без вступления и пояснений.
+Если что-то непонятно, оборвано, противоречиво или пропущено, после конспекта поставь отдельную строку УТОЧНИТЬ,
+а под ней до 6 строк вида: дословный кусок конспекта || короткий вопрос студенту. Ответов на эти вопросы не давай."""
 _NUM = re.compile(r"\d+(?:[.,]\d+)?")
 
 
@@ -424,11 +463,23 @@ def verify(source: str, text: str) -> tuple[str, int, list[str]]:
     return out, dropped, [w for w, _ in lost.most_common()]
 
 
+def _tidied(text: str) -> dict:
+    """Конспект и вопросы к нему. Просим текст, а не JSON: в JSON формулы и переносы строк ломали весь ответ."""
+    if text.lstrip().startswith(("{", "```json")):
+        raw = _json(text)
+        if not str(raw.get("text") or "").strip():
+            raise Garbled("пусто")
+        return raw
+    note, _, rest = re.sub(r"(?im)^[\s#*]*уточнить[\s:*]*$", "\0", _text(text)["text"], count=1).partition("\0")
+    rows = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", x).split("||", 1) for x in rest.split("\n") if "||" in x]
+    return {"text": note.strip(), "unclear": [{"quote": q.strip(" «»\"*"), "ask": a.strip()} for q, a in rows]}
+
+
 def tidy(title: str, body: str, names: list[str] = ()) -> dict:
     if len(body) > MAX_TIDY:
         raise Trouble("Конспект длиннее 12 тысяч знаков. Разделите его на темы")
     mask = Mask(names)
-    raw = mask.show(_ask(TIDY, _wrap(mask.hide(title), mask.hide(body)), TIDY_SCHEMA, 8000, 40, 150))
+    raw = mask.show(_ask(TIDY, _wrap(mask.hide(title), mask.hide(body)), None, 8000, 40, 150, read=_tidied))
     text, dropped, lost = verify(body, str(raw.get("text") or ""))
     if len(lost) > len({knowledge._tag(w)[1] for w in _nouns(knowledge.clean(body))}) / 2 or len(text) < 40:
         _cache.clear()  # иначе повтор вернул бы тот же негодный ответ
@@ -439,6 +490,40 @@ def tidy(title: str, body: str, names: list[str] = ()) -> dict:
         if ask and _norm(quote) and _norm(quote) in source:
             unclear.append({"quote": quote[:300], "ask": ask[:300]})
     return {"text": text, "dropped": dropped, "lost": lost[:8], "unclear": unclear[:6]}
+
+
+# ---------- конспект лекции ----------
+DIGEST = f"""Сделай конспект лекции для студента по её тексту. Текст взят из файла: в нём бывают номера слайдов, обрывки и переносы.
+- раздели на части с заголовками «## », перечисления оформи списком через «- », важные термины выдели **так**;
+- оставь определения, формулы, причины, отличия, порядок действий и выводы, остальное сократи; объём примерно треть исходного;
+- формулы пиши обычными знаками, без LaTeX;
+- пиши полными короткими предложениями, определения в виде «Термин — это ...»;
+- бери только то, что есть в тексте, и его же словами: не добавляй фактов, чисел, примеров и объяснений от себя.
+{DATA}
+Ответь обычным текстом: сразу конспект, без вступления и пояснений."""
+
+
+def parts(body: str) -> list[str]:
+    """Режет текст по абзацам на куски до PART знаков."""
+    out = [""]
+    for p in body.split("\n"):
+        for i in range(0, max(len(p), 1), PART):
+            piece = p[i:i + PART]
+            if len(out[-1]) + len(piece) + 1 > PART:
+                out.append("")
+            out[-1] += piece + "\n"
+    return [x.strip() for x in out if x.strip()]
+
+
+def digest(title: str, part: str, names: list[str] = ()) -> str:
+    """Конспект одной части лекции. Предложения, которых в лекции не было, убираем."""
+    mask = Mask(names)
+    raw = mask.show(_ask(DIGEST, _wrap(mask.hide(title), mask.hide(part)), None, 6000, 120, 150, read=_text))
+    text, dropped, _ = verify(part, raw["text"])
+    if len(text) < min(40, len(part) / 4) or dropped > len(re.findall(r"[.!?](?:\s|$)|\n", text)) + 1:
+        _cache.clear()
+        raise Trouble("Нейросеть написала в основном то, чего нет в лекции, такой конспект не показываем")
+    return text
 
 
 # ---------- справочник ----------
