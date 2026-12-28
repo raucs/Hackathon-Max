@@ -28,9 +28,11 @@ STOP = set("""пример случай вид тип часть раз числ
 порядок отношение соответствие качество сторона конец начало момент том который каждый данный другой такой весь
 различный общий основной новый большой малый первый второй третий следующий последний должный возможный нужный
 простой сложный важный также область объект элемент действие процесс состояние точка единица шаг ход этап
+млн млрд тыс руб процент век январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь весна лето осень зима
 друг рис табл см др пр the and for with from this that are""".split())
 _FIXED = {"данные": "данные", "данных": "данные", "данным": "данные", "данными": "данные"}
 
+_ROMAN = re.compile(r"[ivxlc]+")
 LINK_MIN = 0.07
 LINKS_PER_NODE = 5
 
@@ -92,7 +94,7 @@ def terms(title: str, text: str) -> dict[str, float]:
             prev = ("", "")
             for w in _WORD.findall(line):
                 pos, lemma = _tag(w)
-                if pos == "N" and lemma not in STOP:
+                if pos == "N" and lemma not in STOP and not _ROMAN.fullmatch(lemma):  # «XIII» и «млн» темы не связывают
                     out[lemma] += weight
                     if prev[0] == "A" and prev[1] not in STOP:
                         out[_phrase(prev[1], lemma)] += weight * 1.5
@@ -201,8 +203,11 @@ def _concepts(bags, vec, df, n) -> list[dict]:
 
 
 # ---------- вопросы ----------
-_SENT = re.compile(r"(?<=[.!?])\s+(?=[А-ЯЁA-Z«\"])|\n+")
+_SENT = re.compile(r"(?<=[.!?])(?<!\sр\.)(?<!\sсв\.)(?<!\sим\.)\s+(?=[А-ЯЁA-Z«\"])|\n+")
 _DEF = re.compile(r"^(?P<term>[А-ЯЁA-Z][^—–.:!?]{1,58}?)\s+[—–-]\s+(?:это\s+)?(?P<text>.{20,240}?)[.;]?$")
+VAGUE = {"причина", "причины", "цель", "цели", "задача", "задачи", "итог", "итоги", "результат", "результаты", "значение", "последствие", "последствия",
+         "особенность", "особенности", "основа", "основные", "пример", "примеры"}  # без уточнения «чего» вопрос о них не решить
+_YEAR = re.compile(r"(?<![\d–—-])(1\d{3}|20[0-2]\d)(?=\s?(?:г\.|год))|^(1\d{3}|20[0-2]\d)(?=\s[—–-]\s)")
 _CALLED = re.compile(r"^(?P<text>[А-ЯЁ].{15,200}?)\s+назыв(?:ается|аются|ают)\s+(?P<term>[^,.;:]{3,50})[.;]?$")
 
 
@@ -215,6 +220,46 @@ def sentences(text: str) -> list[str]:
     return [s for s in out if 25 <= len(s) <= 300]
 
 
+# «…во главе с Д.», «…; в 1981 г.»: предложение разрезано на сокращении, вопрос по нему не понять
+_CUT = re.compile(r"(\s[А-ЯЁ]\.|[;,]\s+в\s+\d{4}\s+г\.|[:?])$")
+
+
+def _whole(text: str) -> bool:
+    """Скобки и кавычки закрыты: иначе тире стояло внутри них и получился обрывок."""
+    return text.count("(") == text.count(")") and text.count("«") == text.count("»")
+
+
+def _named(word: str) -> bool:
+    """Слово может стоять в именительном падеже. Глаголы и числа не проверяем."""
+    forms = [p.tag for p in _morph.parse(word) if p.tag.POS in ("NOUN", "ADJF", "PRTF")]
+    return not forms or any(t.case == "nomn" for t in forms)
+
+
+def _nominative(term: str) -> str:
+    """«называется стеком вызовов» даёт «стек вызовов»."""
+    out = term.split()
+    for i, w in enumerate(out):
+        p = next((x for x in _morph.parse(w) if x.tag.case == "ablt"), None)
+        form = p.inflect({"nomn"}) if p else None
+        if not form:
+            break
+        out[i] = form.word
+        if p.tag.POS == "NOUN":
+            break
+    return " ".join(out)
+
+
+def _sound(term: str, body: str) -> bool:
+    """Похоже на понятие и его смысл, а не на обрывок предложения с тире."""
+    words = _WORD.findall(term)
+    if not _whole(term) or not _whole(body) or words[0].lower() in VAGUE:
+        return False
+    if any(_morph.parse(w)[0].tag.POS in ("VERB", "PRTS", "INFN", "PRED") for w in words) or _morph.parse(words[0])[0].tag.POS in ("PREP", "CONJ", "PRCL"):
+        return False
+    first = _WORD.match(body)
+    return _named(words[0]) and (not first or _named(first[0]))
+
+
 @lru_cache(maxsize=500)
 def definitions(text: str) -> tuple[tuple[str, str, str], ...]:
     out, seen = [], set()
@@ -222,11 +267,17 @@ def definitions(text: str) -> tuple[tuple[str, str, str], ...]:
         m = _DEF.match(s) or _CALLED.match(s)
         if not m:
             continue
-        term, body = m["term"].strip(" «»\""), m["text"].strip()
+        term, body = m["term"].strip(" \""), m["text"].strip(" ,")
+        if term[:1] == "«" and term[-1:] == "»" and term.count("«") == 1:
+            term = term[1:-1]
+        if m.re is _CALLED:
+            term = _nominative(term)
         words = _WORD.findall(term)
         if not 1 <= len(words) <= 5 or not any(_tag(w)[0] == "N" for w in words) or term.lower() in seen:
             continue
         if term.split()[0].lower() in ("если", "это", "при", "для", "так", "то", "он", "она", "они", "пример"):
+            continue
+        if not _sound(term, body):
             continue
         seen.add(term.lower())
         out.append((term[0].upper() + term[1:], body[0].upper() + body[1:].rstrip(".;"), s))
@@ -240,10 +291,11 @@ def _key(*parts: str) -> str:
 def questions(material: dict, others: list[dict], rng: random.Random) -> list[dict]:
     """Вопросы по одному материалу. Неверные варианты берутся из него и из соседних."""
     own = definitions(material["body"])
-    pool = [d for m in others for d in definitions(m["body"])]
+    near = [d for m in others if m["subject"] == material["subject"] for d in definitions(m["body"])]
+    far = [d for m in others if m["subject"] != material["subject"] for d in definitions(m["body"])]
     out = []
     for term, body, quote in own:
-        wrong = _pick([d for d in own if d[0] != term], pool, term, rng)
+        wrong = _pick([[d for d in own if d[0] != term], near, far], term, rng)
         if len(wrong) < 3:
             continue
         if rng.random() < 0.5:
@@ -251,31 +303,56 @@ def questions(material: dict, others: list[dict], rng: random.Random) -> list[di
         else:
             q, right, bad = f"О чём речь: «{body}»?", term, [w[0] for w in wrong]
         out.append(_question(material, q, right, bad, quote, rng))
+    out += _years(material, {q["quote"] for q in out}, rng)
     out += _cloze(material, others, {q["quote"] for q in out}, rng)
     return out
 
 
-def _pick(own: list, pool: list, term: str, rng: random.Random) -> list:
-    pool = [d for d in pool if d[0].lower() != term.lower()]
-    rng.shuffle(own)
-    rng.shuffle(pool)
+def _pick(shelves: list[list], term: str, rng: random.Random) -> list:
+    """Неверные варианты: сначала из этой темы, потом из этого предмета и только потом из чужих."""
     out, names = [], {term.lower()}
-    for d in own + pool:
-        if d[0].lower() not in names:
-            names.add(d[0].lower())
-            out.append(d)
-        if len(out) == 3:
-            break
+    for shelf in shelves:
+        for d in rng.sample(shelf, len(shelf)):
+            if d[0].lower() not in names:
+                names.add(d[0].lower())
+                out.append(d)
+            if len(out) == 3:
+                return out
     return out
+
+
+def _years(material: dict, used: set[str], rng: random.Random) -> list[dict]:
+    """Вопросы на даты. Неверные годы берутся из той же темы, ближайшие к верному."""
+    rows = [(s, _YEAR.findall(s)) for s in sentences(material["body"])]
+    known = {int(a or b) for _, found in rows for a, b in found}
+    out, taken = [], set()
+    for s, found in rows:
+        if len(found) != 1 or s in used or len(s) > 220 or _CUT.search(s) or not _whole(s) or len(re.findall(r"\d{4}", s)) != 1:
+            continue
+        year = int(found[0][0] or found[0][1])
+        rest = [w for w in _WORD.findall(s) if len(w) > 3]
+        wrong = sorted((y for y in known if y != year and abs(y - year) <= 60), key=lambda y: abs(y - year))[:5]
+        if year in taken or len(rest) < 3 or len(wrong) < 3:
+            continue
+        taken.add(year)
+        out.append(_question(material, "Какой год пропущен? " + s.replace(str(year), "_____"), str(year), [str(y) for y in rng.sample(wrong, 3)], s, rng))
+    return out
+
+
+def _shown(lemma: str) -> str:
+    """Имена собственные в вариантах ответа с большой буквы."""
+    return lemma[:1].upper() + lemma[1:] if {"Geox", "Orgn"} & set(_morph.parse(lemma)[0].tag.grammemes) else lemma
 
 
 def _cloze(material: dict, others: list[dict], used: set[str], rng: random.Random) -> list[dict]:
     bag = terms(material["title"], material["body"])
-    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if " " not in t][:14]
-    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if " " not in t and t not in bag]
+    key = [t for t in sorted(bag, key=lambda t: (-bag[t], t)) if " " not in t and not _ROMAN.fullmatch(t)][:14]
+    spare = [t for m in others for t in list(terms(m["title"], m["body"]))[:20] if " " not in t and t not in bag and not _ROMAN.fullmatch(t)]
     out, taken = [], set()
     for s in sentences(material["body"]):
-        if s in used or len(s) > 220 or len(s) < 45:
+        if s in used or len(s) > 220 or len(s) < 45 or _CUT.search(s) or not _whole(s):
+            continue
+        if _morph.parse(s.split()[0])[0].tag.mood == "impr":  # «Приведите примеры…» это задание, а не факт
             continue
         hits = [(w, _tag(w)[1]) for w in _WORD.findall(s) if _tag(w)[0] == "N"]
         word, lemma = next(((w, l) for w, l in hits if l in key and l not in taken), ("", ""))
@@ -289,7 +366,7 @@ def _cloze(material: dict, others: list[dict], used: set[str], rng: random.Rando
             continue
         taken.add(lemma)
         blank = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "_____", s)
-        out.append(_question(material, f"Какое слово пропущено (дано в начальной форме)? {blank}", lemma, wrong, s, rng))
+        out.append(_question(material, f"Какое слово пропущено (дано в начальной форме)? {blank}", _shown(lemma), [_shown(w) for w in wrong], s, rng))
     return out
 
 
@@ -310,11 +387,14 @@ def make_quiz(targets: list[dict], everything: list[dict], size: int = 6, seed: 
         pile = questions(m, same + rest, rng)
         defs = [q for q in pile if not q["q"].startswith("Какое слово")]
         cloze = [q for q in pile if q["q"].startswith("Какое слово")]
+        years = [q for q in defs if q["q"].startswith("Какой год")]
+        defs = [q for q in defs if q not in years]
         rng.shuffle(defs)
         rng.shuffle(cloze)
+        rng.shuffle(years)
         for q in m.get("ai_questions", []):
             defs.insert(0, _question(m, q["q"], q["right"], list(q["wrong"]), q["quote"], rng))
-        piles.append(defs + cloze)
+        piles.append(defs[:4] + years[:3] + defs[4:] + cloze + years[3:])  # разные виды вопросов вперемешку: одни даты скучны
     out = []
     while len(out) < size and any(piles):
         for pile in piles:
