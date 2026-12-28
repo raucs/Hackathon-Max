@@ -49,7 +49,7 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
 
   /** Чат одной группы. Без номера это новый чат. */
   function edit(c = {}) {
-    if (c.wide) return act(() => common(c))();
+    if (c.wide) return common(c);
     const grp = h('input', { value: c.grp || '', required: true, maxlength: 40, placeholder: 'ИВТб-1301-06-00' });
     const link = h('input', { value: c.link || '', required: !c.id, maxlength: 500, placeholder: 'https://max.ru/join/…', inputmode: 'url' });
     const title = h('input', { value: c.title || '', maxlength: 80, placeholder: 'Чат группы' });
@@ -67,7 +67,7 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
     c.id && remove(c, () => d.close()));
   }
 
-  const row = c => h('button', { type: 'button', class: 'item', onclick: () => edit(c) },
+  const row = c => h('button', { type: 'button', class: 'item', onclick: act(() => edit(c)) },
     h('span', { class: 'grow' }, c.grp || c.title || 'Чат без названия',
       h('span', { class: 'soft small block' }, [c.grp && c.title, c.subgroup > 0 && `${c.subgroup} подгруппа`, !c.link && 'нет ссылки', c.wide && (c.wide === 'dept' ? `группы ${c.who}` : c.who), c.bot && 'бот в чате'].filter(Boolean).join(', '))));
 
@@ -80,7 +80,7 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
       const fresh = list.filter(c => !c.grp && !c.wide), shared = list.filter(c => c.wide), ready = list.filter(c => c.grp);
       return h('div', { class: 'stack' }, !me().office && backBtn(), h('h1', {}, 'Чаты групп'),
         h('p', {}, 'Ссылку увидят студенты группы с учёткой ВятГУ и преподаватели, которые ведут у неё пары.'),
-        btn('Добавить чат группы', () => edit(), 'main'),
+        btn('Добавить чат группы', () => { edit(); }, 'main'),
         fresh.length > 0 && [h('h2', {}, 'Выберите группу'), h('p', { class: 'small soft' }, 'В эти чаты добавили бота.'), h('div', { class: 'list' }, fresh.map(row))],
         ready.length > 0 && [h('h2', {}, `Привязаны к группам: ${ready.length}`), h('div', { class: 'list' }, ready.map(row))],
         h('h2', {}, 'Кафедры и факультеты'), shared.length > 0 && h('div', { class: 'list' }, shared.map(row)), btn('Добавить общий чат', act(() => common())),
