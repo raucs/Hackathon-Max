@@ -187,3 +187,18 @@ def test_gateway_timeout_is_retried(monkeypatch):
     monkeypatch.setattr(config, "MOODLE_URL", "https://moodle.test")
     monkeypatch.setattr(moodle, "_state", {"token": "t", "user": 7})
     assert moodle.patient("core_enrol_get_users_courses") == [{"id": 1}] and len(seen) == 2
+
+
+def test_log_names_code_and_request_without_secrets(monkeypatch, caplog):
+    monkeypatch.setattr(moodle.httpx, "post", httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500))).post)
+    for k, v in {"MOODLE_URL": "https://moodle.test", "MOODLE_TOKEN": "", "VYATSU_LOGIN": "stud777", "VYATSU_PASSWORD": "parol"}.items():
+        monkeypatch.setattr(config, k, v)
+    monkeypatch.setattr(moodle, "_state", {"token": "klyuch", "user": 7})
+    with pytest.raises(moodle.MoodleError):
+        moodle.call("core_course_get_contents", courseid=1)
+    moodle._state["token"] = ""
+    with pytest.raises(moodle.MoodleError):
+        moodle._login()
+    own = "\n".join(r.getMessage() for r in caplog.records if r.name == "moodle")
+    assert "core_course_get_contents: код ответа 500" in own and "/login/token.php: код ответа 500" in own
+    assert not any(x in own for x in ("stud777", "parol", "klyuch"))

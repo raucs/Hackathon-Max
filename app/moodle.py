@@ -41,11 +41,14 @@ def enabled() -> bool:
                 and (config.MOODLE_TOKEN or (config.VYATSU_LOGIN and config.VYATSU_PASSWORD)))
 
 
-def _code(e: Exception) -> str:
-    """Название сбоя. У ответа с ошибкой важен код: 503 это техработы, а 404 неверный адрес."""
+def _code(e: Exception, asked: str) -> str:
+    """asked: какой запрос не удался, для журнала. Данные запроса сюда не передаём: в них пароль и ключ.
+
+    Название сбоя. У ответа с ошибкой важен код: 503 это техработы, а 404 неверный адрес."""
     if not isinstance(e, httpx.HTTPStatusError):
+        log.warning("Moodle, запрос %s: %s", asked, type(e).__name__)
         return type(e).__name__
-    log.warning("Moodle ответил кодом %s%s", e.response.status_code, f", перенаправляет на {urlsplit(e.response.headers['location']).netloc or 'другую страницу'}"
+    log.warning("Moodle, запрос %s: код ответа %s%s", asked, e.response.status_code, f", перенаправляет на {urlsplit(e.response.headers['location']).netloc or 'другую страницу'}"
                 if e.response.headers.get("location") else "")
     return f"http{e.response.status_code}"
 
@@ -56,7 +59,7 @@ def _post(path: str, data: dict, wait: int = 60):
         r.raise_for_status()
         out = r.json()
     except (httpx.HTTPError, ValueError) as e:
-        raise MoodleError(_code(e)) from e
+        raise MoodleError(_code(e, data.get("wsfunction") or path)) from e
     if isinstance(out, dict) and (out.get("exception") or out.get("error")):
         raise MoodleError(str(out.get("errorcode") or "отказ"))
     return out
@@ -374,7 +377,7 @@ def _download(url: str) -> bytes:
                 if len(data) > extract.MAX_FILE:
                     raise ValueError("файл больше 20 МБ")
     except httpx.HTTPError as e:
-        raise MoodleError(_code(e)) from e
+        raise MoodleError(_code(e, "файл лекции")) from e
     if data[:1] == b"{" and b'"errorcode"' in data[:2000]:  # отказ приходит с кодом 200
         raise MoodleError("accessexception")
     return data
