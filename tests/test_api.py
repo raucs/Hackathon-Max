@@ -39,6 +39,12 @@ def demo(c, room="", role="student"):
     return head(r.json()["token"])
 
 
+def office(room):
+    """Администратор комнаты, вошедший своим логином: кнопкой «Сменить» им не стать."""
+    with main.connect() as db:
+        return head(auth.new_session(db, main.enter_room(db, room, "a1"), via="a1"))
+
+
 def init_data(uid=5, token="test-token", age=0):
     data = {"auth_date": str(int(time.time()) - age), "query_id": "q", "user": json.dumps({"id": uid, "first_name": "Макс"})}
     secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
@@ -309,8 +315,8 @@ def test_reception_is_closed_for_strangers(c, monkeypatch):
     first, second = new(elder, "Сети").json(), new(elder, "Сети").json()
     assert second == {"code": first["code"], "existing": True}
     join = lambda u: c.post(f"/api/receptions/{first['code']}/join", json={}, headers=u).status_code  # noqa: E731
-    assert [join(who(p)) for p in ("s201", "t1", "a1")] == [403, 403, 403] and join(student) == 200
-    assert c.get("/api/rating", headers=who("a1")).status_code == 403
+    assert [join(h) for h in (who("s201"), who("t1"), office(room))] == [403, 403, 403] and join(student) == 200
+    assert c.get("/api/rating", headers=office(room)).status_code == 403
     # имя и группа в демо взяты из тестовой базы
     for body in ({"name": "Образцова Анна Игоревна"}, {"grp": "ИНБб-1302-02-00"}):
         assert c.patch("/api/me", json=body, headers=student).status_code == 403
@@ -401,7 +407,7 @@ def test_join_button_only_for_those_who_can_join(c):
     whole, second = make(0), make(2)
     for code, can in ((whole, {"s102", "s106", "s107"}), (second, {"s102", "s106"})):
         for pid in ("t1", "t2", "a1", "s201", "s107", "s106", "s102"):  # чужая группа и подгруппа, преподаватели, администратор
-            h = who(pid)
+            h = office(room) if pid == "a1" else who(pid)
             seen = c.get(f"/api/receptions/{code}", headers=h).json()["refusal"]
             r = c.post(f"/api/receptions/{code}/join", json={}, headers=h)
             assert (r.status_code == 200) == (pid in can) == (seen == ""), (pid, seen)

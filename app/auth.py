@@ -144,8 +144,9 @@ def session(db, authorization: str) -> dict:
 
 def demo_guest(db, who: str):
     """За кого этот профиль MAX сейчас вошёл в демо. Кто вернулся к себе или вышел, уже не гость."""
-    return db.execute("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.device=? AND s.expires_at>? AND u.space<>'real'"
+    row = db.execute("SELECT u.*, s.via FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.device=? AND s.expires_at>? AND u.space<>'real'"
                       " ORDER BY s.expires_at DESC LIMIT 1", (device_mark(who), int(time.time()))).fetchone()
+    return row if row and may_be(row["person"], row["via"]) else None
 
 
 def leave_demo(db, who: str) -> None:
@@ -222,11 +223,16 @@ def end_session(db, authorization: str) -> None:
     db.execute("DELETE FROM sessions WHERE token_hash=?", (_hash(authorization.removeprefix("Bearer ")),))
 
 
+def may_be(person: str, via: str) -> bool:
+    """Администратором демо бывает только вошедший его логином, остальные роли открыты всем гостям."""
+    return not univer.is_admin(person) or univer.is_admin(via)
+
+
 def current_user(authorization: str = Depends(credentials), db=Depends(get_db)):
     row = db.execute(
-        "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
+        "SELECT u.*, s.via FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
         (_hash(authorization.removeprefix("Bearer ")), int(time.time()))).fetchone()
-    if not row:
+    if not row or not may_be(row["person"], row["via"]):
         raise HTTPException(401, "Войдите заново")
     if config.BOT_TOKEN and row["space"] == "real" and not row["max_id"]:
         raise HTTPException(401, "Войдите через MAX")  # вход, сделанный в браузере до подключения бота

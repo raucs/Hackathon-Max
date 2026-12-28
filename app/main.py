@@ -300,11 +300,12 @@ def login_account(x: Account, request: Request, db=Depends(get_db)):
 
 
 @app.get("/api/demo/people")
-def demo_people(_=Depends(auth.current_user)):
+def demo_people(u=Depends(auth.current_user)):
     """Вымышленные люди, за которых можно войти в демо."""
     if not config.DEMO_MODE:
         raise HTTPException(403, "Демо-режим выключен")
-    return univer.everyone()
+    people = univer.everyone()
+    return people if univer.is_admin(u["via"]) else {**people, "admins": []}
 
 
 @app.post("/api/login/demo")
@@ -324,9 +325,11 @@ def login_demo(x: DemoLogin, request: Request, authorization: str = Depends(auth
             seed_demo(db, space)
         pid = x.person or (demo.TEACHER if x.role == "teacher" else free_student(db, space))
         before = auth.session(db, authorization)
-        uid = enter_room(db, space, pid)
         if before["space"] != space:
             before = {"device": auth.device_mark("device:" + x.device) if x.device else "", "via": ""}
+        if not auth.may_be(pid, before["via"]):
+            raise HTTPException(403, "Администратор входит по своему логину")
+        uid = enter_room(db, space, pid)
         # «Сменить» не отнимает права, полученные паролем: сбросить комнату может только вошедший логином администратора
         token = auth.new_session(db, uid, before["device"], before["via"])
     return {"token": token}
@@ -437,7 +440,7 @@ def longest_ago(db, space: str, ids: list[str]) -> str:
 @app.post("/api/login/test")
 def login_test(u=Depends(chats.admin), db=Depends(get_db)):
     """Администратор с телефона переходит в тестовую комнату без пароля. Его привязка к MAX не меняется."""
-    if u["space"] != "real":  # администратором в демо может стать любой гость, а этот вход даёт право сбросить общую комнату
+    if u["space"] != "real":  # этот вход даёт право сбросить общую комнату
         raise HTTPException(403, "Это может только настоящий администратор")
     with tx(db):
         return {"token": auth.new_session(db, enter_room(db, test_room(db), demo.TEACHER), auth.device_mark("max:" + str(u["max_id"] or u["id"])), "a1")}

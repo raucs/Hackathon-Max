@@ -7,7 +7,7 @@ import pytest
 
 from app import auth, extract, knowledge, llm, main
 from app.db import connect
-from tests.test_api import account, c, demo, fresh_limits, head  # noqa: F401
+from tests.test_api import account, c, demo, fresh_limits, head, office  # noqa: F401
 
 GROUP = "ИВТб-1301-06-00"
 
@@ -98,12 +98,23 @@ def test_forgotten_and_empty_receptions_keep_priority(c):
 
 
 def test_guest_cannot_get_admin_rights(c):
-    """Администратором демо гость становится кнопкой «Сменить», но сбросить общую комнату он от этого не может."""
+    """Администратора нет в списке «Сменить», прямой запрос отклонён, а вход, сделанный так раньше, больше не действует."""
     room = c.get("/api/me", headers=demo(c)).json()["room"]
-    guest = head(c.post("/api/login/demo", json={"room": room, "person": "a1"}).json()["token"])
-    assert c.get("/api/me", headers=guest).json()["admin"]
-    assert c.post("/api/login/test", json={}, headers=guest).status_code == 403
-    assert c.post("/api/demo/reset", json={}, headers=guest).status_code == 403
+    for h in ({}, demo(c), demo(c, room)):  # без входа, из чужой комнаты и из этой
+        assert c.post("/api/login/demo", json={"room": room, "person": "a1"}, headers=h).status_code == 403
+    assert c.post("/api/login/demo", json={"code": "demo-1", "person": "a1"}).status_code == 403
+    assert c.get("/api/demo/people", headers=demo(c, room)).json()["admins"] == []
+    assert [x["id"] for x in c.get("/api/demo/people", headers=office(room)).json()["admins"]] == ["a1"]
+    assert c.post("/api/login/demo", json={"room": room, "person": "a1"}, headers=office(room)).status_code == 200
+    assert c.post("/api/login/demo", json={"code": "demo-1", "person": "a1"}, headers=office(room)).status_code == 403  # права только в своей комнате
+    for via in ("", "s101", "t1"):
+        with main.connect() as db:
+            old = head(auth.new_session(db, main.enter_room(db, room, "a1"), auth.device_mark("max:909"), via))
+            assert auth.demo_guest(db, "max:909") is None  # боту в личке он тоже не администратор
+        assert c.get("/api/me", headers=old).status_code == c.get("/api/chats", headers=old).status_code == 401
+        assert c.post("/api/demo/reset", json={}, headers=old).status_code == 401
+    student = c.post("/api/login/demo", json={"room": room, "person": "s101"}, headers=old)
+    assert student.status_code == 200 and not c.get("/api/me", headers=head(student.json()["token"])).json()["admin"]
 
 
 def test_odd_values_are_refused(c):
