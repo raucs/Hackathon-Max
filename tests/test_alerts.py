@@ -67,17 +67,17 @@ def test_daily_limit(c, monkeypatch):
 def test_admin_has_all_three_groups(c):
     first, *_, admin = people(c)
     three = ["ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"]
-    assert [x["grp"] for x in c.get("/api/chats", headers=admin).json()] == three
+    assert [x["grp"] for x in c.get("/api/chats", headers=admin).json() if not x["wide"]] == three
     assert c.get("/api/alerts/groups", headers=admin).json() == three
     assert c.get("/api/alerts/groups", headers=first).status_code == 403
 
 
 def test_old_room_gets_missing_chats_on_start(c):
     *_, admin = people(c)
-    chats = c.get("/api/chats", headers=admin).json()
+    chats = [x for x in c.get("/api/chats", headers=admin).json() if not x["wide"]]
     for x in chats[1:]:
         c.delete(f"/api/chats/{x['id']}", headers=admin)
     from app.main import app
     with TestClient(app) as again:
-        after = again.get("/api/chats", headers=admin).json()
+        after = [x for x in again.get("/api/chats", headers=admin).json() if not x["wide"]]
     assert len(after) == 3 and after[0]["id"] == chats[0]["id"]

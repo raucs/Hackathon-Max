@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import re
 import time
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -24,11 +25,15 @@ CREATE TABLE IF NOT EXISTS group_chats(
   link TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS group_chats_grp ON group_chats(space, grp);
 """
+# wide: '' чат одной группы, 'faculty' факультета, 'dept' кафедры. who: название факультета или начала шифров групп
 
 
 def init() -> None:
     db = connect()
     db.executescript(SCHEMA)
+    for column in ("wide", "who"):  # старая база
+        if column not in {r["name"] for r in db.execute("PRAGMA table_info(group_chats)")}:
+            db.execute(f"ALTER TABLE group_chats ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     db.close()
 
 
@@ -64,10 +69,26 @@ def for_user(db, u) -> tuple[list[dict], bool]:
         return [], False
     rows = db.execute("SELECT * FROM group_chats WHERE space=? AND grp=? AND (subgroup=0 OR ?=0 OR subgroup=?)"
                       " ORDER BY subgroup, id", (u["space"], u["grp"], u["subgroup"], u["subgroup"])).fetchall()
-    rows = [dict(r) for r in rows if r["link"] or u["space"] != "real"]
+    rows = [dict(r) for r in rows if r["link"] or u["space"] != "real"] + common(db, u)
     if not rows or confirmed(u):
         return rows, False
     return [], True
+
+
+def common(db, u) -> list[dict]:
+    """Общие чаты кафедры и факультета, к которым относится группа."""
+    rows = [dict(r) for r in db.execute("SELECT * FROM group_chats WHERE space=? AND wide<>'' ORDER BY wide, title", (u["space"],)) if r["link"] or u["space"] != "real"]
+    faculty = ""
+    if any(r["wide"] == "faculty" for r in rows):
+        try:
+            faculty = schedule.faculties().get(u["grp"], "")
+        except LookupError:
+            pass  # сайт расписания молчит: чат факультета появится позже
+    return [r for r in rows if (r["who"] == faculty if r["wide"] == "faculty" else any(_plain(u["grp"]).startswith(p) for p in ciphers(r["who"])))]
+
+
+def ciphers(text: str) -> list[str]:
+    return [p for p in (_plain(x) for x in re.split(r"[,;\s]+", text)) if p]
 
 
 def label(r: dict) -> str:
@@ -132,7 +153,7 @@ def save(db, space: str, grp: str, link: str, subgroup: int = 0, title: str = ""
     """Одна ссылка одна строка: повторная загрузка того же списка ничего не удваивает."""
     old = db.execute("SELECT id FROM group_chats WHERE space=? AND link=?", (space, link)).fetchone()
     if old:
-        db.execute("UPDATE group_chats SET grp=?, subgroup=?, title=CASE WHEN ?='' THEN title ELSE ? END WHERE id=?",
+        db.execute("UPDATE group_chats SET wide='', who='', grp=?, subgroup=?, title=CASE WHEN ?='' THEN title ELSE ? END WHERE id=?",
                    (grp, subgroup, title, title, old["id"]))
     else:
         db.execute("INSERT INTO group_chats(space,grp,subgroup,title,link,created_at) VALUES(?,?,?,?,?,?)",
@@ -178,12 +199,12 @@ class Chat(BaseModel):
 @router.get("/chat")
 def my_chats(u=Depends(auth.current_user), db=Depends(get_db)):
     rows, locked = for_user(db, u)
-    return {"items": [{"id": r["id"], "title": label(r), "link": r["link"]} for r in rows], "locked": locked}
+    return {"items": [{"id": r["id"], "title": label(r), "link": r["link"], "common": bool(r["wide"])} for r in rows], "locked": locked}
 
 
 @router.get("/chats")
 def all_chats(u=Depends(admin), db=Depends(get_db)):
-    return [{**{k: r[k] for k in ("id", "grp", "subgroup", "title", "link")}, "bot": r["chat_id"] is not None}
+    return [{**{k: r[k] for k in ("id", "grp", "subgroup", "title", "link", "wide", "who")}, "bot": r["chat_id"] is not None}
             for r in db.execute("SELECT * FROM group_chats WHERE space=? ORDER BY grp<>'', grp, subgroup, id", (u["space"],))]
 
 
@@ -210,6 +231,48 @@ def add_chats(x: Lines, u=Depends(admin), db=Depends(get_db)):
         raise HTTPException(503, str(e)) from e
 
 
+class Common(BaseModel):
+    wide: Literal["faculty", "dept"]
+    who: str = Field(min_length=2, max_length=200)
+    title: str = Field(min_length=3, max_length=80)
+    link: str = Field("", max_length=500)
+
+
+@router.get("/chats/faculties")
+def faculty_names(_=Depends(admin)):
+    try:
+        return sorted(set(schedule.faculties().values()))
+    except LookupError as e:
+        raise HTTPException(503, str(e)) from e
+
+
+@router.post("/chats/common")
+def add_common(x: Common, cid: int = 0, u=Depends(admin), db=Depends(get_db)):
+    """Чат кафедры или факультета. cid: уже известный чат, например тот, куда добавили бота."""
+    who, title = " ".join(x.who.split()), x.title.strip()
+    try:
+        link = clean_link(x.link) if x.link.strip() or u["space"] == "real" else ""
+        if x.wide == "faculty" and who not in schedule.faculties().values():
+            raise ValueError("такого факультета нет в расписании")
+        if x.wide == "dept":
+            lost = [p for p in ciphers(who) if not any(_plain(g).startswith(p) for g in schedule.index())]
+            if lost or not ciphers(who):
+                raise ValueError(f"нет групп, шифр которых начинается с «{', '.join(lost)}»")
+    except ValueError as e:
+        raise HTTPException(400, str(e).capitalize()) from e
+    except LookupError as e:
+        raise HTTPException(503, str(e)) from e
+    with tx(db):
+        old = db.execute("SELECT id FROM group_chats WHERE space=? AND (id=? OR (link=? AND link<>'')) ORDER BY id<>?", (u["space"], cid, link, cid)).fetchone()
+        if cid and (not old or old["id"] != cid):
+            raise HTTPException(404, "Такого чата нет")
+        if old:
+            db.execute("UPDATE group_chats SET grp='', subgroup=0, wide=?, who=?, title=?, link=? WHERE id=?", (x.wide, who, title, link, old["id"]))
+        else:
+            db.execute("INSERT INTO group_chats(space,wide,who,title,link,created_at) VALUES(?,?,?,?,?,?)", (u["space"], x.wide, who, title, link, int(time.time())))
+    return {}
+
+
 @router.patch("/chats/{cid}")
 def edit_chat(cid: int, x: Chat, u=Depends(admin), db=Depends(get_db)):
     try:
@@ -218,7 +281,7 @@ def edit_chat(cid: int, x: Chat, u=Depends(admin), db=Depends(get_db)):
         raise HTTPException(400, str(e).capitalize()) from e
     except LookupError as e:
         raise HTTPException(503, str(e)) from e
-    if not db.execute("UPDATE group_chats SET grp=?, link=?, subgroup=?, title=? WHERE id=? AND space=?",
+    if not db.execute("UPDATE group_chats SET wide='', who='', grp=?, link=?, subgroup=?, title=? WHERE id=? AND space=?",
                       (grp, link, x.subgroup, x.title.strip(), cid, u["space"])).rowcount:
         raise HTTPException(404, "Такого чата нет")
     return {}

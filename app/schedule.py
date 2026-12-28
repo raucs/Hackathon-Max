@@ -47,6 +47,15 @@ def parse_index(html: str) -> dict[str, list[dict]]:
     return {g: sorted(p, key=lambda x: x["from"]) for g, p in groups.items() if p}
 
 
+def parse_faculties(html: str) -> dict[str, str]:
+    out = {}
+    for part in re.split(r'class="fak_name"[^>]*>', html)[1:]:
+        name = re.sub(r"\s*\((?:ОРУ|факультет)\)", "", " ".join(part.split("<", 1)[0].split()))
+        for m in _GROUP.finditer(part):
+            out[m[1]] = name
+    return out
+
+
 def _iso(ddmmyyyy: str) -> str:
     return f"{ddmmyyyy[4:]}-{ddmmyyyy[2:4]}-{ddmmyyyy[:2]}"
 
@@ -156,6 +165,11 @@ def _cached(key: str, ttl: int, load) -> tuple[object, int]:
 
 def index() -> dict[str, list[dict]]:
     return _cached("index", INDEX_TTL, lambda: parse_index(_get(INDEX).text))[0]
+
+
+def faculties() -> dict[str, str]:
+    """Группа и её факультет: на странице расписания группы сложены по факультетам."""
+    return _cached("faculties", INDEX_TTL, lambda: parse_faculties(_get(INDEX).text))[0]
 
 
 def today() -> date:

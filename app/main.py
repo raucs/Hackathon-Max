@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import ai, alerts, auth, bot, chats, config, coursework, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, auth, bot, chats, config, coursework, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, pulse, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, tx
 
 MAX_MATERIALS = 300
@@ -41,6 +41,7 @@ async def lifespan(_: FastAPI):
     rating.init()
     alerts.init()
     coursework.init()
+    pulse.init()
     db = connect()
     files.sweep(db)
     close_foreign_queues(db)
@@ -81,6 +82,7 @@ app.include_router(split.router)
 app.include_router(rating.router)
 app.include_router(alerts.router)
 app.include_router(coursework.router)
+app.include_router(pulse.router)
 app.include_router(bot.router)
 app.include_router(ai.router)
 app.include_router(lectures.router)
@@ -422,6 +424,8 @@ def seed_chats(db, space: str) -> None:
     for grp in univer.groups():
         if not db.execute("SELECT 1 FROM group_chats WHERE space=? AND grp=?", (space, grp)).fetchone():
             db.execute("INSERT INTO group_chats(space,grp,title,created_at) VALUES(?,?,?,?)", (space, grp, "Чат " + grp.rsplit("-", 2)[0], now()))
+    if not db.execute("SELECT 1 FROM group_chats WHERE space=? AND wide<>''", (space,)).fetchone():
+        db.executemany("INSERT INTO group_chats(space,wide,who,title,created_at) VALUES(?,?,?,?,?)", [(space, *x, now()) for x in demo.CHATS])
 
 
 def seed_notices(db, space: str) -> None:

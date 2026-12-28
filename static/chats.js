@@ -19,11 +19,36 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
     : [h('p', {}, 'Ссылку видят только студенты этой группы. Чтобы подтвердить группу, привяжите учётку ВятГУ.'), btn('Открыть профиль', () => go('profile'), 'main')]);
 
   /** data: ответ /api/chat. Если чата нет, кнопки нет. */
-  const button = data => data.items.length
-    ? h('div', { class: 'row wrap' }, data.items.map(c => btn(c.title, () => open(c), 'wide')))
-    : data.locked && btn('Чат группы', locked, 'wide');
+  const button = data => {
+    const own = data.items.filter(c => !c.common), wide = data.items.filter(c => c.common);
+    return data.items.length ? h('div', { class: 'row wrap' }, own.map(c => btn(c.title, () => open(c), 'wide')),
+      wide.length > 0 && h('button', { type: 'button', class: 'link', onclick: () => {
+        const d = sheet('Общие чаты', h('div', { class: 'list' }, wide.map(c => h('button', { type: 'button', class: 'item', onclick: () => { d.close(); open(c); } }, h('span', { class: 'grow' }, c.title)))));
+      } }, 'Чаты кафедры и факультета')) : locks(data);
+  };
+  const locks = data => data.locked && btn('Чат группы', locked, 'wide');
+
+  /** Чат кафедры или факультета: его видят сразу много групп. */
+  async function common(c = {}) {
+    const names = await get('/chats/faculties').catch(() => []);
+    const title = h('input', { value: c.title || '', required: true, minlength: 3, maxlength: 80, placeholder: 'Чат кафедры ЭВМ' });
+    const link = h('input', { value: c.link || '', required: !me().demo, maxlength: 500, placeholder: 'https://max.ru/join/…', inputmode: 'url' });
+    const wide = h('select', {}, [['dept', 'Кафедры'], ['faculty', 'Факультета']].map(([v, t]) => h('option', { value: v, selected: v === c.wide }, t)));
+    const groups = h('input', { value: c.wide === 'dept' ? c.who : '', maxlength: 200, placeholder: 'ИВТб, ПИб' });
+    const faculty = h('select', {}, names.map(n => h('option', { value: n, selected: n === c.who }, n)));
+    const a = h('label', {}, 'Каким группам показать', groups, h('small', {}, 'Начала шифров через запятую. По «ИВТб» чат увидят все группы ИВТб.')), b = h('label', {}, 'Факультет', faculty);
+    const pick = () => { a.hidden = wide.value !== 'dept'; b.hidden = !a.hidden; groups.required = !a.hidden; };
+    wide.addEventListener('change', pick); pick();
+    const d = sheet('Общий чат', h('form', { class: 'stack', onsubmit: act(async () => {
+      await post('/chats/common?cid=' + (c.id || 0), { wide: wide.value, who: wide.value === 'dept' ? groups.value : faculty.value, title: title.value, link: link.value });
+      d.close(); toast('Сохранено'); await refresh();
+    }) }, h('label', {}, 'Чей чат', wide), a, b, h('label', {}, 'Название на кнопке', title), h('label', {}, 'Ссылка на чат', link), h('button', { class: 'btn main' }, 'Сохранить')),
+    c.id && remove(c, () => d.close()));
+  }
+  const remove = (c, close) => btn('Удалить из списка', () => { close(); ask('Удалить чат из списка?', 'Сам чат в MAX останется, исчезнет только кнопка.', 'Удалить', async () => { await api('DELETE', '/chats/' + c.id); await refresh(); }); }, 'quiet danger');
 
   function edit(c) {
+    if (c.wide) return act(() => common(c))();
     const grp = h('input', { value: c.grp, required: true, maxlength: 40, placeholder: 'ИВТб-1301-06-00' });
     const link = h('input', { value: c.link, maxlength: 500, placeholder: 'https://max.ru/join/…', inputmode: 'url' });
     const title = h('input', { value: c.title, maxlength: 80, placeholder: 'Чат группы' });
@@ -33,12 +58,13 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
       d.close(); toast('Сохранено'); await refresh();
     }) }, h('label', {}, 'Группа', grp), h('label', {}, 'Ссылка на чат', link), h('label', {}, 'Название на кнопке', title), h('label', {}, 'Для кого', sub),
     h('button', { class: 'btn main' }, 'Сохранить')),
-    btn('Удалить из списка', () => { d.close(); ask('Удалить чат из списка?', 'Сам чат в MAX останется, исчезнет только кнопка.', 'Удалить', async () => { await api('DELETE', '/chats/' + c.id); await refresh(); }); }, 'quiet danger'));
+    !c.grp && btn('Это чат кафедры или факультета', act(async () => { d.close(); await common(c); }), 'wide'),
+    remove(c, () => d.close()));
   }
 
   const row = c => h('button', { type: 'button', class: 'item', onclick: () => edit(c) },
     h('span', { class: 'grow' }, c.grp || c.title || 'Чат без названия',
-      h('span', { class: 'soft small block' }, [c.grp && c.title, c.subgroup > 0 && `${c.subgroup} подгруппа`, !c.link && 'нет ссылки', c.bot && 'бот в чате'].filter(Boolean).join(', '))));
+      h('span', { class: 'soft small block' }, [c.grp && c.title, c.subgroup > 0 && `${c.subgroup} подгруппа`, !c.link && 'нет ссылки', c.wide && (c.wide === 'dept' ? `группы ${c.who}` : c.who), c.bot && 'бот в чате'].filter(Boolean).join(', '))));
 
   const screen = {
     get tab() { return me()?.office ? 'chats' : undefined; }, // администратору без группы это главный экран
@@ -46,12 +72,13 @@ export function chatsUi({ h, btn, act, get, post, api, go, sheet, ask, toast, re
     view(list) {
       const text = h('textarea', { rows: 5, required: true, placeholder: 'ИВТб-1301-06-00; https://max.ru/join/…' });
       const file = h('input', { type: 'file', accept: '.csv,.txt', onchange: act(async () => { if (file.files[0]) text.value = await readTable(file.files[0]); }) });
-      const fresh = list.filter(c => !c.grp), ready = list.filter(c => c.grp);
+      const fresh = list.filter(c => !c.grp && !c.wide), shared = list.filter(c => c.wide), ready = list.filter(c => c.grp);
       return h('div', { class: 'stack' }, !me().office && backBtn(), h('h1', {}, 'Чаты групп'),
         h('p', {}, 'Ссылку увидят студенты группы с учёткой ВятГУ и преподаватели, которые ведут у неё пары.'),
         fresh.length > 0 && [h('h2', {}, 'Выберите группу'), h('p', { class: 'small soft' }, 'В эти чаты добавили бота.'), h('div', { class: 'list' }, fresh.map(row))],
         ready.length > 0 && [h('h2', {}, `Привязаны к группам: ${ready.length}`), h('div', { class: 'list' }, ready.map(row))],
-        h('h2', {}, 'Добавить'),
+        h('h2', {}, 'Кафедры и факультеты'), shared.length > 0 && h('div', { class: 'list' }, shared.map(row)), btn('Добавить общий чат', act(() => common())),
+        h('h2', {}, 'Добавить чаты групп'),
         h('form', { class: 'stack', onsubmit: act(async () => {
           const r = await post('/chats', { text: text.value });
           await refresh();

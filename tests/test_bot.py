@@ -206,7 +206,7 @@ def test_only_admin_login_resets_the_room(c, experts):
     assert c.get("/api/me", headers=fresh).json()["reset"] and c.get("/api/me", headers=fresh).json()["room"] == room
     assert c.get("/api/me", headers=student).status_code == 401
     live = c.get("/api/receptions", headers=enter("student", "a")).json()
-    assert len(live) == 1 and live[0]["waiting"] == 3 and len(c.get("/api/chats", headers=fresh).json()) == 3
+    assert len(live) == 1 and live[0]["waiting"] == 3 and len(c.get("/api/chats", headers=fresh).json()) == 5
 
 
 def test_expert_password_opens_nothing_real(c, experts):
