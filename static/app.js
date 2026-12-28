@@ -6,6 +6,7 @@ import { splitUi } from './split.js';
 import { ratingUi } from './rating.js';
 import { courseworkUi } from './coursework.js';
 import { pulseUi } from './pulse.js';
+import { deadlinesUi } from './deadlines.js';
 import { alertsUi } from './alerts.js';
 import { aiUi } from './ai.js';
 import { placesUi } from './places.js';
@@ -454,6 +455,8 @@ const rating = ratingUi({ h, btn, act, get, post, go, toast, refresh, backBtn, t
 rating.onQuiz(() => startQuiz({}));
 const pulse = pulseUi({ h, btn, icon, act, get, post, go, toast, refresh, backBtn, human, me: () => me });
 screens.questions = pulse.screen;
+const deadlines = deadlinesUi({ h, btn, icon, act, api, get, post, go, ask, toast, refresh, backBtn, plural, when: ts => when(ts), shortGroup: g => shortGroup(g), me: () => me });
+screens.deadlines = deadlines.screen;
 const coursework = courseworkUi({ h, btn, icon, act, api, get, post, go, back: () => back(), sheet, ask, toast, refresh, backBtn, plural, when: ts => when(ts), shortGroup: g => shortGroup(g), verify: (...a) => verify(...a), me: () => me });
 screens.coursework = coursework.screen; screens.newCoursework = coursework.create;
 screens.rating = rating.screen;
@@ -479,17 +482,17 @@ screens.today = {
   tab: 'today', poll: 10000,
   async load({ day }) {
     if (!me.grp) { queueMicrotask(() => go('profile', {}, true)); return null; }
-    const [s, live, g, notes, groupChat, calls, asked] = await Promise.all([get(`/schedule?everywhere=${everywhere()}${day ? '&day=' + day : ''}`).catch(e => {
+    const [s, live, g, notes, groupChat, calls, asked, due] = await Promise.all([get(`/schedule?everywhere=${everywhere()}${day ? '&day=' + day : ''}`).catch(e => {
       if (e.status !== 503 && e.status !== 404) throw e;
       return { missing: e.message, wrong: e.status === 404 }; // без расписания остальное на экране работает
-    }), get('/receptions'), studies() ? get('/graph') : { nodes: [] }, get('/notices'), get('/chat'), get('/alerts'), get('/pulse/new')]);
+    }), get('/receptions'), studies() ? get('/graph') : { nodes: [] }, get('/notices'), get('/chat'), get('/alerts'), get('/pulse/new'), get('/deadlines')]);
     const d = await directory();
     if (!s.missing && s.today >= s.from && s.today <= s.to) nearby = s.next && !ahead(s.lessons, s.today) ? [...s.lessons, ...await get(`/schedule?everywhere=${everywhere()}&day=${s.next}`).then(x => x.lessons, () => [])] : s.lessons; // расписание приходит по две недели: в последние выходные следующая пара уже в новом файле
-    return { s, live, notes, groupChat, calls, asked, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
+    return { s, live, notes, groupChat, calls, asked, due, d, gaps: g.nodes.filter(n => n.level === 'gap'), minute: mskMinutes() }; // минута перерисовывает «ещё 20 мин»
   },
   view(data, args) {
     if (!data) return h('p', {}, 'Выбираем группу');
-    const { s, live, gaps, notes, groupChat, calls, asked, d: dirs } = data, teacher = me.role === 'teacher';
+    const { s, live, gaps, notes, groupChat, calls, asked, due, d: dirs } = data, teacher = me.role === 'teacher';
     const unread = notes.filter(n => !n.read && n.created_at * 1000 > Date.now() - 14 * 864e5);
     return [
       h('section', { class: 'hero' }, h('header', { class: 'top' }, me.groups.length > 1
@@ -499,7 +502,7 @@ screens.today = {
         !everywhere() && round('share', 'Поделиться расписанием', act(() => shareLink(`Расписание ${me.grp}${me.subgroup ? `, подгруппа ${me.subgroup}` : ''}`, me.group_link))),
         round('user', 'Профиль', () => go('profile'))),
       s.missing ? h('div', { class: 'next' }, h('span', { class: 'what' }, 'Расписания пока нет')) : upcoming(s, dirs)),
-      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', { class: 'live' }, live.map(liveRow)), pulse.rail(asked), !everywhere() && chat.button(groupChat),
+      h('div', { class: 'today' }, h('div', { class: 'rail' }, alerts.fresh(calls), live.length > 0 && h('section', { class: 'live' }, live.map(liveRow)), pulse.rail(asked), deadlines.rail(due), !everywhere() && chat.button(groupChat),
         !teacher && unread.length > 0 && h('section', { class: 'list' }, inbox(unread)),
         !teacher && (notes.length > unread.length || calls.some(a => a.read)) && h('button', { type: 'button', class: 'link', onclick: () => go('notices') }, 'Прошлые объявления'),
         teacher && btn([icon('write'), 'Написать группе'], writeToGroup, 'wide write'),
@@ -655,6 +658,7 @@ async function lessonSheet(x, moodle) {
     studies() && (mine.length ? [h('div', { class: 'list' }, mine.map(m => h('button', { type: 'button', class: 'item', onclick: () => { box.close(); go('material', { id: m.id }); } }, h('span', { class: 'grow' }, m.title), nodeTag(m)))),
       mine.some(m => !m.empty) && btn('Тест по предмету', act(async () => { box.close(); await startQuiz({ subject: x.subject }); }), 'main')]
       : h('p', { class: 'soft' }, 'По этому предмету пока нет материалов. Тему и лекцию добавляет преподаватель.')),
+    x.own && defended(x) && btn('Поставить срок сдачи', () => { box.close(); go('deadlines', { subject: x.subject, title: x.topic?.title, groups: x.groups }); }, 'quiet'),
     x.teacher && (studies() || x.own) && pulse.block(x),
     now && btn('Показать на графе, с чем связана тема', () => { box.close(); scope = ''; go('graph', { id: now.id }); }),
     defended(x) && (live || canOpen(x)) && (live ? btn(live.joined ? 'Моя очередь на защиту' : `Записаться на защиту, в очереди ${live.waiting}`, () => { box.close(); go('reception', { code: live.code }); }, 'quiet')
@@ -1182,6 +1186,7 @@ const SERVICES = [
   { name: 'Свободные аудитории', about: 'На пару или на несколько подряд', icon: 'places', open: () => go('places', { tab: 'rooms' }) },
   { name: 'Пары преподавателя', about: 'Когда и в какой аудитории', icon: 'user', open: () => go('places', { tab: 'teachers' }) },
   { name: 'Приём и очередь', about: 'Защита лабораторных и практик', icon: 'receptions', who: () => !me.office, open: () => go('receptions') },
+  { name: 'Сроки сдачи', about: 'Что и к какому дню сдать', icon: 'check', who: () => !me.office, open: () => go('deadlines') },
   { name: 'Темы курсовых', about: 'Выбор до срока, спорные темы решает жребий', icon: 'list', who: () => !me.office, open: () => go('coursework') },
   { name: 'Рейтинг по тестам', about: 'Баллы за проверку себя', icon: 'repeat', who: studies, open: () => go('rating') },
 ];
