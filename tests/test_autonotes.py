@@ -180,7 +180,7 @@ def test_moodle_lectures_replace_samples(world, c):  # noqa: F811
     """У предмета с лекциями Moodle заготовок нет, пары идут по лекциям. Предмет показа остаётся на месте."""
     from app import demo as sample
     db, uid = world
-    for i, (subject, title) in enumerate([(s, f"Лекция {n} о XII в") for s in ("История России", "Информатика") for n in range(1, 4)] + [("Физика", "Одна лекция")], 10):
+    for i, (subject, title) in enumerate([(s, f"Лекция {n} о XII в") for s in ("История России", "Информатика", "Математика") for n in range(1, 4)] + [("Физика", "Одна лекция")], 10):
         db.execute("INSERT INTO moodle_topics(grp,course_id,item,subject,title,term,ord,wide) VALUES(?,1,?,?,?,'осень 2022',?,1)", (config.MOODLE_GROUP, f"s{i}", subject, title, i))
     main.topics.deliver_history(db, db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
     for m in db.execute("SELECT id FROM materials WHERE owner_id=? AND (title LIKE '%лекция%' OR title LIKE '%Лекция%')", (uid,)).fetchall():
@@ -194,8 +194,9 @@ def test_moodle_lectures_replace_samples(world, c):  # noqa: F811
     titles = [f"Лекция {n} о XII в." for n in range(1, 4)]
     assert has("История России") == set(titles)
     assert "Сложность алгоритмов" in has("Информатика") and set(titles) < has("Информатика")
+    assert has("Математика") == {*titles, "Матрицы и операции над ними"}  # тема, на которой видна связь предметов, остаётся
     assert {"Одна лекция", "Законы Ньютона"} < has("Физика")
-    assert g["lectures"] == [{"subject": "Информатика", "n": 3}, {"subject": "История России", "n": 3}, {"subject": "Физика", "n": 1}]
+    assert g["lectures"] == [{"subject": "Информатика", "n": 3}, {"subject": "История России", "n": 3}, {"subject": "Математика", "n": 3}, {"subject": "Физика", "n": 1}]
     room = c.get("/api/me", headers=guest).json()["room"]
     assert sample.program(db, room)["История России"] == titles and sample.program(db, room)["Информатика"] == sample.COURSES["Информатика"]
 

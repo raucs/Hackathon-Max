@@ -33,7 +33,7 @@ COMMANDS = [("today", "Пары сегодня"), ("tomorrow", "Пары зав�
             ("notices", "Объявления преподавателей"),
             ("chat", "Чат моей группы"), ("find", "Поиск по справочнику"), ("group", "Выбрать группу"), ("help", "Что умеет бот")]
 WORDS = {"today": "сегодня расписание пары", "tomorrow": "завтра", "now": "сейчас", "queue": "приём прием приёмы приемы очередь",
-         "notices": "объявления объявление", "chat": "чат", "find": "найти справка поиск", "group": "группа привязать", "unlink": "отвязать",
+         "notices": "объявления объявление", "chat": "чат", "find": "найти справка поиск справочник", "group": "группа привязать", "unlink": "отвязать",
          "help": "помощь start начать старт привет меню команды"}
 ALIAS = {w: k for k, words in WORDS.items() for w in [k, *words.split()]}
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
@@ -164,6 +164,7 @@ def menu(private: bool, extra: list | None = None) -> list[list[dict]]:
     rows += [[cb("Сегодня", "today"), cb("Завтра", "tomorrow")], [cb("Сейчас", "now"), cb("Приёмы", "queue")]]
     if private:
         rows.append([cb("Чат группы", "chat"), cb("Группа", "group")])
+        rows.append([cb("Справочник ВятГУ", "справочник")])
     if config.BOT_NAME:
         rows.append([app_button("Открыть ВятГУру")])
     return rows
@@ -332,8 +333,8 @@ def private(db, u, text: str, think=None) -> tuple[str, list]:
     if cmd == "help":
         return hello(u)
     if cmd == "find":
-        query = text if text.lower().startswith("справк") and rest else rest  # «справка в военкомат» ищем целиком
-        return ask(db, u, u["max_id"], query, think=think) if query else ("Что найти? Например: справка в военкомат, академический отпуск, корпус 5.", menu(True))
+        query = text if text.lower().startswith("справ") and rest else rest  # «справка в военкомат» ищем целиком
+        return ask(db, u, u["max_id"], query or "справочник", think=think)
     if cmd == "group" and not rest:
         return ask_group(u)
     if cmd == "queue" and (not rest or text.startswith("/")):
@@ -485,7 +486,7 @@ def public(db, chat_id: int, user: dict, text: str, called: bool = False, think=
         db.execute("UPDATE group_chats SET grp='' WHERE id=?", (row["id"],))
         return "Чат отвязан от группы.", []
     if cmd == "find" and (not called or not rest or text.lower().startswith(("/", "найти", "поиск"))):
-        return ask(db, None, user["user_id"], rest, chat_id, think) if rest else ("Напишите, что найти: /найти справка в военкомат", [])
+        return ask(db, None, user["user_id"], rest or "справочник", chat_id, think)
     if called and not text.startswith("/") and (cmd is None or rest):  # вопрос обычными словами
         if found := busy_teacher(text) or subject_teacher(row["grp"], text):
             return found, []
@@ -742,7 +743,7 @@ def service(db, what, u, grp: str, subgroup: int = 0) -> tuple[str, list] | None
     if what in ("danger", "outage"):
         return from_admin(db, what) or (
             "Администратор ВятГУру об опасности не сообщал. Это не значит, что её нет: следите за официальными сообщениями и следуйте указаниям сотрудников университета."
-            if what == "danger" else "О сбое администратор ВятГУру не сообщал. Если не открывается приложение, закройте его и откройте снова. Если не пускает в кабинет или Moodle, напишите мне «забыл пароль»."), menu(True) if private_chat else []
+            if what == "danger" else "О сбое администратор ВятГУру не сообщал. Если не открывается приложение, закройте его и откройте снова. Если не пускает в кабинет или Moodle, напишите мне «забыл пароль».\n\nТехническая поддержка ВятГУ: (8332) 742-996, tech_support@vyatsu.ru."), menu(True) if private_chat else []
     if what == "help":
         return hello(u)
     if what == "chat":
@@ -832,6 +833,8 @@ def ask(db, u, max_id, question: str, chat_id: int | None = None, think=None) ->
     # вопрос уходит нейросети, только если сам спросивший разрешил это в приложении
     allowed = row is not None and llm.enabled() and ai.consent(row) == "yes"
     text, rows = answers.answer(question, model if allowed else None)
+    if chat_id is not None:  # такие кнопки меняют сообщение для всех, в общем чате они выключены
+        rows = [row for row in rows if row[0]["type"] != "callback"]
     lost = text == answers.unknown(answers.clean(question))
     if lost and failed:
         text += "\n\n" + failed[0]
@@ -842,6 +845,8 @@ def ask(db, u, max_id, question: str, chat_id: int | None = None, think=None) ->
             rows = [[cb("Спросить нейросеть", "ai:ask|" + question[:200])]] + rows
         else:
             text += "\n\nС нейросетью отвечу и на такое. Разрешить её можно в личке со мной: напишите «нейросеть»."
+    if chat_id is None and answers.section_for(answers.clean(question)):  # у раздела свои кнопки, общее меню под ними не поместится
+        return text, rows + ([[app_button("Открыть ВятГУру")]] if config.BOT_NAME else [])
     return text, rows + (menu(True) if chat_id is None else [])
 
 

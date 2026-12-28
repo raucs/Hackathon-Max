@@ -535,7 +535,7 @@ def test_questions_in_private(c, max_api):
 @pytest.mark.parametrize("question, part", [
     ("пгсас условия", "10%"), ("повышеная степендия", "10%"), ("перездача экзамена", "не больше двух раз"), ("сколько раз можно переcдать", "не больше двух раз"),
     ("отчесление", "По инициативе вуза"), ("какие бывают стипендии", "Социальная"), ("стипендия президента", "условий у меня нет"),
-    ("кто проректор по учебной работе", "Никулин"), ("ректорат", "Седов"), ("почта ректора", "посмотрите на странице"),
+    ("кто проректор по учебной работе", "Никулин"), ("ректорат", "Седов"), ("почта ректора", "rector@vyatsu.ru"), ("телефон проректора по науке", "64-15-91"),
     ("как перевестись из другого вуза", "зачислении в порядке перевода"), ("передача документов", "")])
 def test_typos_and_management(question, part):
     assert part in answers.answer(question)[0]
@@ -631,3 +631,44 @@ def test_polite_question_gets_answer_not_greeting():
     assert "10%" in answers.answer("Добрый день, подскажите, пожалуйста, условия назначения ПГАС")[0]
     assert "Московская" in answers.answer("адрес вятгу")[0]
     assert "36 часов" in answers.answer("что будет если не ходить на пары")[0]
+
+
+# ---------- справочный центр ----------
+def test_every_record_is_found():
+    """Каждая запись справочника находится по своему названию и не уходит в расписание или разговор."""
+    d = answers.DIRECTORY
+    asks = [(h["q"], h["where"]) for h in d["help"]] + [(f["name"], f["url"]) for f in d["forms"]]
+    asks += [("бланк " + f["name"].replace("Заявление ", ""), f["url"]) for f in d["forms"]]
+    asks += [(start + f["name"], f["phone"]) for f in d["faculties"] for start in ("", "деканат ", "телефон ", "почта ", "где находится ")]
+    asks += [(start + c["name"], c["phone"]) for c in d["chairs"] for start in ("", "телефон ", "где ")]
+    asks += [(q.format(b["n"]), b["address"]) for b in d["buildings"] for q in ("корпус {}", "где корпус {}", "{} корпус", "телефон корпуса {}")]
+    asks += [(q.format(x["n"]), x["phone"]) for x in d["dorms"] for q in ("общежитие {}", "где {} общежитие")]
+    lost = [q for q, part in asks if answers.intent(q) is not None or part not in answers.answer(q)[0] + str(answers.answer(q)[1])]
+    assert not lost
+
+
+@pytest.mark.parametrize("question, part", [
+    ("справочник", "Нажмите раздел"), ("Справка", "Нажмите раздел"), ("справочный центр", "Нажмите раздел"), ("найти", "Нажмите раздел"),
+    ("контакты", "ОКР"), ("куда обращаться?", "ОКР"), ("справки", "личном кабинете"), ("где взять справку", "личном кабинете"), ("бланки", "Бланков на сайте"),
+    ("какие есть факультеты?", "Электротехнический"), ("список деканатов", "Колледж"), ("кафедры", "физики"), ("адреса корпусов", "23. "), ("общежития", "Октябрьский"),
+    ("сессия", "сколько раз можно пересдать"), ("окр", "5-108")])
+def test_sections(c, max_api, question, part):
+    r = say(c, max_api, question)
+    assert part in r["text"] and len(r["text"]) < 3900
+    rows = [b for row in r["attachments"][0]["payload"]["buttons"] for b in row]
+    lost = [b["payload"] for b in rows if b["type"] == "callback" and answers.answer(b["payload"])[0] == answers.unknown(answers.clean(b["payload"]))]
+    assert not lost  # кнопка раздела ведёт к ответу
+
+
+@pytest.mark.parametrize("question, part", [
+    ("кафедра ЭВМ", "электронных вычислительных"), ("заведующий кафедрой физики", "Хлебов"), ("кафедра магии", "нет"), ("факультет магии", "нет"), ("корпус 99", "Корпуса 99"),
+    ("общежитие 12", "нет"), ("выписка оценок", "период"), ("потерял диплом", "дубликата документа"), ("архив", "6-103"), ("психолог", "742-965"),
+    ("как оплатить обучение", "32-74-74"), ("долг за обучение", "32-74-74"), ("техподдержка", "742-996"), ("перезачет предметов", "перезачете"),
+    ("телефон колледжа", "Вахрушева"), ("справка на детское пособие", "что я учусь")])
+def test_directory_questions(question, part):
+    assert answers.intent(question) is None and part in answers.answer(question)[0]
+
+
+def test_section_in_group_chat_has_no_dead_buttons(c, max_api):
+    r = say(c, max_api, "/справочник", 60, CHAT)
+    assert "Справочник ВятГУ" in r["text"] and "callback" not in str(r)

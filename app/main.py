@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import ai, alerts, auth, autonotes, bot, chats, config, coursework, deadlines, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, pulse, queue, rating, schedule, split, topics, univer
+from . import ai, alerts, answers, auth, autonotes, bot, chats, config, coursework, deadlines, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, pulse, queue, rating, schedule, split, topics, univer
 from .db import connect, get_db, init, prepared, tx
 
 MAX_MATERIALS = 300
@@ -560,7 +560,7 @@ def keep_queue(db, space: str) -> None:
 def seed_notes(db, uid: int) -> None:
     ready = demo.from_moodle(db, db.execute("SELECT space FROM users WHERE id=?", (uid,)).fetchone()["space"])
     for subject, title, body in demo.NOTES:
-        if subject in ready:
+        if subject in ready and title not in demo.KEEP:
             continue
         mid = add_material(db, uid, subject, title, "note", body)
         demo.seed_answers(db, uid, mid, title)
@@ -1700,6 +1700,15 @@ def act(code: str, action: Literal["leave", "yield", "finished", "close", "skip"
 @app.get("/api/directory")
 def directory():
     return DIRECTORY
+
+
+@app.get("/api/directory/answer")
+def directory_answer(q: str = Query(min_length=2, max_length=200), u=Depends(auth.current_user)):
+    """Поиск в «Справке» ничего не нашёл: готовый ответ бота. Пустой text значит, что и бот не знает. Нейросеть здесь не спрашиваем."""
+    text, rows = answers.answer(q)
+    if text == answers.unknown(answers.clean(q)):
+        text, rows = "", []
+    return {"text": text, "links": [{"text": b["text"], "url": b["url"]} for row in rows for b in row if b["type"] == "link"]}
 
 
 @app.get("/")

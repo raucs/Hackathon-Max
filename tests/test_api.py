@@ -251,6 +251,16 @@ def test_page_and_policy(c):
     assert c.post("/api/me/teacher", json={"code": "bad", "name": "Иванова А.И."}, headers=demo(c)).status_code == 403
 
 
+def test_directory_answers_like_bot(c):
+    """Поиск в «Справке» ничего не нашёл: приходит готовый ответ бота, без кнопок самого бота."""
+    u, ask = demo(c), lambda q: c.get("/api/directory/answer", params={"q": q}, headers=u).json()
+    r = ask("условия ПГАС")
+    assert "10%" in r["text"] and all(x["url"].startswith("https://") for x in r["links"])
+    assert "Пугач" in ask("ректор")["text"] and ask("корпуса")["links"]
+    assert ask("фывапролдж") == {"text": "", "links": []}
+    assert c.get("/api/directory/answer", params={"q": "ПГАС"}).status_code in (401, 403)
+
+
 def test_delete_me(c):
     u = demo(c)
     c.delete("/api/me", headers=u)

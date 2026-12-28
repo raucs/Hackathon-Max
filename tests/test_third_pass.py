@@ -108,6 +108,6 @@ def test_admin_message_reaches_bot(c, max_api):
 
 
 @pytest.mark.parametrize("question, part", [("кто декан", "какого факультета"), ("как позвонить в деканат", "какого факультета"), ("кто такой Пугач", "Ректор"),
-                                            ("вай фай пароль", "не нашёл"), ("оплата обучения", "не нашёл"), ("забыл пароль", "auth/restore")])
+                                            ("вай фай пароль", "не нашёл"), ("оплата обучения", "32-74-74"), ("забыл пароль", "auth/restore")])
 def test_directory_does_not_mislead(question, part):
     assert part in answers.answer(question)[0]
