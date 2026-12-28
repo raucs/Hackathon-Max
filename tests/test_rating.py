@@ -44,8 +44,8 @@ def test_season():
     at = lambda s: time.mktime(time.strptime(s, "%Y-%m-%d"))  # noqa: E731
     assert [rating.season(at(d))[1] for d in ("2026-12-26", "2027-01-15", "2027-03-01", "2027-09-02")] == \
         ["осень 2026", "осень 2026", "весна 2027", "осень 2027"]
-    assert rating.faculty("ИВТб-1301-06-00") == rating.faculty("ИНБб-4301-02-00") != ""
-    assert rating.faculty("ЛВб-1301-01-00") == ""
+    assert rating.stream("ИВТб-1301-06-00") == rating.stream("ИВТб-1303-06-00") == "ИВТб, 1 курс"
+    assert len({rating.stream(g) for g in ("ИВТб-1301-06-00", "ИВТб-2301-06-00", "ИНБб-1301-02-00")}) == 3
 
 
 def test_demo_quiz_moves_place(c):
@@ -60,8 +60,8 @@ def test_demo_quiz_moves_place(c):
     assert c.post(f"/api/quiz/{quiz['id']}/answer", json={"n": 0, "choice": items[0]["right"]}, headers=u).json()["points"] == 0
     after = c.get("/api/rating", headers=u).json()
     assert after["me"]["points"] == before["me"]["points"] + len(items) and after["me"]["place"] < before["me"]["place"]
-    wide = c.get("/api/rating?scope=faculty", headers=u).json()
-    assert wide["total"] == 24 and wide["faculty"].startswith("Факультет автоматики") and len(wide["rows"]) <= rating.TOP + 1
+    wide = c.get("/api/rating?scope=stream", headers=u).json()
+    assert wide["total"] == 24 and wide["stream"] == "ИВТб, 1 курс" and len(wide["rows"]) <= rating.TOP + 1
     assert c.get("/api/rating", headers=demo(c, role="teacher")).status_code == 403
 
 
