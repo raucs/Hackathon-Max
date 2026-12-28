@@ -2,7 +2,7 @@
 import pytest
 
 from app import chats, schedule
-from tests.test_api import c, demo, fresh_limits, head  # noqa: F401
+from tests.test_api import c, demo, fresh_limits, head, office  # noqa: F401
 from tests.test_topics import DAY, lesson, plan  # noqa: F401
 
 PAIR = {"day": DAY, "start": "00:00", "subject": "Информатика", "sub": 0}
@@ -12,7 +12,7 @@ PAIR = {"day": DAY, "start": "00:00", "subject": "Информатика", "sub"
 def who(c):
     first = demo(c)
     room = c.get("/api/me", headers=first).json()["room"]
-    return lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}, headers=first).json()["token"])
+    return lambda pid: office(room) if pid == "a1" else head(c.post("/api/login/demo", json={"room": room, "person": pid}, headers=first).json()["token"])
 
 
 def test_question_stays_anonymous(c, who, plan):
