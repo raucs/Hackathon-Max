@@ -212,14 +212,14 @@ def test_schedule_survives_site_failure(c, monkeypatch):
     period = {"id": "1_1_21122026_03012027", "from": "2026-12-21", "to": "2027-01-03"}
     lesson = {"date": "2026-12-21", "start": "08:20", "end": "09:50", "subject": "Физика", "kind": "Лекция", "teacher": "", "room": "", "sub": 2}
     db = main.connect()
-    for key, value in (("index", {"ИВТб-1301-06-00": [period]}), ("pdf:" + period["id"], {"v": [lesson]})):
+    for key, value in (("index", {"ИНБб-1301-02-00": [period]}), ("pdf:" + period["id"], {"v": [lesson]})):
         db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,1)", (key, json.dumps(value)))
     db.close()
     monkeypatch.setattr(config, "SCHEDULE_HOST", "http://127.0.0.1:9")
     schedule._failed.clear()
     r = c.get("/api/schedule?day=2026-12-26", headers=demo(c)).json()
     assert r["lessons"][0]["mine"] is False and r["subgroups"] == {"Физика": [2]}
-    assert c.get("/api/groups?q=ивтб13").json() == ["ИВТб-1301-06-00"]
+    assert c.get("/api/groups?q=инбб13").json() == ["ИНБб-1301-02-00"]
     # копия отдаётся сразу, обновление идёт в фоне, после неудачи на экране появляется пометка
     for _ in range(100):
         if not schedule._updating:
@@ -255,24 +255,24 @@ def test_delete_me(c):
 def test_reception_only_for_labs_and_practice(c, monkeypatch):
     """Записываются на защиту практик и лабораторных, на лекцию нельзя."""
     lesson = lambda subject, kind: {"subject": subject, "kind": kind, "teacher": "Петров П.П.", "sub": 0}  # noqa: E731
-    plan = [lesson("Физика", "Лекция"), lesson("История", "Лекция"), lesson("Физика", "Практическое занятие"), lesson("Сети", "Лабораторная работа")]
+    plan = [lesson("Химия", "Лекция"), lesson("История", "Лекция"), lesson("Химия", "Практическое занятие"), lesson("Сети", "Лабораторная работа")]
     monkeypatch.setattr(split, "semester", lambda grp: (plan, True))
     monkeypatch.setattr(split, "defended", REAL_DEFENDED)
     room = c.get("/api/me", headers=demo(c)).json()["room"]
     who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
     new = lambda u, subject, name="Петров П.П.": c.post("/api/receptions", headers=u, json={"teacher": name, "subject": subject, "room": "1-1", "minutes": 60})  # noqa: E731
     elder, teacher, student = who("s102"), who("t1"), who("s101")
-    assert [x["subject"] for x in c.get("/api/receptions/subjects", headers=elder).json()] == ["Сети", "Физика"]
+    assert [x["subject"] for x in c.get("/api/receptions/subjects", headers=elder).json()] == ["Сети", "Химия"]
     for u in (elder, teacher):
-        assert [new(u, x).status_code for x in ("История", "Выдуманный", "Физика", "Сети")] == [409, 409, 200, 200]
+        assert [new(u, x).status_code for x in ("История", "Выдуманный", "Химия", "Сети")] == [409, 409, 200, 200]
     # обычный студент очередь не открывает, староста не может вписать чужое имя, а при недоступном расписании ждёт преподавателя
-    assert new(student, "Физика").status_code == 403 and c.get("/api/receptions/subjects", headers=student).status_code == 403
-    assert new(elder, "Физика", "Мельников М.М.").status_code == 409
-    code = new(elder, "Физика").json()["code"]
+    assert new(student, "Химия").status_code == 403 and c.get("/api/receptions/subjects", headers=student).status_code == 403
+    assert new(elder, "Химия", "Мельников М.М.").status_code == 409
+    code = new(elder, "Химия").json()["code"]
     assert c.get("/api/receptions/" + code, headers=student).json()["by_teacher"] is False
     assert c.post(f"/api/receptions/{code}/join", json={}, headers=student).status_code == 200
     monkeypatch.setattr(split, "defended", lambda grp: None)
-    assert new(elder, "Физика").status_code == 503 and new(teacher, "Физика").status_code == 200
+    assert new(elder, "Химия").status_code == 503 and new(teacher, "Химия").status_code == 200
     # очередь, которую студент открыл до этого правила, закрывается при запуске, остальные остаются
     db = connect()
     db.execute("UPDATE receptions SET host_id=(SELECT id FROM users WHERE space=? AND person='s101') WHERE code=?", (room, code))
@@ -299,21 +299,21 @@ def test_demo_is_filled(c):
 def test_reception_is_closed_for_strangers(c, monkeypatch):
     """В очередь попадают только студенты своей группы, вторую такую же очередь открыть нельзя."""
     lesson = lambda subject, teacher: {"subject": subject, "kind": "Лабораторная работа", "teacher": teacher, "sub": 0}  # noqa: E731
-    monkeypatch.setattr(split, "semester", lambda grp: ([lesson("Программирование", "Петров П.П."), lesson("Сети", "Петров П.П.")], True))
+    monkeypatch.setattr(split, "semester", lambda grp: ([lesson("Информатика", "Петров П.П."), lesson("Сети", "Петров П.П.")], True))
     monkeypatch.setattr(split, "defended", REAL_DEFENDED)
     room = c.get("/api/me", headers=demo(c)).json()["room"]
     who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
     new = lambda u, subject, **extra: c.post("/api/receptions", headers=u, json={"teacher": "Петров П.П.", "subject": subject, "room": "1-1", "minutes": 60, **extra})  # noqa: E731
     teacher, elder, student = who("t1"), who("s102"), who("s101")
     assert new(teacher, "Сети").status_code == 403  # предмет группы, но ведёт его другой
-    assert new(teacher, "Программирование", grp="ЮРб-1101-01-00").status_code == 403
+    assert new(teacher, "Информатика", grp="ЮРб-1101-01-00").status_code == 403
     first, second = new(elder, "Сети").json(), new(elder, "Сети").json()
     assert second == {"code": first["code"], "existing": True}
     join = lambda u: c.post(f"/api/receptions/{first['code']}/join", json={}, headers=u).status_code  # noqa: E731
     assert [join(who(p)) for p in ("s201", "t1", "a1")] == [403, 403, 403] and join(student) == 200
     assert c.get("/api/rating", headers=who("a1")).status_code == 403
     # имя и группа в демо взяты из тестовой базы
-    for body in ({"name": "Образцова Анна Игоревна"}, {"grp": "ИВТб-1302-06-00"}):
+    for body in ({"name": "Образцова Анна Игоревна"}, {"grp": "ИНБб-1302-02-00"}):
         assert c.patch("/api/me", json=body, headers=student).status_code == 403
     db = connect()
     db.execute("UPDATE receptions SET until_at=? WHERE code=?", (int(time.time()) - 60, first["code"]))
@@ -413,7 +413,7 @@ def test_one_reception_for_all_groups(c):
     """Преподаватель принимает сразу несколько групп: одна очередь, один жребий, у каждой группы свои непринятые."""
     room = c.get("/api/me", headers=demo(c)).json()["room"]
     who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
-    a, b, d = "ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"
+    a, b, d = "ИНБб-1301-02-00", "ИНБб-1302-02-00", "ИНБс-1301-01-00"
     t, one, two, three = who("t1"), who("s101"), who("s201"), who("s301")
     assert [g["grp"] for g in c.get("/api/receptions/groups", headers=t).json()] == [a, b, d]
     assert c.get("/api/receptions/groups", headers=one).status_code == 403
@@ -425,12 +425,12 @@ def test_one_reception_for_all_groups(c):
     assert sees(t, code) and sees(two, code) and not sees(one, code) and step(one, code, "join").status_code == 403
     assert step(two, code, "join").status_code == 200
     # запись ещё идёт: приём расширяется, записанные остаются
-    assert new(t, a, b).json() == {"code": code, "added": "ИВТб-1301"}
+    assert new(t, a, b).json() == {"code": code, "added": "ИНБб-1301"}
     assert sees(one, code) and not sees(three, code) and step(one, code, "join").status_code == 200
     assert new(t, a).json() == {"code": code, "existing": True}
     seen = c.get(f"/api/receptions/{code}", headers=one).json()
     assert seen["groups"] == [a, b] and sorted(e["grp"] for e in seen["entries"]) == [a, b]
-    assert "ИВТб-1301, ИВТб-1302" in step(three, code, "join").json()["detail"]
+    assert "ИНБб-1301, ИНБб-1302" in step(three, code, "join").json()["detail"]
     step(t, code, "close")
     assert new(t, a, b, d).status_code == 409  # список закрыт, менять состав поздно
     assert c.post(f"/api/receptions/{code}/draw/number", json={"number": "7"}, headers=t).status_code == 200
@@ -446,27 +446,27 @@ def test_one_reception_for_all_groups(c):
 
 def test_all_groups_checked_by_schedule(c, monkeypatch):
     monkeypatch.setattr(split, "defended", REAL_DEFENDED)
-    a, b, d = "ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"
+    a, b, d = "ИНБб-1301-02-00", "ИНБб-1302-02-00", "ИНБс-1301-01-00"
     lab = lambda subject: {"subject": subject, "kind": "Лабораторная работа", "teacher": "Петров П.П.", "sub": 0}  # noqa: E731
-    monkeypatch.setattr(split, "semester", lambda grp: ([lab("Программирование"), lab("Информатика")] if grp != d else [lab("Информатика")], True))
+    monkeypatch.setattr(split, "semester", lambda grp: ([lab("Информатика"), lab("Физика")] if grp != d else [lab("Физика")], True))
     t = demo(c, role="teacher")
-    assert {g["grp"]: g["subjects"] for g in c.get("/api/receptions/groups", headers=t).json()}[b] == ["Программирование"]
+    assert {g["grp"]: g["subjects"] for g in c.get("/api/receptions/groups", headers=t).json()}[b] == ["Информатика"]
     new = lambda subject, *groups: c.post("/api/receptions", headers=t, json={"teacher": "", "subject": subject, "room": "1-1", "minutes": 60, "groups": groups} | {"teacher": "Я я"}).status_code  # noqa: E731
-    assert new("Информатика", a, b) == 403 and new("Программирование", a, d) == 409 and new("Программирование", a, b) == 200
+    assert new("Физика", a, b) == 403 and new("Информатика", a, d) == 409 and new("Информатика", a, b) == 200
 
 
 def test_teacher_writes_to_chosen_group(c, monkeypatch):
     lesson = {"date": "2026-12-26", "start": "08:20", "end": "09:50", "subject": "Математика", "kind": "Лекция", "teacher": "", "room": "", "sub": 0}
-    monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"lessons": [lesson if g != "ИВТб-1303-06-00" else {**lesson, "subject": "Физкультура"}]})
+    monkeypatch.setattr(schedule, "for_group", lambda g, d=None: {"lessons": [lesson if g != "ИНБс-1301-01-00" else {**lesson, "subject": "Физкультура"}]})
     room = c.get("/api/me", headers=demo(c)).json()["room"]
     who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
-    t, a, b = who("t1"), "ИВТб-1301-06-00", "ИВТб-1302-06-00"
+    t, a, b = who("t1"), "ИНБб-1301-02-00", "ИНБб-1302-02-00"
     say = lambda u, **x: c.post("/api/notices", headers=u, data=x).status_code  # noqa: E731
     reads = lambda pid: "Только второй" in c.get("/api/notices", headers=who(pid)).text  # noqa: E731
     assert {p["id"][:2] for p in c.get(f"/api/notices/people?grp={b}", headers=t).json()} == {"s2"}
     assert say(t, text="Только второй", grp=b) == 200 and reads("s201") and not reads("s101") and not reads("s301")
     assert "Только второй" in c.get(f"/api/notices?grp={b}", headers=t).text and "Только второй" not in c.get(f"/api/notices?grp={a}", headers=t).text
-    assert say(t, text="Не моя группа", grp="ИВТб-1303-06-00") == 403 and say(who("s101"), text="Я студент", grp=b) == 403
+    assert say(t, text="Не моя группа", grp="ИНБс-1301-01-00") == 403 and say(who("s101"), text="Я студент", grp=b) == 403
     assert "Только второй" not in c.get(f"/api/notices?grp={b}", headers=who("s101")).text  # студенту чужая группа не открывается
     assert c.get("/api/me", headers=t).json()["grp"] == a
 
@@ -477,7 +477,7 @@ def test_planned_reception(c):
     room = c.get("/api/me", headers=demo(c)).json()["room"]
     who = lambda pid: head(c.post("/api/login/demo", json={"room": room, "person": pid}).json()["token"])  # noqa: E731
     t, s, later = who("t1"), who("s201"), datetime.now(MSK) + timedelta(days=2)
-    new = lambda **x: c.post("/api/receptions", headers=t, json={"teacher": "Любой", "subject": "Сети", "room": "1-1", "minutes": 60, "groups": ["ИВТб-1302-06-00"], **x})  # noqa: E731
+    new = lambda **x: c.post("/api/receptions", headers=t, json={"teacher": "Любой", "subject": "Сети", "room": "1-1", "minutes": 60, "groups": ["ИНБб-1302-02-00"], **x})  # noqa: E731
     at = lambda d: {"day": d.date().isoformat(), "start": d.strftime("%H:%M")}  # noqa: E731
     for bad in (at(later - timedelta(days=3)), at(later + timedelta(days=200)), {"day": at(later)["day"]}, {"start": "10:00"}, {**at(later), "start": "25:00"}):
         assert new(**bad).status_code == 400, bad
@@ -493,8 +493,8 @@ def test_planned_reception(c):
 def test_teacher_sees_own_lessons_in_all_groups(c, monkeypatch):
     day = schedule.today().isoformat()
     base = {"date": day, "start": "08:20", "end": "09:50", "subject": "Математика", "kind": "Лекция", "teacher": "", "room": "1-1", "sub": 0}
-    lab = lambda start, room: {**base, "start": start, "end": start[:3] + "59", "subject": "Программирование", "kind": "Лабораторная работа", "room": room, "sub": 1}  # noqa: E731
-    a, b, d = "ИВТб-1301-06-00", "ИВТб-1302-06-00", "ИВТб-1303-06-00"
+    lab = lambda start, room: {**base, "start": start, "end": start[:3] + "59", "subject": "Информатика", "kind": "Лабораторная работа", "room": room, "sub": 1}  # noqa: E731
+    a, b, d = "ИНБб-1301-02-00", "ИНБб-1302-02-00", "ИНБс-1301-01-00"
     plans = {a: [base, lab("10:00", "1-2")], b: [base, lab("11:45", "1-3"), {**base, "start": "14:00", "subject": "Физкультура"}]}
 
     def for_group(g, when=None):

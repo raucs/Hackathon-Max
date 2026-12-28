@@ -451,7 +451,7 @@ def seed_demo(db, space: str) -> None:
     name = univer.person(demo.TEACHER)["name"]
     others = [x["id"] for x in univer.students(demo.GROUP) if x["id"] != demo.STUDENT]
     people = [add_person(db, space, pid) for pid in others[:4]]
-    subject, room = "Программирование", "1-109"
+    subject, room = "Информатика", "1-109"
     old = add_reception(db, space, teacher, True, demo.GROUP, 0, name, subject, room, now() - 86400)
     db.execute("UPDATE receptions SET state='done' WHERE id=?", (old,))
     for uid in people[:2]:  # первого приняли, второго не успели: сегодня он пойдёт первым
@@ -492,7 +492,7 @@ def seed_notices(db, space: str) -> None:
 def seed_queue(db, space: str) -> None:
     """Открытый приём, на который уже записались трое."""
     teacher = db.execute("SELECT id, name FROM users WHERE space=? AND person=?", (space, demo.TEACHER)).fetchone()
-    fresh = add_reception(db, space, teacher["id"], True, demo.GROUP, 0, teacher["name"], "Программирование", "1-109", now() + 3 * 3600)
+    fresh = add_reception(db, space, teacher["id"], True, demo.GROUP, 0, teacher["name"], "Информатика", "1-109", now() + 3 * 3600)
     others = [x["id"] for x in univer.students(demo.GROUP) if x["id"] != demo.STUDENT][1:4]
     for pid, work in zip(others, ("Лабораторная 3", "Лабораторная 4", "Лабораторная 3")):
         db.execute("INSERT INTO entries(reception_id,user_id,name,work,ticket) SELECT ?,id,name,?,? FROM users WHERE space=? AND person=?",
