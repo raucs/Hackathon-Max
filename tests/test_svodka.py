@@ -66,7 +66,9 @@ def test_new_room_starts_calm(c):
     db = connect()
     db.execute("UPDATE alerts SET created_at=created_at-7200 WHERE about='moodle'")
     db.close()
-    assert not c.get("/api/alerts", headers=who).json()[0]["actual"]
+    # студент проверку прошлого гостя уже не видит, администратор может её удалить, а начальное сообщение осталось
+    assert [a["about"] for a in c.get("/api/alerts", headers=who).json()] == [""]
+    assert [a["actual"] for a in c.get("/api/alerts", headers=admin).json()] == [False, True]
 
 
 def test_teacher_attaches_lecture(c, monkeypatch):

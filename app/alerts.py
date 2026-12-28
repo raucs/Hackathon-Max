@@ -10,12 +10,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from . import auth, chats, univer
-from .db import connect, get_db, tx
+from .db import connect, get_db, prepared, tx
 
 router = APIRouter(prefix="/api")
 KEEP = 14 * 86400  # старше двух недель не показываем
 PER_DAY = 30
-DEMO_FRESH = 3600  # в общей демо-комнате чужая проба «Moodle не работает» не должна пугать следующего гостя
+DEMO_FRESH = 900  # в демо чужая проба пропадает сама: сообщение всем не должно встречать следующего гостя
 SCHEMA = """
 -- about: о какой системе речь, новое сообщение о ней сменяет прежнее. state: down не работает, up снова работает, info просто новость
 CREATE TABLE IF NOT EXISTS alerts(
@@ -44,11 +44,15 @@ class Alert(BaseModel):
 def alerts(u=Depends(auth.current_user), db=Depends(get_db)):
     """Новые сверху. actual: о той же системе ничего новее не писали."""
     admin, seen, out = chats.is_admin(u), set(), []
+    first = prepared(db, u["space"], "alerts") if u["space"] != "real" else 0
     for r in db.execute("SELECT a.*, (SELECT COUNT(*) FROM alert_reads r WHERE r.alert_id=a.id) seen,"
                         " EXISTS(SELECT 1 FROM alert_reads r WHERE r.alert_id=a.id AND r.user_id=?) done"
                         " FROM alerts a WHERE space=? AND created_at>? ORDER BY id DESC LIMIT 50", (u["id"], u["space"], int(time.time()) - KEEP)):
+        old = u["space"] != "real" and r["id"] > first and time.time() - r["created_at"] > DEMO_FRESH
+        if old and not admin:
+            continue
         out.append({k: r[k] for k in ("id", "about", "state", "text", "created_at")}
-                   | {"actual": r["about"] not in seen and not (u["space"] != "real" and r["about"] and time.time() - r["created_at"] > DEMO_FRESH), "read": bool(r["done"]), "seen": r["seen"] if admin else 0})
+                   | {"actual": r["about"] not in seen and not old, "read": bool(r["done"]), "seen": r["seen"] if admin else 0})
         if r["about"]:
             seen.add(r["about"])
     return out

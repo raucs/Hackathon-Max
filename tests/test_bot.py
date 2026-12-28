@@ -209,6 +209,32 @@ def test_only_admin_login_resets_the_room(c, experts):
     assert len(live) == 1 and live[0]["waiting"] == 3 and len(c.get("/api/chats", headers=fresh).json()) == 5
 
 
+def test_guest_cannot_empty_the_shared_room(c, experts):
+    enter = lambda login, n: head(c.post("/api/login/account", json={"login": login, "password": experts[login], "device": n * 32}).json()["token"])  # noqa: E731
+    owner = enter("admin", "c")
+    c.post("/api/demo/reset", json={}, headers=owner)
+    owner, guest = enter("admin", "c"), enter("student", "a")
+    room = c.get("/api/me", headers=guest).json()["room"]
+    host, office = (head(c.post("/api/login/demo", json={"room": room, "person": x}, headers=guest).json()["token"]) for x in ("t1", "a1"))
+    ids = lambda path, h, key="id": [x[key] for x in c.get(f"/api/{path}", headers=h).json()]  # noqa: E731
+    notice = ids("notices", host)[0]
+    kept = [f"notices/{notice}", f"deadlines/{ids('deadlines', host)[0]}", f"coursework/{ids('coursework', host, 'code')[0]}"]
+    assert {c.delete("/api/" + x, headers=host).status_code for x in kept} == {409}
+    chat, alert = ids("chats", office)[0], ids("alerts", office)[0]
+    assert c.delete(f"/api/chats/{chat}", headers=office).status_code == c.delete(f"/api/alerts/{alert}", headers=office).status_code == 409
+    assert c.patch(f"/api/chats/{chat}", json={"grp": GRP, "title": "x"}, headers=office).status_code == 409
+    # своё гость удаляет, а тот, кто вошёл паролем администратора, удаляет всё
+    c.post("/api/alerts", json={"text": "Моя проба"}, headers=office)
+    assert c.delete(f"/api/alerts/{ids('alerts', office)[0]}", headers=office).status_code == 200 and ids("alerts", office) == [alert]
+    assert c.delete(f"/api/alerts/{alert}", headers=owner).status_code == 200
+    # завершённый приём возвращается через десять минут, причём один на всех
+    c.post(f"/api/receptions/{ids('receptions', host, 'code')[0]}/end", json={}, headers=host)
+    assert ids("receptions", guest, "code") == []
+    with main.connect() as db:
+        db.execute("UPDATE cache SET at=at-601 WHERE key LIKE 'no_queue:%'")
+    assert len(ids("receptions", guest, "code")) == 1 and len(ids("receptions", guest, "code")) == 1
+
+
 def test_expert_password_opens_nothing_real(c, experts):
     post = lambda login, pw, **kw: c.post("/api/login/account", json={"login": login, "password": pw, **kw}).status_code  # noqa: E731
     assert post(" Student ", "Tiger 234") == 200  # клавиатура телефона ставит заглавную

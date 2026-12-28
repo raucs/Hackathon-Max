@@ -18,12 +18,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from . import ai, alerts, auth, bot, chats, config, coursework, deadlines, demo, extract, files, knowledge, lectures, llm, moodle, places, planner, pulse, queue, rating, schedule, split, topics, univer
-from .db import connect, get_db, init, tx
+from .db import connect, get_db, init, prepared, tx
 
 MAX_MATERIALS = 300
 mimetypes.add_type("font/woff2", ".woff2")  # в образе сервера этого типа в системном списке нет
 # пароли демо публичные, поэтому место, которое оно займёт, ограничено
 MAX_ROOMS, DEMO_MATERIALS, DEMO_TEXT = 1000, 70, 200_000_000
+NEW_QUEUE = 600  # через сколько секунд без открытой записи общая комната заводит новый приём
 DEMO_LECTURE = 30_000  # лекцию преподавателя получает каждый студент группы, поэтому в демо она короче
 MAX_BODY = 64 * 1024 * 1024
 CSP = ("default-src 'self'; script-src 'self' https://st.max.ru/js/max-web-app.js; img-src 'self' data: blob:; "
@@ -77,7 +78,27 @@ def plan_topics() -> None:
         db.close()
 
 
-app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+# что лежит в общей комнате с самого начала и по какому полю адреса это находится
+PREPARED = {
+    "/api/alerts/{aid}": ("alerts", "id", "aid"), "/api/notices/{nid}": ("notices", "id", "nid"), "/api/deadlines/{did}": ("deadlines", "id", "did"),
+    "/api/chats/{cid}": ("group_chats", "id", "cid"), "/api/coursework/{code}": ("courseworks", "code", "code"),
+}
+
+
+def keep_prepared(request: Request, authorization: str = Depends(auth.credentials), db=Depends(get_db)) -> None:
+    """Начальное наполнение общей комнаты гость не удаляет: следующий пришёл бы в пустую. Своё удаляется как обычно."""
+    if request.method not in ("DELETE", "PATCH") or request.scope["route"].path not in PREPARED:
+        return
+    mine = auth.session(db, authorization)
+    if univer.is_admin(mine["via"]) or mine["space"] != shared_room(db):
+        return
+    table, column, name = PREPARED[request.scope["route"].path]
+    row = db.execute(f"SELECT id FROM {table} WHERE {column}=? AND space=?", (request.path_params[name], mine["space"])).fetchone()
+    if row and row["id"] <= prepared(db, mine["space"], table):
+        raise HTTPException(409, "Это часть общей демо-комнаты, её видят все гости. Удалить и изменить можно то, что добавили вы")
+
+
+app = FastAPI(title="ВятГУру", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(keep_prepared)])
 app.include_router(chats.router)
 app.include_router(split.router)
 app.include_router(rating.router)
@@ -326,6 +347,7 @@ def clear_room(db, space: str) -> None:
     db.execute("DELETE FROM users WHERE space=?", (space,))
     for table in ("topics", "topic_off", "group_chats", "split_fixes", "split_modes"):
         db.execute(f"DELETE FROM {table} WHERE space=?", (space,))
+    db.execute("DELETE FROM cache WHERE key IN (?,?)", ("prepared:" + space, "no_queue:" + space))
     planner.forget(space)
 
 
@@ -443,6 +465,8 @@ def seed_demo(db, space: str) -> None:
     db.execute("INSERT INTO alerts(space,author_id,text,created_at) VALUES(?,?,?,?)", (space, admin, demo.ALERT, now()))
     # ссылки пустые: настоящий чат в демо показывать нельзя, адрес демо увидят посторонние
     seed_chats(db, space)
+    last = {t: db.execute(f"SELECT COALESCE(MAX(id),0) i FROM {t} WHERE space=?", (space,)).fetchone()["i"] for t, _, _ in PREPARED.values()}
+    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("prepared:" + space, json.dumps(last), now()))
 
 
 def seed_chats(db, space: str) -> None:
@@ -473,6 +497,21 @@ def seed_queue(db, space: str) -> None:
     for pid, work in zip(others, ("Лабораторная 3", "Лабораторная 4", "Лабораторная 3")):
         db.execute("INSERT INTO entries(reception_id,user_id,name,work,ticket) SELECT ?,id,name,?,? FROM users WHERE space=? AND person=?",
                    (fresh, work, secrets.token_hex(4), space, pid))
+
+
+def keep_queue(db, space: str) -> None:
+    """Гость закрыл запись или завершил приём: через десять минут в общей комнате снова есть куда записаться."""
+    if space != shared_room(db):
+        return
+    key = "no_queue:" + space
+    if db.execute("SELECT 1 FROM receptions r JOIN users u ON u.id=r.host_id WHERE r.space=? AND u.person=? AND r.grp=? AND r.state='signup' AND r.start_at<=? AND r.until_at>?",
+                  (space, demo.TEACHER, demo.GROUP, now(), now())).fetchone():
+        db.execute("DELETE FROM cache WHERE key=?", (key,))
+        return
+    db.execute("INSERT OR IGNORE INTO cache VALUES(?,'',?)", (key, now()))
+    with tx(db):  # удаляет строку только один из одновременных запросов, он и заводит приём
+        if db.execute("DELETE FROM cache WHERE key=? AND at<?", (key, now() - NEW_QUEUE)).rowcount:
+            seed_queue(db, space)
 
 
 def seed_notes(db, uid: int) -> None:
@@ -1368,6 +1407,7 @@ def to_end(db, rid: int, entry_id: int, why: int) -> None:
 @app.get("/api/receptions")
 def receptions(u=Depends(auth.current_user), db=Depends(get_db)):
     expire(db, u["space"])
+    keep_queue(db, u["space"])
     teacher = u["role"] == "teacher"  # преподаватель видит свои приёмы во всех группах, а чужие ему не нужны
     rows = db.execute(
         "SELECT r.*, (SELECT COUNT(*) FROM entries e WHERE e.reception_id=r.id AND e.state<>'done') waiting,"
@@ -1499,8 +1539,9 @@ def create_reception(x: NewReception, u=Depends(opener), db=Depends(get_db)):
             return {"code": old["code"], "added": short([g for g in both if g not in has])}
         active = db.execute("SELECT COUNT(*) c FROM receptions WHERE host_id=? AND state<>'done' AND until_at>?",
                             (u["id"], now())).fetchone()["c"]
-        if active >= 5:
-            raise HTTPException(409, "У вас уже пять открытых приёмов, завершите лишние")
+        limit = 30 if u["space"] == shared_room(db) else 5  # в общей комнате один преподаватель на всех гостей
+        if active >= limit:
+            raise HTTPException(409, "У вас уже слишком много открытых приёмов, завершите лишние")
         rid = add_reception(db, u["space"], u["id"], u["role"] == "teacher", grps[0], x.subgroup, x.teacher.strip(),
                             x.subject.strip(), x.room.strip(), until)
         if begin:

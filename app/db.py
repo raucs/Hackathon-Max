@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -141,3 +142,9 @@ def tx(db: sqlite3.Connection):
         db.execute("ROLLBACK")
         raise
     db.execute("COMMIT")
+
+
+def prepared(db: sqlite3.Connection, space: str, table: str) -> int:
+    """Последний номер строки, с которой комната открылась. Всё, что больше, добавили гости."""
+    row = db.execute("SELECT value FROM cache WHERE key=?", ("prepared:" + space,)).fetchone()
+    return json.loads(row["value"]).get(table, 0) if row else 0
