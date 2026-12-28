@@ -101,7 +101,7 @@ def test_failures_do_not_loop_forever(world, api, monkeypatch):  # noqa: F811
     monkeypatch.setattr(moodle, "lecture", down)
     autonotes.save(db, on=True)
     waits = [autonotes.step() for _ in range(6)]
-    assert waits[0] == 30 and waits[-1] == 600 and api.sent == []  # сбой Moodle не повод выдумывать по названию
+    assert waits[0] == 30 and waits[-1] == autonotes.PAUSE and api.sent == []  # сбой Moodle не повод выдумывать по названию
     autonotes.step()
     assert not autonotes.state(db)["on"] and len(autonotes.report(db)["failed"]) == 2
 
@@ -174,3 +174,27 @@ def test_ready_lecture_appears_in_demo_by_itself(world, api, monkeypatch, c):  #
     assert "Стек" in nodes and len(api.sent) == asked  # гость Moodle и нейросеть не трогает
     assert c.post(f"/api/lectures/{nodes['Стек']['id']}", headers=guest).status_code in (403, 409)
     assert not c.get(f"/api/materials/{nodes['Стек']['id']}", headers=guest).json().get("versions")
+
+
+def test_moodle_lectures_replace_samples(world, c):  # noqa: F811
+    """У предмета с лекциями Moodle заготовок нет, пары идут по лекциям. Предмет показа остаётся на месте."""
+    from app import demo as sample
+    db, uid = world
+    for i, (subject, title) in enumerate([(s, f"Лекция {n} о XII в") for s in ("История России", "Информатика") for n in range(1, 4)] + [("Физика", "Одна лекция")], 10):
+        db.execute("INSERT INTO moodle_topics(grp,course_id,item,subject,title,term,ord,wide) VALUES(?,1,?,?,?,'осень 2022',?,1)", (config.MOODLE_GROUP, f"s{i}", subject, title, i))
+    main.topics.deliver_history(db, db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
+    for m in db.execute("SELECT id FROM materials WHERE owner_id=? AND (title LIKE '%лекция%' OR title LIKE '%Лекция%')", (uid,)).fetchall():
+        db.execute("UPDATE materials SET body=? WHERE id=?", (LONG, m["id"]))
+        autonotes.remember(db, m["id"], "lecture", LONG)
+    order = [t["subject"] for t in autonotes.pending(db, db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())]
+    assert order == ["Программирование"] * 2
+    guest = demo(c)
+    g = c.get("/api/graph", headers=guest).json()
+    has = lambda s: {n["title"] for n in g["nodes"] if n["subject"] == s}  # noqa: E731
+    titles = [f"Лекция {n} о XII в." for n in range(1, 4)]
+    assert has("История России") == set(titles)
+    assert "Сложность алгоритмов" in has("Информатика") and set(titles) < has("Информатика")
+    assert {"Одна лекция", "Законы Ньютона"} < has("Физика")
+    assert g["lectures"] == [{"subject": "Информатика", "n": 3}, {"subject": "История России", "n": 3}, {"subject": "Физика", "n": 1}]
+    room = c.get("/api/me", headers=guest).json()["room"]
+    assert sample.program(db, room)["История России"] == titles and sample.program(db, room)["Информатика"] == sample.COURSES["Информатика"]

@@ -849,6 +849,7 @@ screens.graph = {
           intro || '', h('div', { class: 'legend small' }, ['gap', 'ok', 'strong', ''].filter(l => own.some(n => !n.empty && n.level === l)).map(l => h('span', {}, h('i', { class: 'dot l-' + (l || (web ? 'dark' : 'none')) }), LEVEL[l])),
           own.some(n => n.empty) && h('span', {}, h('i', { class: web ? 'dot pale' : 'dot hollow' }), 'нет конспекта'), own.some(n => n.live) && h('span', {}, h('i', { class: 'dot live' }), 'идёт сейчас')),
         fromMoodle ? h('p', { class: 'small' }, fromMoodle) : '',
+        !about && g.lectures?.length ? h('p', { class: 'small' }, h('b', {}, 'Конспекты по лекциям Moodle: '), g.lectures.map((x, i) => [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', onclick: () => { scope = 's:' + x.subject; picked = null; refresh(); } }, `${x.subject}, ${x.n}`)])) : '',
         gaps.length ? h('p', {}, h('b', {}, 'Повторить: '), gaps.map(x => x.title).join(', ')) : '',
         near.length ? h('p', { class: 'small' }, h('b', {}, 'Связан с предметами: '), near.map((b, i) => { const s = b.a === about ? b.b : b.a; return [i > 0 && ', ', h('button', { type: 'button', class: 'link inline', title: b.why.join(', '), onclick: () => { scope = 's:' + s; refresh(); } }, s), !brief && b.why.length > 0 && ` (${b.why.join(', ')})`]; })) : '',
         own.every(n => n.empty) ? btn('Добавить конспект для теста', () => go('add', about ? { subject: about } : {}), 'wide')

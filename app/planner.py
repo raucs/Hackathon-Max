@@ -43,7 +43,7 @@ def spread(items: list[str], fixed: list[str]) -> list[str]:
 
 def courses(db, space: str, grp: str) -> dict[str, dict[str, list[str]]]:
     if space != "real":
-        return {s: {"lecture": t, **demo.WORK.get(s, {})} for s, t in demo.COURSES.items()}
+        return {s: {"lecture": t, **demo.WORK.get(s, {})} for s, t in demo.program(db, space).items()}
     row = db.execute("SELECT value FROM cache WHERE key=?", ("course:" + grp,)).fetchone() if grp and grp == config.MOODLE_GROUP else None
     return json.loads(row["value"]) if row else {}
 

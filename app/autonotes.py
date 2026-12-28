@@ -7,8 +7,10 @@
 import hashlib
 import json
 import logging
+import re
 import secrets
 import time
+from collections import Counter
 
 from . import ai, config, demo, llm, moodle, topics
 from .db import connect, tx
@@ -16,12 +18,14 @@ from .db import connect, tx
 log = logging.getLogger("autonotes")
 KEY = "autonotes"
 TRIES = 3
+MANY = 3  # столько лекций предмета хватает, чтобы убрать в демо написанные нами примеры
 SCHEMA = """
 -- Что сделала нейросеть. made: отпечаток её текста, по нему видно, правил ли его потом человек
 CREATE TABLE IF NOT EXISTS auto_notes(
   material_id INTEGER PRIMARY KEY REFERENCES materials ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT '',
   made TEXT NOT NULL DEFAULT '', tries INTEGER NOT NULL DEFAULT 0, why TEXT NOT NULL DEFAULT '');
 """
+PAUSE = 120  # Moodle сбоит часто, но ненадолго: дольше двух минут не ждём
 _fails = 0  # неудачи подряд: чем их больше, тем дольше ждём
 
 
@@ -78,8 +82,14 @@ def _who(u) -> dict:
 
 
 def pending(db, u) -> list:
-    return db.execute("SELECT m.id, m.title, m.subject, t.course_id, t.item, COALESCE(a.tries,0) tries" + _FROM +
-                      f"AND m.body='' AND COALESCE(a.tries,0)<{TRIES} GROUP BY m.id ORDER BY tries, t.ord, m.id", _who(u)).fetchall()
+    rows = db.execute("SELECT m.id, m.title, m.subject, t.course_id, t.item, COALESCE(a.tries,0) tries" + _FROM +
+                      f"AND m.body='' AND COALESCE(a.tries,0)<{TRIES} GROUP BY m.id ORDER BY t.ord, m.id", _who(u)).fetchall()
+    # по одной теме из каждого предмета по кругу: иначе последние предметы ждали бы, пока закончатся первые
+    seen, turn = Counter(), {}
+    for r in rows:
+        turn[r["id"]] = seen[r["subject"]]
+        seen[r["subject"]] += 1
+    return sorted(rows, key=lambda r: (r["tries"], turn[r["id"]]))
 
 
 def report(db) -> dict:
@@ -126,8 +136,26 @@ def lectures(db) -> list[tuple[str, str, str]]:
     for m in db.execute("SELECT m.*" + _FROM + "AND a.kind='lecture' GROUP BY m.id ORDER BY t.ord, m.id", _who(u)).fetchall():
         body = _public(m["body"], names) if mark(db, m) == "lecture" else ""
         if len(body) >= 200 and _public(m["title"], names):
-            out.append((subjects.get(m["subject"].lower(), m["subject"]), m["title"], body))
+            title = re.sub(r"\s(в|вв|г|гг)$", r"\g<0>.", m["title"])  # «в XIII в»: точку в конце названия срезала загрузка
+            out.append((subjects.get(m["subject"].lower(), m["subject"]), title, body))
     return out
+
+
+def settle(db, space: str) -> None:
+    """Решает для новой комнаты, какие предметы идут по лекциям Moodle. Потом не меняется, иначе темы пар прыгали бы на глазах у гостей."""
+    found: dict[str, list[str]] = {}
+    for subject, title, _ in lectures(db) if in_demo(db) else []:
+        found.setdefault(subject, []).append(title)
+    found = {s: t for s, t in found.items() if len(t) >= MANY and s != demo.SHOW}
+    db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("lectures:" + space, json.dumps(found, ensure_ascii=False), int(time.time())))
+
+
+def counts(db, u) -> list[dict]:
+    """Сколько на графе гостя лекций из Moodle, по предметам, больше всего первыми."""
+    if u["space"] == "real":
+        return []
+    return [dict(r) for r in db.execute("SELECT m.subject, COUNT(*) n FROM materials m JOIN auto_notes a ON a.material_id=m.id JOIN shelf s ON s.material_id=m.id AND s.user_id=?"
+                                       " WHERE a.kind='demo' GROUP BY m.subject ORDER BY n DESC, m.subject", (u["id"],))]
 
 
 def share(db, uid: int, ready: list | None = None) -> int:
@@ -238,7 +266,7 @@ def step() -> float:
             db.execute("INSERT INTO auto_notes(material_id,tries,why) VALUES(?,?,?) ON CONFLICT(material_id) DO UPDATE SET tries=tries+excluded.tries, why=excluded.why",
                        (t["id"], TRIES if final else 1, str(e)))
             _fails = 0 if final else _fails + 1
-            return min(600, 15 * 2 ** _fails) if _fails else 1
+            return min(PAUSE, 15 * 2 ** _fails) if _fails else 1
         _fails = 0
         with tx(db):
             # пока модель думала, человек мог написать своё или удалить тему

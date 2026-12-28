@@ -360,7 +360,7 @@ def clear_room(db, space: str) -> None:
     db.execute("DELETE FROM users WHERE space=?", (space,))
     for table in ("topics", "topic_off", "group_chats", "split_fixes", "split_modes"):
         db.execute(f"DELETE FROM {table} WHERE space=?", (space,))
-    db.execute("DELETE FROM cache WHERE key IN (?,?)", ("prepared:" + space, "no_queue:" + space))
+    db.execute("DELETE FROM cache WHERE key IN (?,?,?)", ("prepared:" + space, "no_queue:" + space, "lectures:" + space))
     planner.forget(space)
 
 
@@ -460,6 +460,7 @@ def add_person(db, space: str, pid: str) -> int:
 
 
 def seed_demo(db, space: str) -> None:
+    autonotes.settle(db, space)
     teacher = add_person(db, space, demo.TEACHER)
     name = univer.person(demo.TEACHER)["name"]
     others = [x["id"] for x in univer.students(demo.GROUP) if x["id"] != demo.STUDENT]
@@ -528,7 +529,10 @@ def keep_queue(db, space: str) -> None:
 
 
 def seed_notes(db, uid: int) -> None:
+    ready = demo.from_moodle(db, db.execute("SELECT space FROM users WHERE id=?", (uid,)).fetchone()["space"])
     for subject, title, body in demo.NOTES:
+        if subject in ready:
+            continue
         mid = add_material(db, uid, subject, title, "note", body)
         results = demo.RESULTS.get(title)
         if results:
@@ -712,7 +716,7 @@ def course(db, u, subject: str) -> dict:
     if u["role"] != "teacher":
         raise HTTPException(403, "Тему занятия ставит преподаватель")
     if u["space"] != "real":
-        found, source = demo.COURSES.get(subject, []), "demo"
+        found, source = demo.program(db, u["space"]).get(subject, []), "demo"
     elif moodle.enabled() and u["grp"] == config.MOODLE_GROUP:
         try:
             found, source = moodle.choices(subject), "moodle"
@@ -1069,7 +1073,7 @@ def graph(u=Depends(auth.current_user), db=Depends(get_db)):
                        "level": lv.get(m["id"], ""), "empty": not m["body"], "term": m["term"] or "", "ord": m["ord"] or 0,
                        "day": time.strftime("%Y-%m-%d", time.gmtime(m["start_at"] + 3 * 3600)) if m["start_at"] else "",  # дата пары по Москве
                        "live": bool(m["start_at"] and m["start_at"] <= now() < m["end_at"])} for m in items],
-            "links": links, "concepts": concepts, "bridges": bridges, "moodle": moodle_state(db, u)}
+            "links": links, "concepts": concepts, "bridges": bridges, "lectures": autonotes.counts(db, u), "moodle": moodle_state(db, u)}
 
 
 def moodle_state(db, u) -> dict | None:
