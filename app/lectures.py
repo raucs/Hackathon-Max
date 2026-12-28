@@ -52,7 +52,7 @@ def _work(uid: int, mid: int, say) -> str:
             if not t:
                 raise HTTPException(409, "Эта тема не из Moodle. Загрузите файл лекции сами")
             with _loading:
-                text = moodle.lecture(t["course_id"], t["item"])
+                text = moodle.lecture(t["course_id"], t["item"], m["title"])
             _swap(db, uid, mid, "", text)
             came = "Текст лекции загружен. "
         u = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()

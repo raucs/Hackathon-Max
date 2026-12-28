@@ -637,7 +637,7 @@ function topicForm(x, moodle, done) {
     toast(!title.value.trim() ? 'Тема убрана' : at_once ? 'Тема на графе у группы' : 'Тема сохранена');
   });
   const open = x.topic && x.topic.start_at * 1000 <= Date.now();
-  const file = h('input', { type: 'file', hidden: true, accept: '.pptx,.pdf,.docx,.md,.txt', onchange: act(async () => {
+  const file = h('input', { type: 'file', hidden: true, accept: '.pptx,.ppt,.pdf,.docx,.doc,.odt,.odp,.md,.txt', onchange: act(async () => {
     const f = new FormData(), chosen = file.files[0];
     file.value = '';
     if (!chosen) return;
@@ -913,7 +913,7 @@ screens.add = {
   view(_, args) {
     const box = h('div', { class: 'stack' }, backBtn(), h('h1', {}, 'Новый материал'));
     subjectInput(args.subject).then(({ input, field }) => {
-      const files = h('input', { type: 'file', multiple: true, required: true, accept: '.md,.txt,.pptx,.pdf,.docx' });
+      const files = h('input', { type: 'file', multiple: true, required: true, accept: '.md,.txt,.pptx,.ppt,.pdf,.docx,.doc,.odt,.odp' });
       const title = h('input', { maxlength: 120, required: true }), body = h('textarea', { minlength: 40, required: true, placeholder: 'Матрица — это прямоугольная таблица чисел…' });
       const unsaved = draft('add', [title, body]);
       const check = () => { if (!input.value.trim()) { input.focus(); throw new ApiError(400, 'Укажите предмет'); } return input.value.trim(); };
@@ -994,7 +994,7 @@ screens.material = {
 };
 /** Дописывает текст файла в конец конспекта. */
 function fileButton(m) {
-  const files = h('input', { type: 'file', multiple: true, hidden: true, accept: '.md,.txt,.pptx,.pdf,.docx', onchange: act(async () => {
+  const files = h('input', { type: 'file', multiple: true, hidden: true, accept: '.md,.txt,.pptx,.ppt,.pdf,.docx,.doc,.odt,.odp', onchange: act(async () => {
     const f = new FormData(); f.append('subject', m.subject); f.append('material_id', m.id);
     for (const x of files.files) f.append('files', x);
     toast('Загружаю и ищу связи');

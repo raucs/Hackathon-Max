@@ -8,12 +8,14 @@ import pdfplumber
 from docx import Document
 from pptx import Presentation
 
+from . import oldoffice
+
 MAX_FILE = 20 * 1024 * 1024
 MAX_UNPACKED = 200 * 1024 * 1024
 MAX_XML = 30 * 1024 * 1024  # разметка целиком разворачивается в памяти, поэтому её предел ниже, чем у картинок
 MAX_TEXT = 200_000
 MAX_PAGES = 200
-KINDS = {".md": "note", ".txt": "note", ".pptx": "slides", ".pdf": "doc", ".docx": "doc"}
+KINDS = {".md": "note", ".txt": "note", ".pptx": "slides", ".pdf": "doc", ".docx": "doc", ".ppt": "slides", ".doc": "doc", ".odp": "slides", ".odt": "doc"}
 
 
 def _check_zip(data: bytes) -> None:
@@ -23,6 +25,15 @@ def _check_zip(data: bytes) -> None:
             raise ValueError("Файл слишком большой после распаковки")
 
 
+def _shapes(shapes):
+    """Фигуры слайда вместе с теми, что внутри групп: схемы и подписи обычно сгруппированы."""
+    for x in shapes:
+        if hasattr(x, "shapes"):
+            yield from _shapes(x.shapes)
+        else:
+            yield x
+
+
 def _pptx(data: bytes) -> str:
     _check_zip(data)
     out = []
@@ -30,7 +41,7 @@ def _pptx(data: bytes) -> str:
         title = slide.shapes.title
         head = " ".join(title.text_frame.text.split()) if title is not None and title.has_text_frame else ""
         body = []
-        for shape in slide.shapes:
+        for shape in _shapes(slide.shapes):
             if title is not None and shape.shape_id == title.shape_id:
                 continue
             if shape.has_text_frame:
@@ -44,7 +55,10 @@ def _pptx(data: bytes) -> str:
 def _docx(data: bytes) -> str:
     _check_zip(data)
     out = []
-    for p in Document(io.BytesIO(data)).paragraphs:
+    for p in Document(io.BytesIO(data)).iter_inner_content():
+        if hasattr(p, "rows"):
+            out += [line for row in p.rows if (line := " | ".join(dict.fromkeys(" ".join(c.text.split()) for c in row.cells)).strip(" |"))]
+            continue
         text = p.text.strip()
         if text:
             out.append(("## " if p.style.name.lower().startswith(("heading", "заголовок")) else "") + text)
@@ -62,6 +76,11 @@ def _pdf(data: bytes) -> str:
     return re.sub(r"(?<![.!?:;\n])\n(?=[а-яёa-z(])", " ", text)  # продолжение предложения
 
 
+def _odf(data: bytes) -> str:
+    _check_zip(data)
+    return oldoffice.odf(data)
+
+
 def _plain(data: bytes) -> str:
     for enc in ("utf-8-sig", "cp1251"):
         try:
@@ -74,15 +93,17 @@ def _plain(data: bytes) -> str:
     return re.sub(r"\A---\n.*?\n---\n", "", text.replace("\r\n", "\n"), flags=re.S)  # свойства Obsidian
 
 
-def from_file(name: str, data: bytes) -> tuple[str, str, str]:
+def from_file(name: str, data: bytes, limit: int = MAX_FILE) -> tuple[str, str, str]:
     """Возвращает название, вид и текст. ValueError с понятным текстом, если файл не подошёл."""
     path = PurePath(name.replace("\\", "/"))
     ext = path.suffix.lower()
     if ext not in KINDS:
-        raise ValueError("Подходят файлы md, txt, pptx, pdf и docx")
-    if len(data) > MAX_FILE:
-        raise ValueError("Файл больше 20 МБ")
-    reader = {".pptx": _pptx, ".pdf": _pdf, ".docx": _docx}.get(ext, _plain)
+        raise ValueError("Подходят файлы md, txt, pdf, docx, doc, pptx, ppt, odt и odp")
+    if len(data) > limit:
+        raise ValueError(f"Файл больше {limit // 1024 ** 2} МБ")
+    if data[:2] == b"PK":  # новый файл иногда сохраняют со старым расширением
+        ext = {".doc": ".docx", ".ppt": ".pptx"}.get(ext, ext)
+    reader = {".pptx": _pptx, ".pdf": _pdf, ".docx": _docx, ".doc": oldoffice.doc, ".ppt": oldoffice.ppt, ".odt": _odf, ".odp": _odf}.get(ext, _plain)
     try:
         text = reader(data)
     except ValueError:

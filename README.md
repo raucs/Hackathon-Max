@@ -80,6 +80,7 @@ Python, FastAPI, SQLite и обычные HTML, CSS, JS без сборки. Н�
 | Что | Зачем | Лицензия |
 |---|---|---|
 | FastAPI, python-pptx, python-docx, pdfplumber, pymorphy3 | сервер, чтение файлов, разбор русских слов | MIT |
+| olefile | чтение старых файлов Word и PowerPoint | BSD |
 | Uvicorn, HTTPX | веб-сервер, запросы к сайту ВятГУ | BSD-3-Clause |
 | Cytoscape.js 3.35.1 | рисует граф, `static/cytoscape.js` | MIT, текст в `static/cytoscape-LICENSE.txt` |
 | Onest | шрифт интерфейса, `static/onest-*.woff2` | OFL 1.1, текст в `static/onest-LICENSE.txt` |

@@ -474,15 +474,16 @@ def load_history() -> None:
 
 # ---------- текст лекции ----------
 MAX_FILES = 6
+MAX_FILE = 80 * 1024 * 1024  # презентации с картинками бывают большими, а берёт их только сервер
 _NOT_LECTURE = re.compile(r"(?i)задани|практич|лаборатор|семинар|вопрос|тест|литератур|методич|рабочая программа|\bрпд\b|\bфос\b")
 
 
 class NoLecture(Exception):
-    """Лекцию взять не вышло. Текст можно показать человеку. later: сбой, позже может получиться."""
+    """Лекцию взять не вышло. Текст можно показать человеку. later: сбой, позже может получиться. nothing: файлов в теме нет совсем."""
 
-    def __init__(self, text: str, later: bool = False):
+    def __init__(self, text: str, later: bool = False, nothing: bool = False):
         super().__init__(text)
-        self.later = later
+        self.later, self.nothing = later, nothing
 
 
 def _download(url: str) -> bytes:
@@ -496,8 +497,8 @@ def _download(url: str) -> bytes:
             r.raise_for_status()
             for chunk in r.iter_bytes():
                 data += chunk
-                if len(data) > extract.MAX_FILE:
-                    raise ValueError("файл больше 20 МБ")
+                if len(data) > MAX_FILE:
+                    raise ValueError("файл больше 80 МБ")
     except httpx.HTTPError as e:
         raise MoodleError(_code(e, "файл лекции")) from e
     if data[:1] == b"{" and b'"errorcode"' in data[:2000]:  # отказ приходит с кодом 200
@@ -509,6 +510,9 @@ def lecture_files(sections: list[dict], item: str) -> list[tuple[str, str]]:
     """[(имя, адрес)] файлов темы. item: «s» и номер раздела или «m» и номер материала, как в course_topics."""
     modules = [m for s in sections for m in s.get("modules") or [] if m.get("uservisible", True)
                and (f"s{s.get('id', s.get('section'))}" == item or f"m{m.get('id')}" == item)]
+    # вложенный раздел в теме это материал subsection, а его файлы лежат в отдельном разделе курса
+    inner = {m.get("instance") for m in modules if m.get("modname") == "subsection"}
+    modules += [m for s in sections if s.get("component") == "mod_subsection" and s.get("itemid") in inner for m in s.get("modules") or [] if m.get("uservisible", True)]
     found = []
     for m in modules:
         name = _plain(m.get("name", "")).strip()
@@ -534,14 +538,60 @@ def lecture_files(sections: list[dict], item: str) -> list[tuple[str, str]]:
     return list(best.values())
 
 
-def lecture(course: int, item: str) -> str:
+_whole: dict[int, tuple[float, list]] = {}
+
+
+def _stems(text: str) -> set[str]:
+    return {w[:6] for w in _words(text) if len(w) > 3 and not w.isdigit()} - {"лекция", "лекции"}
+
+
+def elsewhere(sections: list[dict], title: str) -> str:
+    """Где ещё в курсе лежит лекция по этой теме: материал, в названии которого почти все слова темы. Пусто, если такого нет или их несколько одинаково похожих."""
+    need, found = _stems(title), []
+    if len(need) < 2:
+        return ""
+    for s in sections:
+        for m in s.get("modules") or []:
+            name = _plain(m.get("name", ""))
+            files = " ".join(f.get("filename") or "" for f in m.get("contents") or []) if m.get("modname") == "resource" else ""
+            own = _stems(name + " " + files)
+            share = len(need & own) / len(need)
+            if share >= 0.7 and not _OTHER_CODE.match(name.strip()) and not _NOT_LECTURE.search(name) and lecture_files(sections, f"m{m.get('id')}"):
+                found.append((share, f"m{m['id']}"))
+    found.sort(reverse=True)
+    return found[0][1] if found and (len(found) == 1 or found[0][0] > found[1][0]) else ""
+
+
+def lecture(course: int, item: str, title: str = "") -> str:
+    """Лекция темы. Если в самой теме файла нет или он не читается, ищем её по названию во всём курсе."""
+    try:
+        return _lecture(course, item)
+    except NoLecture as e:
+        if e.later or not title:
+            raise
+        at, sections = _whole.get(course, (0, []))
+        try:
+            if time.time() - at > 600:
+                sections = patient("core_course_get_contents", courseid=course)
+                _whole.clear()  # держим один курс: ответ бывает большим
+                _whole[course] = time.time(), sections
+        except (MoodleError, KeyError, TypeError) as x:
+            raise NoLecture(reason(x), True) from x
+        # весь курс нужен и для вложенных разделов: в ответе про одну тему их файлов нет
+        other = item if e.nothing and lecture_files(sections, item) else elsewhere(sections, title)
+        if not other or other == item and not e.nothing:
+            raise
+        return _lecture(course, other, sections)
+
+
+def _lecture(course: int, item: str, sections: list[dict] | None = None) -> str:
     """Текст лекции из файлов курса. NoLecture с объяснением, если взять нечего."""
     try:
         if not _state["token"]:
             _login()
-        only = {"options[0][name]": "sectionid" if item[0] == "s" else "cmid", "options[0][value]": item[1:]}
+        only = {} if sections else {"options[0][name]": "sectionid" if item[0] == "s" else "cmid", "options[0][value]": item[1:]}
         try:
-            sections = patient("core_course_get_contents", courseid=course, **only)
+            sections = sections or patient("core_course_get_contents", courseid=course, **only)
         except MoodleError as e:
             if str(e) != "invalidtoken":
                 raise
@@ -551,7 +601,7 @@ def lecture(course: int, item: str) -> str:
         raise NoLecture(reason(e), True) from e
     files = lecture_files(sections, item)
     if not files:
-        raise NoLecture("В этой теме курса нет файлов лекции: только название, ссылки или видео.")
+        raise NoLecture("В этой теме курса нет файлов лекции: только название, ссылки или видео.", nothing=True)
     texts, errors, later = [], [], False
     for name, url in files[:MAX_FILES]:
         try:
@@ -561,7 +611,7 @@ def lecture(course: int, item: str) -> str:
                 if len(text) < 40:
                     raise ValueError("на странице почти нет текста")
             else:
-                text = extract.from_file(name, data)[2]
+                text = extract.from_file(name, data, MAX_FILE)[2]
             texts.append(text)
         except (MoodleError, ValueError) as e:
             log.warning("файл курса %s не взят: %s", course, e)

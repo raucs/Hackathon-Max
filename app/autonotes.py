@@ -82,8 +82,10 @@ def _who(u) -> dict:
 
 
 def pending(db, u) -> list:
-    rows = db.execute("SELECT m.id, m.title, m.subject, t.course_id, t.item, COALESCE(a.tries,0) tries" + _FROM +
-                      f"AND m.body='' AND COALESCE(a.tries,0)<{TRIES} GROUP BY m.id ORDER BY t.ord, m.id", _who(u)).fetchall()
+    rows = db.execute("SELECT m.id, m.title, m.subject, m.body, t.course_id, t.item, COALESCE(a.tries,0) tries" + _FROM +
+                      f"AND (m.body='' OR a.kind='title') AND COALESCE(a.tries,0)<{TRIES} GROUP BY m.id ORDER BY t.ord, m.id", _who(u)).fetchall()
+    redo = state(db).get("redo")  # черновики по названию меняем на лекции только по команде --redo и только не тронутые людьми
+    rows = [r for r in rows if not r["body"] or redo and mark(db, r) == "title"]
     # по одной теме из каждого предмета по кругу: иначе последние предметы ждали бы, пока закончатся первые
     seen, turn = Counter(), {}
     for r in rows:
@@ -100,10 +102,13 @@ def report(db) -> dict:
     if not u or not term():
         return out
     out["left"] = len(pending(db, u))
+    out["drafts"] = []
     for r in db.execute("SELECT m.id, m.title, m.subject, m.body<>'' ready, COALESCE(a.kind,'') kind, COALESCE(a.why,'') why, COALESCE(a.tries,0) tries" + _FROM + "GROUP BY m.id", _who(u)):
         out["total"] += 1
         if r["ready"]:
             out[r["kind"] or "people"] += 1
+            if r["kind"] == "title" and r["why"]:
+                out["drafts"].append(f"{r['subject']}: {r['title']}. {r['why']}")
         elif r["tries"] >= TRIES:
             out["failed"].append(f"{r['subject']}: {r['title']}. {r['why']}")
     # темы, которые ещё не легли на граф: он наполняется, когда его открывают или когда начнётся работа
@@ -213,7 +218,7 @@ def _make(db, u, t, titles: bool) -> tuple[str, str, str]:
     """(вид, конспект, полный текст лекции)."""
     names = ai.names(db, u)
     try:
-        text = moodle.lecture(t["course_id"], t["item"])
+        text = moodle.lecture(t["course_id"], t["item"], t["title"])
     except moodle.NoLecture as e:
         if e.later or not titles:
             raise
@@ -248,7 +253,7 @@ def step() -> float:
         todo = pending(db, u)
         if not todo:
             if moodle.history_state()["state"] == "ok":
-                save(db, on=False, text="Готово, пустых тем не осталось")
+                save(db, on=False, redo=False, text="Готово, больше взять нечего")
             else:
                 save(db, text="Ждём, когда загрузятся темы из Moodle")
             return 10
@@ -258,7 +263,7 @@ def step() -> float:
         t = todo[0]
         save(db, text=f"Делаем: {t['subject']}: {t['title']}")
         try:
-            kind, note, lecture = _make(db, u, t, s["titles"])
+            kind, note, lecture = _make(db, u, t, s["titles"] and not t["body"])
             if len(note) < 40:
                 raise llm.Trouble("Конспект вышел пустым")
         except (moodle.NoLecture, llm.Trouble) as e:
@@ -270,8 +275,8 @@ def step() -> float:
         _fails = 0
         with tx(db):
             # пока модель думала, человек мог написать своё или удалить тему
-            if db.execute("UPDATE materials SET body=?, versions=?, ai_questions='[]' WHERE id=? AND body=''",
-                          (note, json.dumps([lecture] if lecture else [], ensure_ascii=False), t["id"])).rowcount:
+            if db.execute("UPDATE materials SET body=?, versions=?, ai_questions='[]' WHERE id=? AND body=?",
+                          (note, json.dumps([lecture] if lecture else [], ensure_ascii=False), t["id"], t["body"])).rowcount:
                 remember(db, t["id"], kind, note)
         if kind == "lecture":
             share_all(db)

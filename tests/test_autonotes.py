@@ -24,7 +24,7 @@ def world(c, api, monkeypatch):  # noqa: F811
     monkeypatch.setattr(autonotes.time, "sleep", lambda s: None)
     monkeypatch.setattr(llm, "crowded", lambda: False)
 
-    def lecture(course, item):
+    def lecture(course, item, title=""):
         if item == "s1":
             return TEXT
         raise moodle.NoLecture("нет файлов")
