@@ -42,5 +42,8 @@ MAX_API_URL = (os.getenv("MAX_API_URL") or "https://platform-api2.max.ru").rstri
 # адрес часто копируют из браузера вместе со страницей входа
 MOODLE_URL = re.sub(r"(?:/+(?:login|my))?(?:/+(?:index|token)\.php)?/*$", "", os.getenv("MOODLE_URL", "").strip().split("?")[0])
 MOODLE_TOKEN = os.getenv("MOODLE_TOKEN", "")
+# За какой семестр брать темы: «осень 2023», «весна 2024» или «все». Пусто: все, а в журнал пишется пробный отбор первой осени.
+MOODLE_TERM = os.getenv("MOODLE_TERM", "").strip().lower()
+MOODLE_COURSES = {int(x) for x in re.findall(r"\d+", os.getenv("MOODLE_COURSES", ""))}  # эти курсы берём в любом случае
 MOODLE_GROUP = (os.getenv("MOODLE_GROUP") or os.getenv("VYATSU_GROUP", "")).strip()
 SCHEDULE_HOST = "https://old.vyatsu.ru"

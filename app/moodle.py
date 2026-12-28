@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import config, extract, schedule, topics
+from . import config, extract, schedule, split, topics
 from .db import connect, tx
 
 log = logging.getLogger("moodle")
@@ -166,7 +166,8 @@ def course_sections(subject: str) -> tuple[dict | None, list[dict]]:
     """Курс предмета и его разделы. Нет подходящего курса: (None, [])."""
     if not _state["token"]:
         _login()
-    course = pick_course(call("core_enrol_get_users_courses", userid=_state["user"], returnusercount=0), subject)
+    courses = call("core_enrol_get_users_courses", userid=_state["user"], returnusercount=0)
+    course = pick_course([c for c in courses if c["id"] not in _state.get("past", ())], subject)
     if not course:
         return None, []
     return course, call("core_course_get_contents", courseid=course["id"],
@@ -263,6 +264,101 @@ def course_term(course: dict, current: bool) -> str:
     return term(int(time.time())) if current else ""
 
 
+def target() -> tuple[str, int] | None:
+    """Семестр из настройки MOODLE_TERM: («осень», 2022). None: берём все курсы."""
+    m = re.fullmatch(r"(осень|весна)\s+(20\d\d)", config.MOODLE_TERM)
+    if not m and config.MOODLE_TERM not in ("", "все", "всё"):
+        log.warning("MOODLE_TERM не понят, пишите «осень 2022», «весна 2023» или «все»")
+    return (m[1], int(m[2])) if m else None
+
+
+def first_autumns(at: float | None = None) -> list[tuple[str, int]]:
+    """Когда группа могла быть на первом курсе: по первой цифре шифра и на год раньше, если человек потерял год."""
+    m = re.match(r"[А-ЯЁа-яё]+-(\d)", config.MOODLE_GROUP)
+    if not m:
+        return []
+    d = datetime.fromtimestamp(at or time.time(), topics.MSK)
+    year = (d.year if d.month >= 8 else d.year - 1) - max(int(m[1]), 1) + 1
+    return [("осень", year), ("осень", year - 1)]
+
+
+def freshman() -> list[str]:
+    """Предметы, которые этой осенью идут у первого курса того же направления. Учебный план год от года почти не меняется.
+
+    LookupError, если сайт с расписанием не ответил.
+    """
+    m = re.match(r"[А-ЯЁа-яё]+-", config.MOODLE_GROUP)
+    out: set[str] = set()
+    for g in schedule.index() if m else ():
+        if g.startswith(m[0] + "1"):
+            lessons, complete = split.semester(g)
+            if not complete:
+                raise LookupError(schedule.SILENT)
+            out |= {x["subject"] for x in lessons if x["kind"]}
+    return sorted(out)
+
+
+def _alike(a: str, b: str) -> bool:
+    one, two = ({w[:6] for w in _words(x) if len(w) > 2} for x in (a, b))
+    return len(one & two) >= 0.6 * len(one | two) > 0
+
+
+def _named_otherwise(course: dict, season: str, year: int) -> bool:
+    """В названии курса прямо указан другой учебный год или другая половина года."""
+    text = _plain(f"{course.get('fullname', '')} {course.get('shortname') or ''}").lower()
+    y, word = re.search(r"\b20(\d\d)\s*[-/–]\s*(?:20)?(\d\d)\b", text), re.search(r"\b(осен|весен|весн)", text)
+    return bool(y and int(y[2]) == int(y[1]) + 1 and 2000 + int(y[1]) != (year if season == "осень" else year - 1)
+                or word and (word[1] == "осен") != (season == "осень"))
+
+
+def past(courses: list[dict], season: str, year: int, plan: list[str]) -> tuple[dict[int, str], dict[int, str]]:
+    """Курсы прошедшего семестра и те, что похожи, но не точно. Значение: почему.
+
+    Дате начала курса в Moodle ВятГУ одной верить нельзя. Для первой осени сверяем название с предметами первого
+    курса (plan), а дата помогает выбрать между курсами с одинаковым названием. Не уверены, значит не берём.
+    """
+    sure, doubt = {}, {}
+    fit = [c for c in courses if not _named_otherwise(c, season, year) and not _NO_LECTURES.search(course_name(c["fullname"]))]
+    dated = {c["id"] for c in fit if term(int(c.get("startdate") or 0)) == f"{season} {year}"}
+    for subject in plan:
+        same = [c["id"] for c in fit if _alike(course_name(c["fullname"]), subject)]
+        near = [i for i in same if i in dated]
+        if near or len(same) == 1:
+            sure |= dict.fromkeys(near or same, "предмет первого курса, дата совпала" if near else "предмет первого курса, дата другая")
+        else:
+            doubt |= dict.fromkeys(same, "курсов с таким названием несколько, дата не подходит ни у одного")
+    for i in dated - sure.keys():
+        if plan:
+            doubt[i] = "подходит только дата начала"
+        else:
+            sure[i] = "по дате начала"
+    return sure, {i: w for i, w in doubt.items() if i not in sure}
+
+
+def choose(courses: list[dict], current: dict[int, str]) -> tuple[dict[int, str], bool]:
+    """({номер курса: семестр} для графа, можно ли убирать остальные). Решение пишем в журнал, по нему заполняют MOODLE_COURSES."""
+    want, now, names = target(), term(int(time.time())), {c["id"]: course_name(c["fullname"]) for c in courses}
+    show = lambda ids: "; ".join(f"{names[i]} (курс {i}, {why})" for i, why in ids.items()) or "ничего"  # noqa: E731
+    firsts = first_autumns()
+    if want and " ".join(map(str, want)) == now:
+        found, doubt, plan = dict.fromkeys(current, "есть в расписании"), {}, None
+    else:
+        try:
+            plan = freshman() if want is None and firsts or want in firsts else []
+        except LookupError:
+            log.warning("отбор курсов Moodle: расписание первого курса недоступно, на графе всё остаётся как было")
+            return ({} if want else {c["id"]: course_term(c, c["id"] in current) for c in courses}), False
+        if want is None:  # ничего не убираем, только показываем, что выбрали бы
+            for season, year in firsts:
+                found, doubt = past(courses, season, year, plan)
+                log.warning("проба, MOODLE_TERM=%s %s: предметов %d: %s. Под вопросом: %s", season, year, len(found), show(found), show(doubt))
+            return {c["id"]: course_term(c, c["id"] in current) for c in courses}, False
+        found, doubt = past(courses, *want, plan)
+    found |= {i: "указан в MOODLE_COURSES" for i in names if i in config.MOODLE_COURSES}
+    log.warning("семестр %s %s: предметов %d: %s. Под вопросом, не взяли: %s", *want, len(found), show(found), show({i: w for i, w in doubt.items() if i not in found}))
+    return dict.fromkeys(found, " ".join(map(str, want))), bool(found)
+
+
 def reason(e: Exception) -> str:
     """Почему темы не загрузились, словами для студента."""
     code = str(e)
@@ -315,15 +411,29 @@ def load_history() -> None:
         _history.update(next=time.time() + (120 if str(e) in SLOW else 600), state="error", text=reason(e))
         return
     try:
-        plan = sorted({x["subject"] for x in schedule.for_group(config.MOODLE_GROUP)["lessons"]})
+        # весь семестр, а не ближайшие две недели: к концу семестра часть предметов из расписания уходит
+        lessons, complete = split.semester(config.MOODLE_GROUP)
+        plan = sorted({x["subject"] for x in lessons or schedule.for_group(config.MOODLE_GROUP)["lessons"]})
     except LookupError:
-        plan = []
+        plan, complete = [], False
     # предмет из расписания называем так же, как в расписании: у него общий цвет и общие темы
     current = {c["id"]: s for s in plan if (c := pick_course(courses, s))}
+    chosen, only = choose(courses, current)
+    narrow = target() is not None
+    if narrow and " ".join(map(str, target())) != term(int(time.time())) and chosen:
+        # «Математика» первого курса не должна попасть на пары нынешнего предмета с таким же названием
+        _state["past"] = set(chosen)
+        current = {c["id"]: s for s in plan if (c := pick_course([x for x in courses if x["id"] not in chosen], s))}
+    elif not narrow:
+        _state["past"] = set()
+    if not chosen and courses:  # расписание недоступно или семестр указан с ошибкой: прежние темы не трогаем
+        log.warning("ни один курс к семестру не отнесён, темы на графе оставили прежние")
     count, failed, whole = 0, 0, {}
     db = connect()
     try:
         for c in courses:
+            if c["id"] not in chosen and c["id"] not in current:
+                continue
             try:
                 empty = _NO_LECTURES.search(course_name(c["fullname"]))
                 sections = [] if empty else patient("core_course_get_contents", courseid=c["id"])
@@ -334,14 +444,21 @@ def load_history() -> None:
                 log.warning("курс %s не прочитан: %s", c.get("id"), e)
                 failed += 1
                 continue
+            if c["id"] not in chosen:  # предмет нужен только для тем на парах
+                continue
             begin = int(c.get("startdate") or 0)
             count += len(found)
             with tx(db):
                 topics.forget_history(db, config.MOODLE_GROUP, c["id"], [item for item, _ in found])
                 for i, (item, title) in enumerate(found):
                     topics.put_history(db, config.MOODLE_GROUP, c["id"], item, current.get(c["id"]) or course_name(c["fullname"]),
-                                       title, course_term(c, c["id"] in current), max(begin, 1) + i, c["id"] in current)
-        if whole:  # из этого planner расставляет темы по парам
+                                       title, chosen[c["id"]], max(begin, 1) + i, narrow or c["id"] in current)
+        if count and only and complete:  # новое загрузилось, теперь убираем курсы не того семестра
+            for r in db.execute("SELECT DISTINCT course_id FROM moodle_topics WHERE grp=?", (config.MOODLE_GROUP,)).fetchall():
+                if r["course_id"] not in chosen:
+                    with tx(db):
+                        topics.forget_history(db, config.MOODLE_GROUP, r["course_id"], [])
+        if whole and (chosen or not narrow):  # из этого planner расставляет темы по парам
             db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", ("course:" + config.MOODLE_GROUP, json.dumps(whole, ensure_ascii=False), int(time.time())))
     finally:
         db.close()
@@ -350,7 +467,8 @@ def load_history() -> None:
         _history.update(next=time.time() + 6 * 3600, state="ok", text="")
     else:
         _history.update(next=time.time() + 600, state="empty", text="В Moodle у учётки нет курсов." if not courses else
-                        "Курсы в Moodle есть, но открыть их не получилось." if failed == len(courses) else
+                        "Среди курсов Moodle не нашлось предметов нужного семестра." if not chosen else
+                        "Курсы в Moodle есть, но открыть их не получилось." if failed >= len(chosen) else
                         "Курсы в Moodle есть, но названий тем в них не нашлось.")
 
 
