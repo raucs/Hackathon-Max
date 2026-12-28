@@ -414,3 +414,13 @@ def test_history(c, plan, monkeypatch):
     moodle._history["next"] = 0
     moodle.load_history()
     assert "логин" in c.get("/api/graph", headers=head(me)).json()["moodle"]["text"]
+
+
+def test_demo_matrices_connect_two_subjects(c):
+    """На этом примере держится рассказ о графе: матрицы нужны и в математике, и в информатике. Случайных связей по слову «друг» нет."""
+    g = c.get("/api/graph", headers=demo(c)).json()
+    at = {n["title"]: n["id"] for n in g["nodes"]}
+    ties = {frozenset((x["a"], x["b"])): x["why"] for x in g["links"]}
+    assert "матрица" in ties[frozenset((at["Матрицы и операции над ними"], at["Массивы и вложенные циклы"]))]
+    assert frozenset((at["Законы Ньютона"], at["Разделение властей"])) not in ties
+    assert {n["level"] for n in g["nodes"] if n["subject"] == "История России"} == {"strong", "ok", "gap"}  # показывают на истории
