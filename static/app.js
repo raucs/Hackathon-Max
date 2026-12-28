@@ -1005,7 +1005,11 @@ function exportTopic(m) {
 let fixing = 0; // тема, у которой сейчас убирают лишние связи
 let allLinks = 0; // тема, у которой раскрыли все связи, иначе они отодвигают конспект за край экрана
 /** Название темы уже стоит над конспектом, второй раз подряд оно лишнее. */
-const untitled = m => { const [first, ...rest] = m.body.split('\n'); return /^#\s/.test(first) && first.slice(1).trim().toLowerCase() === m.title.trim().toLowerCase() ? rest.join('\n').trim() || m.body : m.body; };
+/** Название темы над конспектом уже есть, такой же первый заголовок не повторяем. Точку в «XIII в.» не сравниваем. */
+const untitled = m => {
+  const [first, ...rest] = m.body.split('\n'), plain = t => t.replace(/^#+\s+/, '').trim().replace(/\.$/, '').toLowerCase();
+  return /^#+\s/.test(first) && plain(first) === plain(m.title) ? rest.join('\n').trim() || m.body : m.body;
+};
 const AUTO = {
   lecture: 'Сделала нейросеть по лекции из Moodle. Полный текст лекции вернёт кнопка «Вернуть прежний текст».',
   demo: 'Сделала нейросеть по лекции из Moodle.',
@@ -1111,10 +1115,10 @@ function quizResult() {
   const good = quiz.results.filter(r => r.ok).length;
   const earned = quiz.results.reduce((n, r) => n + (r.points || 0), 0);
   const topics = [...new Map(quiz.results.map(r => [r.id, r])).values()], gaps = topics.filter(t => t.level === 'gap');
-  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ')}.` : good < quiz.items.length ? 'Есть ошибки, но в целом тема идёт хорошо. Перечитайте конспект и попробуйте ещё раз.' : 'Всё верно, пробелов нет.'),
+  return h('div', { class: 'stack' }, h('h1', { class: 'score' }, String(good), h('small', {}, ` из ${quiz.items.length}`)), h('div', { class: 'steps', 'aria-hidden': 'true' }, quiz.results.map(r => h('i', { class: r.ok ? 'ok' : 'bad' }))), h('p', {}, gaps.length ? `Повторить: ${gaps.map(t => t.title).join(', ').replace(/\.$/, '')}.` : good < quiz.items.length ? 'Есть ошибки, но в целом тема идёт хорошо. Перечитайте конспект и попробуйте ещё раз.' : 'Всё верно, пробелов нет.'),
     me.role === 'student' && me.grp && h('div', { class: 'row between wrap' }, h('span', { class: 'lab' }, earned ? `В рейтинг: +${rating.points(earned)}` : 'В этот раз без новых баллов, набранное осталось'), btn('Рейтинг', () => go('rating'))),
     h('div', { class: 'list' }, topics.map(t => h('button', { type: 'button', class: 'item', onclick: () => go('material', { id: t.id }) }, h('span', { class: 'grow' }, t.title), tag(t.level)))),
-    btn('Показать на графе', () => { scope = ''; go('graph', { id: gaps[0]?.id }, true); }, 'main'), gaps.length > 0 && askTeacher(gaps[0].subject), btn('Ещё раз', act(() => startQuiz(quiz.what))));
+    btn('Показать на графе', () => { scope = ''; go('graph', { id: (gaps[0] || topics[0])?.id }, true); }, 'main'), gaps.length > 0 && askTeacher(gaps[0].subject), btn('Ещё раз', act(() => startQuiz(quiz.what))));
 }
 
 // ---------- «Принимаю сейчас» ----------
@@ -1283,7 +1287,10 @@ screens.directory = {
     const nothing = () => h('div', { class: 'stack' }, h('p', {}, 'Такого в справочнике нет. Спросите в отделе координации работы со студентами:'), h('p', {}, phone(d.okr.phone), `, корпус ${d.okr.building}, ${d.okr.room}`));
     const paint = q => {
       const words = norm(q).split(/\s+/).filter(Boolean).map(w => w.length > 5 ? w.slice(0, -2) : w), hit = (...s) => words.every(w => norm(s.join(' ')).includes(w));
-      const H = d.help.filter(x => hit(x.q, x.where, x.how)), F = d.faculties.filter(x => hit(x.name, x.institute, x.head || '', 'деканат факультет')), Z = d.forms.filter(x => hit(x.name)), B = d.buildings.filter(x => hit(`корпус ${x.n}`, x.address));
+      // «ФАВТ» и «ПГАС» это первые буквы названия, союз «и» в них то есть, то нет
+      const short = words.length === 1 && /^[а-я]{3,}$/.test(words[0]) && norm(q).trim(), first = s => norm(s).match(/[а-я]+/g).map(w => w[0]).join('');
+      const abbr = s => short && [first(s), first(s.replace(/ и /g, ' '))].some(x => x.includes(short)), number = +(/^(?:корп\S*\s*)?№?\s*(\d{1,2})$/.exec(norm(q).trim())?.[1] || 0);
+      const H = number ? [] : d.help.filter(x => hit(x.q, x.where, x.how) || abbr(x.q) || (x.form && abbr(x.form))), F = d.faculties.filter(x => number ? x.building === number : hit(x.name, x.institute, x.head || '', 'деканат факультет') || abbr(x.name)), Z = number ? [] : d.forms.filter(x => hit(x.name) || abbr(x.name)), B = d.buildings.filter(x => number ? x.n === number : hit(`корпус ${x.n}`, x.address));
       const part = (title, items, view) => items.length > 0 && h('section', {}, h('h2', {}, title), items.map(view));
       const all = [part('Что нужно сделать', H, help), part('Факультеты и институты', F, faculty),
         q ? part('Бланки заявлений', Z, form) : h('section', {}, h('h2', {}, 'Заявления и корпуса'), h('p', {}, 'В личном кабинете откройте раздел «Документы»: там шаблоны, которые подают онлайн.'), ext('Открыть шаблоны в кабинете', d.cabinet, 'btn main wide'),
